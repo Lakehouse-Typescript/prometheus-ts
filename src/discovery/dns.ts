@@ -54,19 +54,24 @@ function searchCandidates(name: string, domains: readonly string[], ndots: numbe
   return Object.freeze([...new Set(candidates)]);
 }
 
-async function queryRecords(resolver: Resolver, type: DnsSdType, name: string): Promise<readonly DnsRecord[]> {
-  const labels = Object.freeze({ __meta_dns_name: name });
+async function queryRecords(
+  resolver: Resolver,
+  type: DnsSdType,
+  queryName: string,
+  configuredName: string,
+): Promise<readonly DnsRecord[]> {
+  const labels = Object.freeze({ __meta_dns_name: configuredName });
   switch (type) {
     case 'A': {
-      const addresses = await resolver.resolve4(name);
+      const addresses = await resolver.resolve4(queryName);
       return Object.freeze(addresses.map((target) => Object.freeze({ target, labels })));
     }
     case 'AAAA': {
-      const addresses = await resolver.resolve6(name);
+      const addresses = await resolver.resolve6(queryName);
       return Object.freeze(addresses.map((target) => Object.freeze({ target, labels })));
     }
     case 'SRV': {
-      const records = await resolver.resolveSrv(name);
+      const records = await resolver.resolveSrv(queryName);
       return Object.freeze(records.flatMap((record) => {
         const target = record.name.replace(/\.$/u, '');
         if (!target || target === '.') {return [];}
@@ -82,7 +87,7 @@ async function queryRecords(resolver: Resolver, type: DnsSdType, name: string): 
       }));
     }
     case 'MX': {
-      const records = await resolver.resolveMx(name);
+      const records = await resolver.resolveMx(queryName);
       return Object.freeze(records.flatMap((record) => {
         if (!record.exchange || record.exchange === '.') {return [];}
         return [Object.freeze({
@@ -92,7 +97,7 @@ async function queryRecords(resolver: Resolver, type: DnsSdType, name: string): 
       }));
     }
     case 'NS': {
-      const records = await resolver.resolveNs(name);
+      const records = await resolver.resolveNs(queryName);
       return Object.freeze(records.flatMap((target) => {
         if (!target || target === '.') {return [];}
         return [Object.freeze({
@@ -113,7 +118,7 @@ async function recordsForName(
 ): Promise<readonly DnsRecord[]> {
   for (const candidate of searchCandidates(name, domains, ndots)) {
     try {
-      const records = await queryRecords(resolver, config.type, candidate);
+      const records = await queryRecords(resolver, config.type, candidate, name);
       if (records.length > 0) {return records;}
     } catch (error) {
       if (!noAnswerCodes.has(errorCode(error) ?? '')) {throw error;}

@@ -1883,7 +1883,7 @@ describe('scrape manager', () => {
       expect(targets.find(({ job }) => job === 'http')?.discoveredLabels)
         .toContainEqual({ name: 'source', value: 'http' });
       expect(targets.find(({ job }) => job === 'dns')?.discoveredLabels)
-        .toContainEqual({ name: '__meta_dns_name', value: 'localhost.' });
+        .toContainEqual({ name: '__meta_dns_name', value: 'localhost' });
       expect(targets.find(({ job }) => job === 'consul')?.discoveredLabels)
         .toContainEqual({ name: '__meta_consul_node', value: 'consul-node' });
       expect(discoveredSnapshots.some((groups) => groups.length === 4)).toBe(true);
