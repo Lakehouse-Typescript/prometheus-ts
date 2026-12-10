@@ -1,0 +1,111 @@
+import { createExemplar, type Exemplar } from '../model/exemplar.js';
+import { normalizeLabels, type Label } from '../model/labels.js';
+import { createSample, type FloatSample } from '../model/sample.js';
+import type { OtlpConfig } from '../config/index.js';
+import type { OtlpAttribute, OtlpExemplar } from './types.js';
+
+export const NO_RECORDED_VALUE_MASK = 1;
+
+const uint64Max = (1n << 64n) - 1n;
+
+export function attributeValue(value: unknown): string {
+  if (typeof value === 'string') {return value;}
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'bigint') {return String(value);}
+  if (value === null || value === undefined) {return '';}
+  return JSON.stringify(value) ?? String(value);
+}
+
+export function labelName(name: string, config: OtlpConfig): string {
+  if (config.translationStrategy === 'NoTranslation' || config.translationStrategy === 'NoUTF8EscapingWithSuffixes') {
+    return name;
+  }
+  let translated = name.replaceAll(/[^a-zA-Z0-9_]/gu, '_');
+  if (/^[0-9]/u.test(translated)) {translated = `key_${translated}`;}
+  if (config.labelNameUnderscoreSanitization && translated.startsWith('_') && !translated.startsWith('__')) {
+    translated = `key${translated}`;
+  }
+  if (!config.labelNamePreserveMultipleUnderscores) {translated = translated.replace(/_+/gu, '_');}
+  return translated;
+}
+
+export function timestampMilliseconds(nanoseconds: bigint, context: string): number {
+  if (nanoseconds <= 0n) {throw new RangeError(`${context} must be a positive Unix timestamp`);}
+  const value = nanoseconds / 1_000_000n;
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {throw new RangeError(`${context} exceeds safe millisecond precision`);}
+  return Number(value);
+}
+
+export function startTimestampMilliseconds(nanoseconds: bigint): number | undefined {
+  if (nanoseconds === 0n) {return undefined;}
+  const value = nanoseconds / 1_000_000n;
+  return Number(value);
+}
+
+export function pointLabels(
+  metric: string,
+  resourceLabels: ReadonlyMap<string, string>,
+  scopeLabels: ReadonlyMap<string, string>,
+  pointAttributes: readonly OtlpAttribute[],
+  config: OtlpConfig,
+  additions: readonly Label[] = [],
+): readonly Label[] {
+  const labels = new Map<string, string>([['__name__', metric]]);
+  for (const [name, value] of resourceLabels) {labels.set(name, value);}
+  for (const [name, value] of scopeLabels) {labels.set(name, value);}
+  for (const attribute of pointAttributes) {labels.set(labelName(attribute.key, config), attributeValue(attribute.value));}
+  for (const addition of additions) {labels.set(addition.name, addition.value);}
+  labels.set('__name__', metric);
+  return normalizeLabels([...labels].map(([name, value]) => ({ name, value })));
+}
+
+function exemplarLabels(exemplar: OtlpExemplar): readonly Label[] {
+  const labels = new Map<string, string>(exemplar.attributes.map((attribute) => [attribute.key, attributeValue(attribute.value)]));
+  if (exemplar.traceId) {labels.set('trace_id', exemplar.traceId);}
+  if (exemplar.spanId) {labels.set('span_id', exemplar.spanId);}
+  return normalizeLabels([...labels].map(([name, value]) => ({ name, value })));
+}
+
+export function appendExemplars(
+  output: Exemplar[],
+  pointExemplars: readonly OtlpExemplar[],
+  seriesLabels: readonly Label[],
+): void {
+  for (const exemplar of pointExemplars) {
+    if (exemplar.value === undefined || exemplar.timeUnixNano === 0n) {continue;}
+    output.push(createExemplar({
+      seriesLabels,
+      labels: exemplarLabels(exemplar),
+      value: exemplar.value,
+      timestamp: timestampMilliseconds(exemplar.timeUnixNano, 'OTLP Exemplar timeUnixNano'),
+    }));
+  }
+}
+
+export function toNumber(count: bigint, context: string): number {
+  if (count < 0n || count > uint64Max) {throw new RangeError(`${context} must be uint64`);}
+  return Number(count);
+}
+
+export function isStale(flags: number): boolean {
+  return (flags & NO_RECORDED_VALUE_MASK) !== 0;
+}
+
+export function makeFloatSample(
+  labels: readonly Label[],
+  point: Readonly<{ timeUnixNano: bigint; startTimeUnixNano: bigint; flags: number }>,
+  value: number,
+  context: string,
+): FloatSample {
+  const timestamp = timestampMilliseconds(point.timeUnixNano, `${context} timeUnixNano`);
+  const stale = (point.flags & NO_RECORDED_VALUE_MASK) !== 0;
+  const startTimestamp = stale
+    ? undefined
+    : startTimestampMilliseconds(point.startTimeUnixNano);
+  return createSample({
+    labels,
+    timestamp,
+    ...(startTimestamp === undefined ? {} : { startTimestamp }),
+    value: stale ? Number.NaN : value,
+    ...(stale ? { stale: true } : {}),
+  });
+}

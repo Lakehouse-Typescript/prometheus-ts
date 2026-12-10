@@ -1,0 +1,328 @@
+import {
+  CUSTOM_BUCKET_SCHEMA,
+  createNativeHistogram,
+  createNativeHistogramSample,
+  reduceNativeHistogramResolution,
+  type HistogramSpan,
+  type NativeHistogram,
+} from '../model/histogram.js';
+import { getLabel } from '../model/labels.js';
+import type { MetricMetadata } from '../model/metadata.js';
+import { createSample, isNativeHistogramSample, type Sample } from '../model/sample.js';
+
+type FloatSynthesisState = Readonly<{
+  kind: 'float';
+  previousTimestamp: number;
+  startTimestamp: number;
+  previousValue: number;
+  baselineValue: number | undefined;
+}>;
+
+type HistogramSynthesisState = Readonly<{
+  kind: 'histogram';
+  previousTimestamp: number;
+  startTimestamp: number;
+  previousHistogram: NativeHistogram;
+  baselineHistogram: NativeHistogram | undefined;
+}>;
+
+export type StartTimestampSynthesisState = FloatSynthesisState | HistogramSynthesisState;
+
+export type StartTimestampSynthesisResult = Readonly<{
+  sample: Sample | undefined;
+  state: StartTimestampSynthesisState | undefined;
+  outOfOrder: boolean;
+}>;
+
+type BucketCount = bigint | number;
+
+function isCumulativeFamilySample(sample: Sample, metadata: readonly MetricMetadata[]): boolean {
+  const name = getLabel(sample.labels, '__name__');
+  if (!name) {return false;}
+  if (isNativeHistogramSample(sample) && sample.histogram.counterResetHint === 'gauge') {return false;}
+
+  return metadata.some(({ metricFamilyName, type }) => {
+    if (type === 'counter') {return name === metricFamilyName || name === `${metricFamilyName}_total`;}
+    if (type !== 'histogram') {return false;}
+    if (isNativeHistogramSample(sample)) {return name === metricFamilyName;}
+    return name === `${metricFamilyName}_bucket`
+      || name === `${metricFamilyName}_count`
+      || name === `${metricFamilyName}_sum`;
+  });
+}
+
+function resetTimestamp(timestamp: number): number {
+  return timestamp === Number.MIN_SAFE_INTEGER ? timestamp : timestamp - 1;
+}
+
+function isBeforePreviousSample(sample: Sample, state: StartTimestampSynthesisState): boolean {
+  return sample.timestamp <= state.previousTimestamp;
+}
+
+function synthesizeFloat(
+  sample: Extract<Sample, { value: number }>,
+  prior: StartTimestampSynthesisState | undefined,
+): StartTimestampSynthesisResult {
+  if (prior?.kind !== 'float') {
+    return {
+      sample: undefined,
+      state: Object.freeze({
+        kind: 'float',
+        previousTimestamp: sample.timestamp,
+        startTimestamp: sample.timestamp,
+        previousValue: sample.value,
+        baselineValue: sample.value,
+      }),
+      outOfOrder: false,
+    };
+  }
+  if (isBeforePreviousSample(sample, prior)) {return { sample: undefined, state: undefined, outOfOrder: true };}
+
+  const reset = sample.value < prior.previousValue;
+  const startTimestamp = reset ? resetTimestamp(sample.timestamp) : prior.startTimestamp;
+  const baselineValue = reset ? undefined : prior.baselineValue;
+  const value = baselineValue === undefined ? sample.value : sample.value - baselineValue;
+  const normalized = createSample({
+    ...sample,
+    value,
+    startTimestamp,
+  });
+  return {
+    sample: normalized,
+    state: Object.freeze({
+      kind: 'float',
+      previousTimestamp: sample.timestamp,
+      startTimestamp,
+      previousValue: sample.value,
+      baselineValue,
+    }),
+    outOfOrder: false,
+  };
+}
+
+function spanIndices(spans: readonly HistogramSpan[]): number[] {
+  const indices: number[] = [];
+  let end = 0;
+  for (const [spanIndex, span] of spans.entries()) {
+    const start = spanIndex === 0 ? span.offset : end + span.offset;
+    for (let index = 0; index < span.length; index += 1) {indices.push(start + index);}
+    end = start + span.length;
+  }
+  return indices;
+}
+
+function bucketCounts(histogram: NativeHistogram, side: 'negative' | 'positive'): Map<number, BucketCount> {
+  const spans = side === 'negative' ? histogram.negativeSpans : histogram.positiveSpans;
+  const indices = spanIndices(spans);
+  const counts = new Map<number, BucketCount>();
+  if (histogram.representation === 'integer') {
+    const deltas = side === 'negative' ? histogram.negativeDeltas : histogram.positiveDeltas;
+    let count = 0n;
+    for (const [index, bucketIndex] of indices.entries()) {
+      count += deltas[index] ?? 0n;
+      counts.set(bucketIndex, count);
+    }
+  } else {
+    const values = side === 'negative' ? histogram.negativeCounts : histogram.positiveCounts;
+    for (const [index, bucketIndex] of indices.entries()) {counts.set(bucketIndex, values[index] ?? 0);}
+  }
+  return counts;
+}
+
+function sameCustomValues(left: readonly number[], right: readonly number[]): boolean {
+  return left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
+}
+
+function alignHistograms(
+  currentInput: NativeHistogram,
+  baselineInput: NativeHistogram,
+): Readonly<{ current: NativeHistogram; baseline: NativeHistogram }> | undefined {
+  if (currentInput.representation !== baselineInput.representation
+    || !Object.is(currentInput.zeroThreshold, baselineInput.zeroThreshold)) {return undefined;}
+  if (currentInput.schema === CUSTOM_BUCKET_SCHEMA || baselineInput.schema === CUSTOM_BUCKET_SCHEMA) {
+    if (currentInput.schema !== baselineInput.schema
+      || !sameCustomValues(currentInput.customValues, baselineInput.customValues)) {return undefined;}
+    return { current: currentInput, baseline: baselineInput };
+  }
+  const schema = Math.min(currentInput.schema, baselineInput.schema);
+  return {
+    current: reduceNativeHistogramResolution(currentInput, schema),
+    baseline: reduceNativeHistogramResolution(baselineInput, schema),
+  };
+}
+
+function lowerBucketExists(current: NativeHistogram, baseline: NativeHistogram, side: 'negative' | 'positive'): boolean {
+  const currentCounts = bucketCounts(current, side);
+  const baselineCounts = bucketCounts(baseline, side);
+  for (const index of new Set([...currentCounts.keys(), ...baselineCounts.keys()])) {
+    const currentCount = currentCounts.get(index) ?? (current.representation === 'integer' ? 0n : 0);
+    const baselineCount = baselineCounts.get(index) ?? (baseline.representation === 'integer' ? 0n : 0);
+    if (current.representation === 'integer') {
+      if ((currentCount as bigint) < (baselineCount as bigint)) {return true;}
+    } else if ((currentCount as number) < (baselineCount as number)) {return true;}
+  }
+  return false;
+}
+
+function histogramReset(currentInput: NativeHistogram, baselineInput: NativeHistogram): boolean {
+  if (currentInput.counterResetHint === 'reset') {return true;}
+  const aligned = alignHistograms(currentInput, baselineInput);
+  if (!aligned) {return true;}
+  const { current, baseline } = aligned;
+  if (current.representation === 'integer') {
+    if ((current.count as bigint) < (baseline.count as bigint)
+      || (current.zeroCount as bigint) < (baseline.zeroCount as bigint)) {return true;}
+  } else if ((current.count as number) < (baseline.count as number)
+    || (current.zeroCount as number) < (baseline.zeroCount as number)) {return true;}
+  return lowerBucketExists(current, baseline, 'negative') || lowerBucketExists(current, baseline, 'positive');
+}
+
+function bucketSpans(indices: readonly number[]): readonly HistogramSpan[] {
+  const spans: HistogramSpan[] = [];
+  let previousEnd: number | undefined;
+  for (const index of indices) {
+    const last = spans.at(-1);
+    if (last && index === previousEnd) {
+      spans[spans.length - 1] = Object.freeze({ offset: last.offset, length: last.length + 1 });
+    } else {
+      spans.push(Object.freeze({ offset: previousEnd === undefined ? index : index - previousEnd, length: 1 }));
+    }
+    previousEnd = index + 1;
+  }
+  return Object.freeze(spans);
+}
+
+function subtractIntegerBuckets(
+  current: NativeHistogram,
+  baseline: NativeHistogram,
+  side: 'negative' | 'positive',
+): Readonly<{ spans: readonly HistogramSpan[]; deltas: readonly bigint[] }> {
+  const currentCounts = bucketCounts(current, side) as Map<number, bigint>;
+  const baselineCounts = bucketCounts(baseline, side) as Map<number, bigint>;
+  const entries = [...new Set([...currentCounts.keys(), ...baselineCounts.keys()])]
+    .map((index) => [index, (currentCounts.get(index) ?? 0n) - (baselineCounts.get(index) ?? 0n)] as const)
+    .filter(([, count]) => count !== 0n)
+    .sort(([left], [right]) => left - right);
+  let previous = 0n;
+  const deltas = entries.map(([, count]) => {
+    const delta = count - previous;
+    previous = count;
+    return delta;
+  });
+  return { spans: bucketSpans(entries.map(([index]) => index)), deltas };
+}
+
+function subtractFloatBuckets(
+  current: NativeHistogram,
+  baseline: NativeHistogram,
+  side: 'negative' | 'positive',
+): Readonly<{ spans: readonly HistogramSpan[]; counts: readonly number[] }> {
+  const currentCounts = bucketCounts(current, side) as Map<number, number>;
+  const baselineCounts = bucketCounts(baseline, side) as Map<number, number>;
+  const entries = [...new Set([...currentCounts.keys(), ...baselineCounts.keys()])]
+    .map((index) => [index, (currentCounts.get(index) ?? 0) - (baselineCounts.get(index) ?? 0)] as const)
+    .filter(([, count]) => count !== 0)
+    .sort(([left], [right]) => left - right);
+  return { spans: bucketSpans(entries.map(([index]) => index)), counts: entries.map(([, count]) => count) };
+}
+
+function subtractHistogram(currentInput: NativeHistogram, baselineInput: NativeHistogram): NativeHistogram | undefined {
+  const aligned = alignHistograms(currentInput, baselineInput);
+  if (!aligned) {return undefined;}
+  const { current, baseline } = aligned;
+  if (histogramReset(current, baseline)) {return undefined;}
+  const negative = current.representation === 'integer'
+    ? subtractIntegerBuckets(current, baseline, 'negative')
+    : subtractFloatBuckets(current, baseline, 'negative');
+  const positive = current.representation === 'integer'
+    ? subtractIntegerBuckets(current, baseline, 'positive')
+    : subtractFloatBuckets(current, baseline, 'positive');
+  const common = {
+    schema: current.schema,
+    sum: current.sum - baseline.sum,
+    zeroThreshold: current.zeroThreshold,
+    negativeSpans: negative.spans,
+    positiveSpans: positive.spans,
+    customValues: current.customValues,
+    counterResetHint: current.counterResetHint,
+  };
+  return current.representation === 'integer'
+    ? createNativeHistogram({
+      representation: 'integer',
+      ...common,
+      count: (current.count as bigint) - (baseline.count as bigint),
+      zeroCount: (current.zeroCount as bigint) - (baseline.zeroCount as bigint),
+      negativeDeltas: (negative as Readonly<{ spans: readonly HistogramSpan[]; deltas: readonly bigint[] }>).deltas,
+      positiveDeltas: (positive as Readonly<{ spans: readonly HistogramSpan[]; deltas: readonly bigint[] }>).deltas,
+    })
+    : createNativeHistogram({
+      representation: 'float',
+      ...common,
+      count: (current.count as number) - (baseline.count as number),
+      zeroCount: (current.zeroCount as number) - (baseline.zeroCount as number),
+      negativeCounts: (negative as Readonly<{ spans: readonly HistogramSpan[]; counts: readonly number[] }>).counts,
+      positiveCounts: (positive as Readonly<{ spans: readonly HistogramSpan[]; counts: readonly number[] }>).counts,
+    });
+}
+
+function synthesizeHistogram(
+  sample: Extract<Sample, { kind: 'histogram' }>,
+  prior: StartTimestampSynthesisState | undefined,
+): StartTimestampSynthesisResult {
+  const histogram = createNativeHistogram(sample.histogram);
+  if (histogram.counterResetHint === 'gauge') {return { sample, state: undefined, outOfOrder: false };}
+  if (prior?.kind !== 'histogram') {
+    return {
+      sample: undefined,
+      state: Object.freeze({
+        kind: 'histogram',
+        previousTimestamp: sample.timestamp,
+        startTimestamp: sample.timestamp,
+        previousHistogram: histogram,
+        baselineHistogram: histogram,
+      }),
+      outOfOrder: false,
+    };
+  }
+  if (isBeforePreviousSample(sample, prior)) {return { sample: undefined, state: undefined, outOfOrder: true };}
+
+  const reset = histogramReset(histogram, prior.previousHistogram);
+  let startTimestamp = reset ? resetTimestamp(sample.timestamp) : prior.startTimestamp;
+  let baselineHistogram = reset ? undefined : prior.baselineHistogram;
+  let adjustedHistogram = baselineHistogram === undefined
+    ? histogram
+    : subtractHistogram(histogram, baselineHistogram);
+  if (adjustedHistogram === undefined) {
+    startTimestamp = resetTimestamp(sample.timestamp);
+    baselineHistogram = undefined;
+    adjustedHistogram = histogram;
+  }
+  const normalized = createNativeHistogramSample({
+    ...sample,
+    startTimestamp,
+    histogram: adjustedHistogram,
+  });
+  return {
+    sample: normalized,
+    state: Object.freeze({
+      kind: 'histogram',
+      previousTimestamp: sample.timestamp,
+      startTimestamp,
+      previousHistogram: histogram,
+      baselineHistogram,
+    }),
+    outOfOrder: false,
+  };
+}
+
+export function synthesizeStartTimestamp(
+  sample: Sample,
+  metadata: readonly MetricMetadata[],
+  prior: StartTimestampSynthesisState | undefined,
+  classificationSample: Sample = sample,
+): StartTimestampSynthesisResult {
+  if (sample.stale) {return { sample, state: undefined, outOfOrder: false };}
+  if (!isCumulativeFamilySample(classificationSample, metadata)) {return { sample, state: undefined, outOfOrder: false };}
+  if (sample.startTimestamp !== undefined) {return { sample, state: undefined, outOfOrder: false };}
+  return isNativeHistogramSample(sample) ? synthesizeHistogram(sample, prior) : synthesizeFloat(sample, prior);
+}

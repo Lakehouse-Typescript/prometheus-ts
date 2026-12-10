@@ -1,0 +1,95 @@
+// Matches Prometheus model.ParseDuration: integer amounts, units from largest to
+// smallest, each unit at most once, plus a bare "0".
+const durationPattern = /^(?:(\d+)y)?(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$/u;
+const durationUnitMilliseconds = [
+  31_536_000_000,
+  604_800_000,
+  86_400_000,
+  3_600_000,
+  60_000,
+  1_000,
+  1,
+] as const;
+
+export function parseDuration(input: string): number {
+  if (input === '0') {return 0;}
+  const match = durationPattern.exec(input);
+  if (input === '' || !match) {throw new TypeError(`Invalid duration: ${JSON.stringify(input)}`);}
+  let total = 0;
+  for (const [index, factor] of durationUnitMilliseconds.entries()) {
+    const amount = match[index + 1];
+    if (amount !== undefined) {total += Number(amount) * factor;}
+  }
+  if (!Number.isSafeInteger(total)) {
+    throw new TypeError(`Invalid duration: ${JSON.stringify(input)}`);
+  }
+  return total;
+}
+
+export function formatDuration(value: number): string {
+  if (value === 0) {return '0ms';}
+  for (const [unit, factor] of [
+    ['y', 31_536_000_000], ['w', 604_800_000], ['d', 86_400_000],
+    ['h', 3_600_000], ['m', 60_000], ['s', 1_000], ['ms', 1],
+  ] as const) {
+    if (value % factor === 0) {return String(value / factor) + unit;}
+  }
+  return String(value) + 'ms';
+}
+
+const floatTimestampPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+const rfc3339Pattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/u;
+// The fixed strings Prometheus clients send for the minimum and maximum query times
+// (RFC3339 cannot represent them with four-digit years).
+const minTimeFormatted = '-292273086-05-16T16:47:06Z';
+const maxTimeFormatted = '292277025-08-18T07:12:54.999999999Z';
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return leap ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function parseRfc3339(input: string): number | undefined {
+  const match = rfc3339Pattern.exec(input);
+  if (!match) {return undefined;}
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction, zone] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)
+    || hour > 23 || minute > 59 || second > 59) {
+    return undefined;
+  }
+  let offsetMs = 0;
+  if (zone !== 'Z') {
+    const offsetHours = Number(zone!.slice(1, 3));
+    const offsetMinutes = Number(zone!.slice(4, 6));
+    if (offsetHours > 23 || offsetMinutes > 59) {return undefined;}
+    offsetMs = (zone!.startsWith('-') ? -1 : 1) * (offsetHours * 3_600_000 + offsetMinutes * 60_000);
+  }
+  const utc = Date.parse(`${yearText}-${monthText}-${dayText}T${hourText}:${minuteText}:${secondText}Z`);
+  if (!Number.isSafeInteger(utc)) {return undefined;}
+  const fractionMs = fraction === undefined ? 0 : Number(fraction.padEnd(3, '0').slice(0, 3));
+  return utc + fractionMs - offsetMs;
+}
+
+// Mirrors the Prometheus HTTP API parseTime: a float number of Unix seconds, an
+// RFC3339 timestamp with an explicit offset, or the fixed min/max time strings.
+export function parseTimestamp(input: string, fallback = Date.now()): number {
+  if (input === '') {return fallback;}
+  if (floatTimestampPattern.test(input)) {
+    const timestamp = Math.round(Number(input) * 1_000);
+    if (Number.isSafeInteger(timestamp)) {return timestamp;}
+  }
+  const timestamp = parseRfc3339(input);
+  if (timestamp !== undefined) {return timestamp;}
+  if (input === minTimeFormatted) {return Number.MIN_SAFE_INTEGER;}
+  if (input === maxTimeFormatted) {return Number.MAX_SAFE_INTEGER;}
+  throw new TypeError(`Invalid timestamp: ${JSON.stringify(input)}`);
+}

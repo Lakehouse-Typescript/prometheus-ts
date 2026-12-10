@@ -1,0 +1,97 @@
+import type { PromQLVector, PromQLVectorSample } from '../ast.js';
+import { isNativeHistogramSample } from '../../model/sample.js';
+import type { RangeFunctionArguments, RangeFunctionResume, RangeFunctionYield } from './engine-range-types.js';
+import { annotateInvalidQuantile, annotateMixedRangeSamples, annotateCounterRangeMetricName } from './engine-query-cost.js';
+import { removeMetricName, vector } from './engine-label-matching.js';
+import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
+import { collectRangeFunctionSeriesSteps } from './engine-range-function-collect-18.js';
+import { rangeFunctionOptionsFromArguments, type RangeFunctionOptions, type RangeFunctionProgress, type RangeFunctionSeriesData } from './engine-range-function-context-18.js';
+import { evaluateBasicRangeFunctionSteps, type RangeFunctionResult } from './engine-range-function-basic-18.js';
+import { evaluateHistogramRangeFunctionSteps } from './engine-range-function-histograms-18.js';
+import { evaluateSpecialFloatRangeFunctionSteps, evaluateStandardFloatRangeFunctionSteps } from './engine-range-function-floats-18.js';
+
+export function* evaluateRangeFunctionSteps(
+  args: RangeFunctionArguments,
+  enableTypeAndUnitLabels: boolean,
+): Generator<RangeFunctionYield, PromQLVector, RangeFunctionResume> {
+  const [, input] = args;
+  const options = rangeFunctionOptionsFromArguments(args, enableTypeAndUnitLabels);
+  const progress: RangeFunctionProgress = { processedSamples: 0 };
+  const result: PromQLVectorSample[] = [];
+  let processedSeries = 0;
+  for (const series of input.series) {
+    options.checkTimeout();
+    processedSeries += 1;
+    if (processedSeries % 128 === 0) {yield { kind: 'checkpoint' };}
+    if (series.samples.length === 0) {continue;}
+    const data = yield* collectRangeFunctionSeriesSteps(series, options, progress);
+    if (data.sampleCount === 0) {continue;}
+    const sample = yield* evaluateRangeFunctionSeriesSteps(options, data, progress);
+    if (sample) {result.push(sample);}
+  }
+  return vector(result);
+}
+
+function* evaluateRangeFunctionSeriesSteps(
+  options: RangeFunctionOptions,
+  data: RangeFunctionSeriesData,
+  progress: RangeFunctionProgress,
+): Generator<RangeFunctionYield, RangeFunctionResult, RangeFunctionResume> {
+  annotateRangeFunctionInputs(options, data);
+  const dropsName = rangeFunctionDropsMetricName(options, data);
+  const labels = dropsName && !options.delayedNameRemoval
+    ? removeMetricName(data.series.labels, options.dropTypeAndUnitLabels)
+    : data.series.labels;
+  const basic = yield* evaluateBasicRangeFunctionSteps(options, data, progress);
+  if (basic !== undefined) {return finalizeRangeFunctionSample(options, data, basic, dropsName);}
+  const histogram = yield* evaluateHistogramRangeFunctionSteps(options, data, labels);
+  if (histogram !== undefined) {return finalizeRangeFunctionSample(options, data, histogram, dropsName);}
+  const specialized = yield* evaluateSpecialFloatRangeFunctionSteps(options, data, progress);
+  if (specialized !== undefined) {return finalizeRangeFunctionSample(options, data, specialized, dropsName);}
+  if (data.floatSamples.length === 0) {return null;}
+  const standard = yield* evaluateStandardFloatRangeFunctionSteps(options, data, progress);
+  return finalizeRangeFunctionSample(options, data, standard, dropsName);
+}
+
+function annotateRangeFunctionInputs(options: RangeFunctionOptions, data: RangeFunctionSeriesData): void {
+  if (options.name === 'quantile_over_time' && data.hasFloats) {
+    annotateInvalidQuantile(options.context, options.functionParameters[0] ?? Number.NaN);
+  }
+  if (!data.hasHistograms || !data.hasFloats) {return;}
+  if (dropsMixedRangeTypes(options.name)) {
+    annotateMixedRangeSamples(options.context, 'warning', options.name, data.series.labels, 'omitted');
+  } else if (!handlesMixedRangeTypes(options.name)) {
+    annotateMixedRangeSamples(options.context, 'info', options.name, data.series.labels, 'ignored');
+  }
+}
+
+function dropsMixedRangeTypes(name: string): boolean {
+  return ['avg_over_time', 'delta', 'idelta', 'increase', 'irate', 'rate', 'sum_over_time'].includes(name);
+}
+
+function handlesMixedRangeTypes(name: string): boolean {
+  return [
+    'changes', 'count_over_time', 'first_over_time', 'last_over_time', 'present_over_time', 'resets',
+    'ts_of_first_over_time', 'ts_of_last_over_time',
+  ].includes(name);
+}
+
+function rangeFunctionDropsMetricName(options: RangeFunctionOptions, data: RangeFunctionSeriesData): boolean {
+  const preservesName = options.name === 'first_over_time' || options.name === 'last_over_time';
+  if (!preservesName) {return true;}
+  return hasDropMetricNameMarker(data.series) || data.hasSampleDropMetricNameMarker;
+}
+
+function finalizeRangeFunctionSample(
+  options: RangeFunctionOptions,
+  data: RangeFunctionSeriesData,
+  sample: PromQLVectorSample | null | undefined,
+  dropsName: boolean,
+): RangeFunctionResult {
+  if (!sample) {return null;}
+  if ((options.name === 'rate' || options.name === 'increase') && !isNativeHistogramSample(sample)) {
+    annotateCounterRangeMetricName(options.context, options.name, data.series.labels, options.enableTypeAndUnitLabels);
+  }
+  return withDropMetricNameMarker(sample, options.delayedNameRemoval && dropsName);
+}
+

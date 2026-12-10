@@ -1,0 +1,28 @@
+{{template "head" .}}
+{{template "page-heading" (args "Overview" "Service health" "A live view of scraped targets, current reachability, and the labels used to group them.")}}
+
+<section class="grid" aria-label="Service totals">
+  <article class="card"><div class="card-label">Scraped targets</div><div class="card-value">{{range query "count(up)"}}{{humanize (value .)}}{{else}}0{{end}}</div><div class="card-detail">Targets represented by the latest up samples</div></article>
+  <article class="card"><div class="card-label">Reachable targets</div><div class="card-value">{{range query "sum(up)"}}{{humanize (value .)}}{{else}}0{{end}}</div><div class="card-detail">Targets returning a successful scrape</div></article>
+  <article class="card"><div class="card-label">PromQL</div><div class="card-value"><a href="{{graphLink "up"}}">Explore</a></div><div class="card-detail">Open the expression in the graph view</div></article>
+</section>
+
+<section class="panel">
+  <h2>Scrape target health</h2>
+  <div class="table-wrap"><table><thead><tr><th>State</th><th>Job</th><th>Instance</th><th>Value</th><th>Explore</th></tr></thead><tbody>
+    {{range query "up"}}
+    <tr><td class="state{{if eq .Value 0}} down{{end}}">{{if eq .Value 0}}DOWN{{else}}UP{{end}}</td><td>{{label "job" .}}</td><td class="mono">{{label "instance" .}}</td><td>{{humanize (value .)}}</td><td><a href="{{graphLink "up"}}">Graph</a></td></tr>
+    {{else}}
+    <tr><td class="empty" colspan="5">No up series are available yet. Targets appear after their first scrape.</td></tr>
+    {{end}}
+  </tbody></table></div>
+</section>
+
+<section class="panel" style="margin-top:14px">
+  <h2>External labels</h2>
+  <div class="labels">
+    {{range $name, $value := .ExternalLabels}}<span class="label">{{$name}}={{$value}}</span>{{else}}<span class="empty">No external labels are configured.</span>{{end}}
+  </div>
+</section>
+
+{{template "foot" .}}

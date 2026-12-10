@@ -1,0 +1,351 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  # metric_name_validation_scheme: utf8
+  # rule_query_offset: 30s
+  # Optional uncompressed response limit; supported units range from B to EB.
+  # body_size_limit: 100MB
+  # sample_limit: 100000
+  # label_limit: 50
+  # label_name_length_limit: 100
+  # label_value_length_limit: 2048
+  # query_max_series: 100000
+  # query_max_samples_read: 5000000
+  # query_max_duration: 45s
+  # extra_scrape_metrics: true
+  # scrape_native_histograms: true
+  # convert_classic_histograms_to_nhcb: true
+  # always_scrape_classic_histograms: true
+
+rule_files:
+  - rules/*.yml
+
+# Split scrape jobs into files that each contain a scrape_configs sequence.
+# scrape_config_files:
+#   - scrape/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [localhost:9093]
+    # Discovery providers and relabeling can also select Alertmanager targets.
+    # - file_sd_configs:
+    #     - files: [targets/alertmanagers/*.yml]
+    #       refresh_interval: 30s
+    #   relabel_configs:
+    #     - source_labels: [region]
+    #       regex: eu-west
+    #       action: keep
+
+storage:
+  exemplars:
+    max_exemplars: 100000
+  tsdb:
+    out_of_order_time_window: 0s
+    retention:
+      time: 15d
+      size: 80GB
+
+# OTLP metrics use Prometheus-compatible names and resource translation by default.
+# otlp:
+#   translation_strategy: UnderscoreEscapingWithSuffixes
+#   promote_resource_attributes: [cloud.region, service.namespace]
+#   promote_scope_metadata: false
+#   convert_histograms_to_nhcb: false
+
+# Export HTTP request and PromQL query traces with OTLP.
+# tracing:
+#   client_type: grpc
+#   endpoint: localhost:4317
+#   sampling_fraction: 0.1
+#   insecure: true
+#   compression: gzip
+#   timeout: 10s
+#   headers:
+#     authorization: Bearer collector-token
+
+scrape_configs:
+  - job_name: prometheus
+    # metric_name_validation_scheme: legacy
+    static_configs:
+      - targets: [localhost:9090]
+    # Configure the negotiation order when a target supports multiple formats.
+    # scrape_protocols: [PrometheusProto, OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText1.0.0, PrometheusText0.0.4]
+    # To negotiate OpenMetrics 2.0, start with --enable-feature=openmetrics2 and add OpenMetricsText2.0.0 here.
+    # params:
+    #   module: [http_2xx]
+    # honor_timestamps: true
+    # track_timestamps_staleness: false
+    # relabel_configs:
+    #   - target_label: __scrape_interval__
+    #     replacement: 30s
+    #   - target_label: __scrape_timeout__
+    #     replacement: 10s
+    # scrape_native_histograms: true
+    # convert_classic_histograms_to_nhcb: true
+    # always_scrape_classic_histograms: true
+    # extra_scrape_metrics: true
+    # native_histogram_bucket_limit: 160
+    # native_histogram_min_bucket_factor: 1.1
+
+# Scrape jobs support shared authentication, TLS, proxy, and HTTP header settings.
+#  - job_name: secured-application
+#    static_configs:
+#      - targets: [metrics.example.net:9443]
+#    scheme: https
+#  - job_name: unix-socket-exporter
+#    static_configs:
+#      - targets: [localhost:9100]
+#        labels:
+#          __unix_socket__: /run/exporter/metrics.sock
+#    http_config:
+#      bearer_token_file: /etc/prometheus/application-token
+#      tls_config:
+#        ca_file: /etc/prometheus/application-ca.pem
+
+# DNS service discovery accepts SRV records and A, AAAA, MX, or NS lookups with a configured port.
+#  - job_name: dns-services
+#    dns_sd_configs:
+#      - names: ['_metrics._tcp.example.net']
+#        type: SRV
+#        refresh_interval: 30s
+
+# HTTP service discovery reads JSON target groups and supports shared authentication, TLS, proxy, HTTP/2, and header settings.
+#  - job_name: http-services
+#    http_sd_configs:
+#      - url: https://discovery.example.net/prometheus/targets
+#        refresh_interval: 1m
+#        http_config:
+#          bearer_token_file: /etc/prometheus/discovery-token
+
+# Kubernetes discovery is available in-cluster or through a kubeconfig file, with shared HTTP settings for API access.
+#  - job_name: kubernetes-pods
+#    kubernetes_sd_configs:
+#      - role: pod
+#        namespaces:
+#          own_namespace: true
+#        attach_metadata:
+#          namespace: true
+#        selectors:
+#          - role: pod
+#            label: prometheus.io/scrape=true
+
+# Hetzner Cloud and Robot discovery share HTTP transport settings and support their upstream roles.
+#  - job_name: hetzner-cloud
+#    hetzner_sd_configs:
+#      - role: hcloud
+#        port: 9100
+#        label_selector: environment=production
+#        bearer_token_file: /etc/prometheus/hetzner-cloud-token
+#  - job_name: hetzner-robot
+#    hetzner_sd_configs:
+#      - role: robot
+#        port: 9100
+#        http_config:
+#          basic_auth:
+#            username: robot-user
+#            password_file: /etc/prometheus/hetzner-robot-password
+
+# IONOS Cloud discovery lists one datacenter's servers with NIC and boot metadata.
+#  - job_name: ionos-servers
+#    ionos_sd_configs:
+#      - datacenter_id: 8feda53f-15f0-447f-badf-ebe32dad2fc0
+#        port: 9100
+#        bearer_token_file: /etc/prometheus/ionos-token
+
+# Vultr Cloud Compute discovery paginates instances and supports shared API token settings.
+#  - job_name: vultr-instances
+#    vultr_sd_configs:
+#      - port: 9100
+#        bearer_token_file: /etc/prometheus/vultr-api-token
+
+# Linode discovery uses event polling with periodic full inventory refreshes.
+#  - job_name: linode-instances
+#    linode_sd_configs:
+#      - region: us-east
+#        port: 9100
+#        refresh_interval: 1m
+#        tag_separator: ','
+#        bearer_token_file: /etc/prometheus/linode-api-token
+
+# Scaleway discovery supports instance and baremetal targets.
+#  - job_name: scaleway-instances
+#    scaleway_sd_configs:
+#      - role: instance
+#        project_id: 00000000-0000-0000-0000-000000000000
+#        zone: fr-par-1
+#        access_key: SCWXXXXXXXXXXXXXXXXX
+#        secret_key_file: /etc/prometheus/scaleway-secret-key
+#        tags_filter: [monitoring]
+#        port: 9100
+
+# Nomad service discovery reads catalog registrations and supports ACL tokens.
+#  - job_name: nomad-services
+#    nomad_sd_configs:
+#      - server: http://localhost:4646
+#        namespace: default
+#        region: global
+#        allow_stale: true
+#        refresh_interval: 1m
+
+# Eureka discovery accepts JSON and XML responses from the application registry.
+#  - job_name: eureka-services
+#    eureka_sd_configs:
+#      - server: http://localhost:8761/eureka
+#        refresh_interval: 30s
+#        http_config:
+#          basic_auth:
+#            username: prometheus
+#            password_file: /etc/prometheus/eureka-password
+
+# Marathon discovery supports multiple API servers, app metadata, and dynamic ports.
+#  - job_name: marathon-apps
+#    marathon_sd_configs:
+#      - servers: [http://localhost:8080]
+#        refresh_interval: 30s
+#        auth_token_file: /etc/prometheus/marathon-token
+
+# OpenStack discovery supports Nova instances, hypervisors, and Octavia load balancers.
+#  - job_name: openstack-instances
+#    openstack_sd_configs:
+#      - identity_endpoint: https://identity.example.net/v3
+#        username: prometheus
+#        password_file: /etc/prometheus/openstack-password
+#        project_name: monitoring
+#        domain_name: Default
+#        role: instance
+#        region: RegionOne
+#        availability: internal
+#        port: 9100
+
+# PuppetDB discovery queries v4 resources and can expose parameter metadata.
+#  - job_name: puppet-resources
+#    puppetdb_sd_configs:
+#      - url: https://puppetdb.example.net:8081
+#        query: 'resources[certname, type, title] { type = "Class" }'
+#        include_parameters: false
+#        port: 9100
+#        http_config:
+#          basic_auth:
+#            username: prometheus
+#            password_file: /etc/prometheus/puppetdb-password
+
+# Uyuni discovery finds configured monitoring endpoints through the XML-RPC API.
+#  - job_name: uyuni-exporters
+#    uyuni_sd_configs:
+#      - server: https://uyuni.example.net
+#        username: prometheus
+#        password: replace-with-password
+#        entitlement: monitoring_entitled
+#        separator: ","
+#        refresh_interval: 1m
+#        http_config:
+#          tls_config:
+#            ca_file: /etc/prometheus/uyuni-ca.pem
+
+# OVHcloud discovery supports VPS and dedicated servers with signed API requests.
+#  - job_name: ovh-vps
+#    ovhcloud_sd_configs:
+#      - endpoint: ovh-eu
+#        service: vps
+#        application_key: replace-with-application-key
+#        application_secret: replace-with-application-secret
+#        consumer_key: replace-with-consumer-key
+#        refresh_interval: 1m
+
+# Outscale discovery lists regional VMs with Signature Version 4 authentication.
+#  - job_name: outscale-vms
+#    outscale_sd_configs:
+#      - region: eu-west-2
+#        access_key: replace-with-access-key
+#        secret_key_file: /etc/prometheus/outscale-secret
+#        refresh_interval: 1m
+#        port: 9100
+
+# Triton discovery supports container and compute-node endpoints.
+#  - job_name: triton-containers
+#    triton_sd_configs:
+#      - account: monitoring
+#        role: container
+#        endpoint: cmon.us-east-3b.triton.zone
+#        dns_suffix: us-east-3b.triton.zone
+#        groups: [production, metrics]
+#        port: 9163
+
+# STACKIT discovery lists servers in an IaaS project using service-account authentication.
+#  - job_name: stackit-servers
+#    stackit_sd_configs:
+#      - project: project-id
+#        region: eu01
+#        service_account_key_path: /etc/prometheus/stackit-service-account-key.json
+#        refresh_interval: 1m
+#        port: 9100
+
+# Kuma discovery reads metrics assignments from the control plane's MADS endpoint.
+#  - job_name: kuma-dataplanes
+#    kuma_sd_configs:
+#      - server: http://kuma-control-plane:5676
+#        client_id: prometheus-eu
+#        refresh_interval: 15s
+#        fetch_timeout: 2m
+
+# OCI discovery scans compute instances using API-key or instance-principal auth.
+#  - job_name: oci-compute
+#    oci_sd_configs:
+#      - auth: api_key
+#        tenancy: ocid1.tenancy.oc1..example
+#        user: ocid1.user.oc1..example
+#        fingerprint: 01:23:45:67:89:ab:cd:ef
+#        key_file: /etc/prometheus/oci-api-key.pem
+#        region: eu-frankfurt-1
+#        compartments:
+#          - ocid1.compartment.oc1..example
+#        refresh_interval: 1m
+#        port: 9100
+
+# ZooKeeper Nerve and Serverset discovery follow member data and child changes.
+#  - job_name: nerve-services
+#    nerve_sd_configs:
+#      - servers: [zk-1.example.net:2181, zk-2.example.net:2181]
+#        paths: [/nerve/services]
+#        timeout: 10s
+#  - job_name: finagle-serverset
+#    serverset_sd_configs:
+#      - servers: [zk-1.example.net:2181, zk-2.example.net:2181]
+#        paths: [/services/metrics]
+#        timeout: 10s
+
+# Docker Engine discovery supports Unix sockets, Windows named pipes, and HTTP endpoints.
+#  - job_name: docker-containers
+#    docker_sd_configs:
+#      - host: unix:///var/run/docker.sock
+#        refresh_interval: 1m
+#        match_first_network: true
+#        filters:
+#          - name: status
+#            values: [running]
+
+# Docker Swarm supports services, tasks, and nodes discovery roles.
+#  - job_name: swarm-tasks
+#    dockerswarm_sd_configs:
+#      - host: unix:///var/run/docker.sock
+#        role: tasks
+#        port: 9100
+#        refresh_interval: 1m
+
+# remote_write:
+#   - name: metrics_archive
+#     url: https://metrics.example.net/api/v1/write
+#     protobuf_message: io.prometheus.write.v2.Request
+#     send_exemplars: true
+#     send_native_histograms: true
+#     basic_auth:
+#       username: prometheus
+#       password_file: /etc/prometheus/remote-write-password
+#     tls_config:
+#       ca_file: /etc/prometheus/remote-write-ca.pem
+#     queue_config:
+#       capacity: 10000
+#       max_memory_bytes: 16777216
+#       max_disk_bytes: 1073741824

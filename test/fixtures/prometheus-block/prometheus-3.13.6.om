@@ -1,0 +1,10 @@
+# HELP upstream_counter_total Counter written by Prometheus 3.13.6.
+# TYPE upstream_counter_total counter
+upstream_counter_total{job="compatibility"} 4 1710000000
+upstream_counter_total{job="compatibility"} 7 1710000001
+upstream_counter_total{job="compatibility"} 10 1710000002
+# HELP upstream_temperature Temperature written by Prometheus 3.13.6.
+# TYPE upstream_temperature gauge
+upstream_temperature{job="compatibility",zone="west"} 18.5 1710000000
+upstream_temperature{job="compatibility",zone="west"} 19.25 1710000002
+# EOF

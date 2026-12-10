@@ -1,0 +1,11 @@
+groups:
+  - name: target-health
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is down"
+          description: "The target in job {{ $labels.job }} has not completed a successful scrape."

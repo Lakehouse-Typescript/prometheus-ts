@@ -1,0 +1,219 @@
+{
+  "name": "prometheus-ts",
+  "version": "0.1.0",
+  "description": "A TypeScript monitoring server for Node.js with PromQL, service discovery, alerting, and durable local time-series storage.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/prometheus-ts.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/prometheus-ts#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/prometheus-ts/issues"
+  },
+  "keywords": [
+    "prometheus",
+    "monitoring",
+    "metrics",
+    "promql",
+    "tsdb",
+    "typescript",
+    "node"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "prometheus-ts": "dist/main.js",
+    "promtool": "dist/promtool.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./model": {
+      "types": "./dist/model/index.d.ts",
+      "import": "./dist/model/index.js"
+    },
+    "./exposition": {
+      "types": "./dist/exposition/index.d.ts",
+      "import": "./dist/exposition/index.js"
+    },
+    "./promql": {
+      "types": "./dist/promql/index.d.ts",
+      "import": "./dist/promql/index.js"
+    },
+    "./tsdb": {
+      "types": "./dist/tsdb/index.d.ts",
+      "import": "./dist/tsdb/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
+    "./rules": {
+      "types": "./dist/rules/index.d.ts",
+      "import": "./dist/rules/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/index.d.ts",
+      "import": "./dist/config/index.js"
+    },
+    "./scrape": {
+      "types": "./dist/scrape/index.d.ts",
+      "import": "./dist/scrape/index.js"
+    },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
+    },
+    "./relabeling": {
+      "types": "./dist/relabeling/index.d.ts",
+      "import": "./dist/relabeling/index.js"
+    },
+    "./discovery": {
+      "types": "./dist/discovery/index.d.ts",
+      "import": "./dist/discovery/index.js"
+    },
+    "./remote": {
+      "types": "./dist/remote/index.d.ts",
+      "import": "./dist/remote/index.js"
+    },
+    "./otlp": {
+      "types": "./dist/otlp/index.d.ts",
+      "import": "./dist/otlp/index.js"
+    },
+    "./notifier": {
+      "types": "./dist/notifier/index.d.ts",
+      "import": "./dist/notifier/index.js"
+    },
+    "./tracing": {
+      "types": "./dist/tracing/index.d.ts",
+      "import": "./dist/tracing/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "docs",
+    "consoles",
+    "console_libraries",
+    "rules",
+    "prometheus.yml.example",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "node -e \"import('node:fs').then(({rmSync}) => rmSync('dist', {recursive: true, force: true}))\"",
+    "dev": "tsx src/main.ts",
+    "lint": "oxlint . --disable-nested-config",
+    "prepack": "npm run build",
+    "pretest": "node scripts/install-provider-test-dependencies.mjs",
+    "test": "vitest run",
+    "precoverage": "node scripts/install-provider-test-dependencies.mjs",
+    "coverage": "vitest run --coverage --testTimeout=120000",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/core": "^3.1.2",
+    "@opentelemetry/exporter-trace-otlp-grpc": "^0.302.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.302.0",
+    "@opentelemetry/otlp-exporter-base": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2",
+    "@promptctl/go-template-js": "^0.14.0",
+    "bcryptjs": "^3.0.3",
+    "fast-xml-parser": "^5.12.1",
+    "re2js": "^2.10.0",
+    "undici": "^8.14.1",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-ec2": "^3.1185.0",
+    "@aws-sdk/client-ecs": "^3.1185.0",
+    "@aws-sdk/client-elasticache": "^3.1185.0",
+    "@aws-sdk/client-kafka": "^3.1185.0",
+    "@aws-sdk/client-lightsail": "^3.1185.0",
+    "@aws-sdk/client-mq": "^3.1185.0",
+    "@aws-sdk/client-rds": "^3.1185.0",
+    "@aws-sdk/credential-providers": "^3.1185.0",
+    "@azure/identity": "^4.14.1",
+    "@kubernetes/client-node": "^2.0.2",
+    "@smithy/hash-node": "^4.5.2",
+    "@smithy/signature-v4": "^5.7.6",
+    "google-auth-library": "^11.3.4",
+    "oci-common": "^2.148.0",
+    "zookeeper": "^7.4.1"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-ec2": {
+      "optional": true
+    },
+    "@aws-sdk/client-ecs": {
+      "optional": true
+    },
+    "@aws-sdk/client-elasticache": {
+      "optional": true
+    },
+    "@aws-sdk/client-kafka": {
+      "optional": true
+    },
+    "@aws-sdk/client-lightsail": {
+      "optional": true
+    },
+    "@aws-sdk/client-mq": {
+      "optional": true
+    },
+    "@aws-sdk/client-rds": {
+      "optional": true
+    },
+    "@aws-sdk/credential-providers": {
+      "optional": true
+    },
+    "@azure/identity": {
+      "optional": true
+    },
+    "@kubernetes/client-node": {
+      "optional": true
+    },
+    "google-auth-library": {
+      "optional": true
+    },
+    "oci-common": {
+      "optional": true
+    },
+    "@smithy/hash-node": {
+      "optional": true
+    },
+    "@smithy/signature-v4": {
+      "optional": true
+    },
+    "zookeeper": {
+      "optional": true
+    }
+  },
+  "overrides": {
+    "zookeeper": {
+      "tar": "^8.1.3"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "oxlint": "1.95.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "directories": {
+    "doc": "docs",
+    "test": "test"
+  }
+}

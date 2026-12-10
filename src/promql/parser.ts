@@ -1,0 +1,295 @@
+import type {
+  AggregateExpression,
+  BinaryExpression,
+  CallExpression,
+  DurationExpression,
+  Expression,
+  SelectorExpression,
+  SubqueryExpression,
+  VectorMatching,
+} from './ast.js';
+import { aggregateOperators, parsePromQLDuration, parsePromQLNumber, precedence, reservedMetricNames, staticDurationMilliseconds, type PromQLParserOptions } from './parser-internals.js';
+import { PromQLSelectorParser } from './parser-selector.js';
+
+export type { PromQLParserOptions } from './parser-internals.js';
+
+class PromQLParser extends PromQLSelectorParser {
+  parse(): Expression {
+    const expression = this.parseBinary(1);
+    if (this.current().kind !== 'eof') {this.fail(`Unexpected token ${JSON.stringify(this.current().value)}`);}
+    return expression;
+  }
+
+  private parseBinary(minimumPrecedence: number): Expression {
+    let left = this.parseUnary();
+    while (true) {
+      const token = this.current();
+      const operator = token.kind === 'identifier' || token.kind === 'operator' ? token.value : '';
+      const rank = precedence[operator];
+      if (rank === undefined || rank < minimumPrecedence) {break;}
+      this.index += 1;
+      const comparison = ['==', '!=', '>', '<', '>=', '<='].includes(operator);
+      const bool = comparison && this.consumeIdentifier('bool');
+      const vectorMatching = this.parseVectorMatching();
+      if (vectorMatching?.fillValues !== undefined && ['and', 'or', 'unless'].includes(operator)) {
+        this.fail('Fill modifiers cannot be used with set operators');
+      }
+      const nextMinimum = operator === '^' ? rank : rank + 1;
+      const right = this.parseBinary(nextMinimum);
+      const expression: BinaryExpression = {
+        kind: 'binary',
+        operator,
+        bool,
+        left,
+        right,
+        ...(vectorMatching === undefined ? {} : { vectorMatching }),
+      };
+      left = expression;
+    }
+    return left;
+  }
+
+  private parseUnary(): Expression {
+    if (this.consumeOperator('+')) {
+      return { kind: 'unary', operator: '+', expression: this.parseBinary(precedence['^']!) };
+    }
+    if (this.consumeOperator('-')) {
+      return { kind: 'unary', operator: '-', expression: this.parseBinary(precedence['^']!) };
+    }
+    return this.parsePrimary();
+  }
+
+  private parsePrimary(): Expression {
+    const token = this.current();
+    let expression: Expression;
+    if (token.kind === 'string') {
+      this.index += 1;
+      expression = { kind: 'string', value: token.value };
+    } else if (token.kind === 'number') {
+      this.index += 1;
+      expression = { kind: 'number', value: parsePromQLNumber(token.value) };
+    } else if (token.kind === 'punctuation' && token.value === '(') {
+      this.index += 1;
+      expression = this.parseBinary(1);
+      this.expectPunctuation(')');
+    } else if (token.kind === 'punctuation' && token.value === '{') {
+      expression = this.parseSelector();
+    } else if (token.kind === 'identifier') {
+      this.index += 1;
+      if (token.value.toLowerCase() === 'nan') {expression = { kind: 'number', value: Number.NaN };}
+      else if (token.value.toLowerCase() === 'inf') {expression = { kind: 'number', value: Infinity };}
+      else if (aggregateOperators.has(token.value)) {expression = this.parseAggregate(token.value);}
+      else if (this.current().value === '(') {expression = this.parseCall(token.value);}
+      else {
+        if (reservedMetricNames.has(token.value)) {this.fail(`Reserved PromQL keyword ${JSON.stringify(token.value)} cannot be used as an unquoted metric name`);}
+        expression = this.parseSelector(token.value);
+      }
+    } else {
+      this.fail(`Expected an expression, found ${JSON.stringify(token.value)}`);
+    }
+    return this.parsePostfix(expression);
+  }
+
+  private parsePostfix(expression: Expression): Expression {
+    if (!this.consumePunctuation('[')) {return expression;}
+    const rangeExpression = this.parseDurationExpression();
+    const staticRangeMs = staticDurationMilliseconds(rangeExpression);
+    if (staticRangeMs !== undefined && staticRangeMs <= 0) {this.fail('A subquery range must be greater than zero');}
+    if (!this.consumePunctuation(':')) {
+      this.fail('A range selector can only follow a vector selector; use a subquery with ":" for expressions');
+    }
+    if (this.containsExtendedRangeSelector(expression)) {
+      this.fail('Extended range selectors are not supported for subqueries');
+    }
+    let stepMs: number | undefined;
+    let stepExpression: DurationExpression | undefined;
+    if (!(this.current().kind === 'punctuation' && this.current().value === ']')) {
+      stepExpression = this.parseDurationExpression();
+      stepMs = staticDurationMilliseconds(stepExpression) ?? 0;
+      if (stepMs <= 0 && staticDurationMilliseconds(stepExpression) !== undefined) {
+        this.fail('A subquery resolution must be greater than zero');
+      }
+    }
+    this.expectPunctuation(']');
+    const modifiers = this.parseSelectorModifiers();
+    if (modifiers.rangeModifier !== undefined) {
+      this.fail('Extended range selectors are not supported for subqueries');
+    }
+    const subquery: SubqueryExpression = {
+      kind: 'subquery',
+      expression,
+      rangeMs: staticRangeMs ?? 0,
+      ...(staticRangeMs === undefined ? { rangeExpression } : {}),
+      ...(stepMs === undefined ? {} : { stepMs }),
+      ...(stepExpression === undefined || staticDurationMilliseconds(stepExpression) !== undefined
+        ? {} : { stepExpression }),
+      ...modifiers,
+    };
+    return subquery;
+  }
+
+  private containsExtendedRangeSelector(expression: Expression): boolean {
+    switch (expression.kind) {
+      case 'selector': return expression.rangeModifier !== undefined;
+      case 'subquery': return this.containsExtendedRangeSelector(expression.expression);
+      case 'unary': return this.containsExtendedRangeSelector(expression.expression);
+      case 'binary': return this.containsExtendedRangeSelector(expression.left)
+        || this.containsExtendedRangeSelector(expression.right);
+      case 'aggregate': return this.containsExtendedRangeSelector(expression.expression)
+        || (expression.parameter !== undefined && this.containsExtendedRangeSelector(expression.parameter));
+      case 'call': return expression.arguments.some((argument) => this.containsExtendedRangeSelector(argument));
+      case 'number':
+      case 'string': return false;
+    }
+  }
+
+  private parseAggregate(operator: string): AggregateExpression {
+    let grouping: AggregateExpression['grouping'];
+    if (this.current().kind === 'identifier' && (this.current().value === 'by' || this.current().value === 'without')) {
+      const mode = this.current().value as 'by' | 'without';
+      this.index += 1;
+      grouping = { mode, labels: this.parseLabelList() };
+    }
+    this.expectPunctuation('(');
+    const arguments_: Expression[] = [];
+    if (this.current().value !== ')') {
+      arguments_.push(this.parseBinary(1));
+      while (this.consumePunctuation(',')) {arguments_.push(this.parseBinary(1));}
+    }
+    this.expectPunctuation(')');
+
+    const parameterized = operator === 'topk' || operator === 'bottomk' || operator === 'quantile'
+      || operator === 'count_values' || operator === 'limitk' || operator === 'limit_ratio';
+    const expected = parameterized ? 2 : 1;
+    if (arguments_.length !== expected) {this.fail(`${operator} expects ${expected} argument${expected === 1 ? '' : 's'}`);}
+    const expression = arguments_[expected - 1]!;
+    const parameter = parameterized ? arguments_[0] : undefined;
+    if (this.current().kind === 'identifier' && (this.current().value === 'by' || this.current().value === 'without')) {
+      if (grouping !== undefined) {this.fail('An aggregation can only have one grouping modifier');}
+      const mode = this.current().value as 'by' | 'without';
+      this.index += 1;
+      grouping = { mode, labels: this.parseLabelList() };
+    }
+    return {
+      kind: 'aggregate',
+      operator,
+      ...(grouping === undefined ? {} : { grouping }),
+      ...(parameter === undefined ? {} : { parameter }),
+      expression,
+    };
+  }
+
+  private parseCall(name: string): CallExpression {
+    this.expectPunctuation('(');
+    const arguments_: Expression[] = [];
+    if (this.current().value !== ')') {
+      arguments_.push(this.parseBinary(1));
+      while (this.consumePunctuation(',')) {
+        arguments_.push(name === 'info' && arguments_.length === 1
+          ? this.parseInfoSelectorArgument()
+          : this.parseBinary(1));
+      }
+    }
+    this.expectPunctuation(')');
+    return { kind: 'call', name, arguments: arguments_ };
+  }
+
+  private parseInfoSelectorArgument(): SelectorExpression {
+    if (this.current().value !== '{') {this.fail('info expects a label selector as its second argument');}
+    const selector = this.parseSelector(undefined, true);
+    if (selector.kind !== 'selector' || selector.rangeMs !== undefined
+      || selector.offsetMs !== 0 || selector.offsetExpression !== undefined || selector.at !== undefined) {
+      this.fail('info expects an unmodified label selector as its second argument');
+    }
+    return selector;
+  }
+
+  private parseVectorMatching(): VectorMatching | undefined {
+    let mode: 'on' | 'ignoring' | undefined;
+    let labels: readonly string[] = [];
+    if (this.current().kind === 'identifier' && (this.current().value === 'on' || this.current().value === 'ignoring')) {
+      mode = this.current().value as 'on' | 'ignoring';
+      this.index += 1;
+      labels = this.parseLabelList();
+    }
+    let cardinality: VectorMatching['cardinality'];
+    let include: readonly string[] = [];
+    if (this.current().kind === 'identifier' && (this.current().value === 'group_left' || this.current().value === 'group_right')) {
+      const group = this.current().value;
+      this.index += 1;
+      cardinality = group === 'group_left' ? 'many-to-one' : 'one-to-many';
+      if (this.current().value === '(') {include = this.parseLabelList();}
+    }
+    let fillValues: VectorMatching['fillValues'];
+    if (this.isFillModifierStart()) {
+      const firstModifier = this.current().value;
+      this.index += 1;
+      const firstValue = this.parseFillValue();
+      if (firstModifier === 'fill') {
+        fillValues = { left: firstValue, right: firstValue };
+      } else if (firstModifier === 'fill_left') {
+        let right: number | undefined;
+        if (this.isFillModifierStart()) {
+          if (this.current().value !== 'fill_right') {this.fail('fill_left can only be combined with fill_right');}
+          this.index += 1;
+          right = this.parseFillValue();
+        }
+        fillValues = { left: firstValue, ...(right === undefined ? {} : { right }) };
+      } else {
+        let left: number | undefined;
+        if (this.isFillModifierStart()) {
+          if (this.current().value !== 'fill_left') {this.fail('fill_right can only be combined with fill_left');}
+          this.index += 1;
+          left = this.parseFillValue();
+        }
+        fillValues = { ...(left === undefined ? {} : { left }), right: firstValue };
+      }
+      if (this.isFillModifierStart()) {this.fail('Fill modifiers can be specified once per side');}
+    }
+    if (mode === undefined && cardinality === undefined && fillValues === undefined) {return undefined;}
+    return {
+      mode: mode ?? 'ignoring',
+      labels,
+      ...(cardinality === undefined ? {} : { cardinality }),
+      include,
+      ...(fillValues === undefined ? {} : { fillValues }),
+    };
+  }
+
+  private isFillModifierStart(): boolean {
+    return this.current().kind === 'identifier'
+      && ['fill', 'fill_left', 'fill_right'].includes(this.current().value)
+      && this.peek(1).value === '(';
+  }
+
+  private parseFillValue(): number {
+    this.expectPunctuation('(');
+    let sign = 1;
+    if (this.consumeOperator('-')) {sign = -1;}
+    else {this.consumeOperator('+');}
+    const token = this.current();
+    let value: number;
+    if (token.kind === 'number') {
+      value = parsePromQLNumber(token.value);
+    } else if (token.kind === 'duration') {
+      value = parsePromQLDuration(token.value) / 1_000;
+    } else if (token.kind === 'identifier' && token.value === 'NaN') {
+      value = Number.NaN;
+    } else if (token.kind === 'identifier' && token.value === 'Inf') {
+      value = Infinity;
+    } else {
+      this.fail('A fill value must be a numeric literal');
+    }
+    this.index += 1;
+    this.expectPunctuation(')');
+    return sign * value;
+  }
+
+
+}
+
+export function parsePromQL(source: string, options: PromQLParserOptions = {}): Expression {
+  if (source.length === 0) {throw new SyntaxError('PromQL expression is empty');}
+  if (source.length > 16_384) {throw new SyntaxError('PromQL expression exceeds 16384 characters');}
+  return new PromQLParser(source, options).parse();
+}
