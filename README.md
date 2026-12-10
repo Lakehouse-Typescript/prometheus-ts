@@ -1,0 +1,63 @@
+# prometheus-ts
+
+[![Build](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml/badge.svg)](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml)
+
+A TypeScript monitoring server for Node.js. It scrapes metrics, stores them on
+disk, and lets you query them with PromQL. It can record query results as new
+metrics and send alerts to Alertmanager.
+
+## Install
+
+Install the package in your project with Node.js 22.19 or later:
+
+```sh
+npm install prometheus-ts
+```
+
+The package provides the `prometheus-ts` server command and the `promtool`
+configuration and data tools.
+
+## Quick start
+
+Create `prometheus.yml`. This example scrapes the server's own metrics every 15
+seconds.
+
+```yaml
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['127.0.0.1:9090']
+```
+
+Check the configuration and start the server with the package commands.
+
+```sh
+npx promtool check config prometheus.yml
+npx prometheus-ts --config.file=prometheus.yml --web.listen-address=127.0.0.1:9090
+```
+
+Run `up{job="prometheus"}` on the [query page](http://127.0.0.1:9090/query).
+A result of `1` means the scrape succeeded. See
+[Targets](http://127.0.0.1:9090/targets) for scrape status.
+
+## Guides
+
+- [Server configuration](docs/configuration.md) and [service discovery](docs/discovery.md)
+- [HTTP and TypeScript APIs](docs/api.md)
+- [Recording and alerting rules](docs/rules.md)
+- [Storage and capacity planning](docs/architecture.md#capacity-planning)
+- [Command-line tools](docs/tools.md) and [supported features](docs/feature-status.md)
+
+## Development
+
+Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`,
+`npm test`, and `npm run build`. Start the server from source with
+`npm run dev -- --config.file=prometheus.yml`. See the
+[architecture guide](docs/architecture.md) for the source layout.
+
+## License
+
+[Apache License 2.0](LICENSE)

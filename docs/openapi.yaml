@@ -1,0 +1,1531 @@
+openapi: 3.1.0
+info:
+  title: prometheus-ts HTTP API
+  version: 0.0.1
+  description: OpenAPI description for the query, search, target, alert, metadata, and operational endpoints.
+servers:
+  - url: /
+tags:
+  - name: Query
+    description: Evaluate PromQL expressions and inspect stored series.
+  - name: Targets
+    description: Inspect active scrape targets and target metadata.
+  - name: Status
+    description: Inspect server build, runtime, configuration, and storage state.
+  - name: Rules and alerts
+    description: Inspect loaded rule groups and alert states.
+  - name: TSDB administration
+    description: Create snapshots and manage series deletion when the admin API is enabled.
+paths:
+  /api/v1/openapi.yaml:
+    get:
+      tags: [Status]
+      operationId: getOpenApiDescription
+      summary: Get the HTTP API description
+      parameters:
+        - name: openapi_version
+          in: query
+          description: OpenAPI document version to return.
+          schema:
+            type: string
+            enum: ['3.1', '3.2']
+      responses:
+        '200':
+          description: OpenAPI document in YAML format.
+          content:
+            application/yaml:
+              schema:
+                type: object
+  /api/v1/query:
+    get:
+      tags: [Query]
+      operationId: queryInstant
+      summary: Evaluate an instant query
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Time'
+        - $ref: '#/components/parameters/Timeout'
+        - $ref: '#/components/parameters/QueryLookbackDelta'
+        - $ref: '#/components/parameters/QueryResultLimit'
+        - $ref: '#/components/parameters/Stats'
+        - $ref: '#/components/parameters/Cost'
+        - $ref: '#/components/parameters/MaxSeries'
+        - $ref: '#/components/parameters/MaxSamplesRead'
+        - $ref: '#/components/parameters/MaxQueryDuration'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: queryInstantPost
+      summary: Evaluate an instant query
+      requestBody:
+        $ref: '#/components/requestBodies/InstantQueryForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/query_range:
+    get:
+      tags: [Query]
+      operationId: queryRange
+      summary: Evaluate a range query
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+        - $ref: '#/components/parameters/Step'
+        - $ref: '#/components/parameters/Timeout'
+        - $ref: '#/components/parameters/QueryLookbackDelta'
+        - $ref: '#/components/parameters/QueryResultLimit'
+        - $ref: '#/components/parameters/Stats'
+        - $ref: '#/components/parameters/Cost'
+        - $ref: '#/components/parameters/MaxSeries'
+        - $ref: '#/components/parameters/MaxSamplesRead'
+        - $ref: '#/components/parameters/MaxQueryDuration'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: queryRangePost
+      summary: Evaluate a range query
+      requestBody:
+        $ref: '#/components/requestBodies/RangeQueryForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/query_cost:
+    get:
+      tags: [Query]
+      operationId: estimateInstantQueryCost
+      summary: Estimate the cost of an instant query
+      description: Available with --enable-feature=query-cost.
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Time'
+        - $ref: '#/components/parameters/Timeout'
+        - $ref: '#/components/parameters/QueryLookbackDelta'
+        - $ref: '#/components/parameters/QueryResultLimit'
+        - $ref: '#/components/parameters/Stats'
+        - $ref: '#/components/parameters/Cost'
+        - $ref: '#/components/parameters/MaxSeries'
+        - $ref: '#/components/parameters/MaxSamplesRead'
+        - $ref: '#/components/parameters/MaxQueryDuration'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: estimateInstantQueryCostPost
+      summary: Estimate the cost of an instant query
+      description: Available with --enable-feature=query-cost.
+      requestBody:
+        $ref: '#/components/requestBodies/InstantQueryForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/query_range_cost:
+    get:
+      tags: [Query]
+      operationId: estimateRangeQueryCost
+      summary: Estimate the cost of a range query
+      description: Available with --enable-feature=query-cost.
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+        - $ref: '#/components/parameters/Step'
+        - $ref: '#/components/parameters/Timeout'
+        - $ref: '#/components/parameters/QueryLookbackDelta'
+        - $ref: '#/components/parameters/QueryResultLimit'
+        - $ref: '#/components/parameters/Stats'
+        - $ref: '#/components/parameters/Cost'
+        - $ref: '#/components/parameters/MaxSeries'
+        - $ref: '#/components/parameters/MaxSamplesRead'
+        - $ref: '#/components/parameters/MaxQueryDuration'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: estimateRangeQueryCostPost
+      summary: Estimate the cost of a range query
+      description: Available with --enable-feature=query-cost.
+      requestBody:
+        $ref: '#/components/requestBodies/RangeQueryForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/query_exemplars:
+    get:
+      tags: [Query]
+      operationId: queryExemplars
+      summary: Find exemplars for selectors in a PromQL expression
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: queryExemplarsPost
+      summary: Find exemplars for selectors in a PromQL expression
+      requestBody:
+        $ref: '#/components/requestBodies/ExemplarQueryForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/format_query:
+    get:
+      tags: [Query]
+      operationId: formatPromQLQuery
+      summary: Format a PromQL expression
+      parameters:
+        - $ref: '#/components/parameters/Query'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: formatPromQLQueryPost
+      summary: Format a PromQL expression
+      requestBody:
+        $ref: '#/components/requestBodies/PromQLForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/parse_query:
+    get:
+      tags: [Query]
+      operationId: parsePromQLQuery
+      summary: Parse a PromQL expression into an AST
+      parameters:
+        - $ref: '#/components/parameters/Query'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: parsePromQLQueryPost
+      summary: Parse a PromQL expression into an AST
+      requestBody:
+        $ref: '#/components/requestBodies/PromQLForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/search/metric_names:
+    get:
+      tags: [Query]
+      operationId: searchMetricNames
+      summary: Search metric names
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      parameters:
+        - $ref: '#/components/parameters/SearchMatchers'
+        - $ref: '#/components/parameters/SearchTerms'
+        - $ref: '#/components/parameters/SearchExpression'
+        - $ref: '#/components/parameters/SearchFuzzThreshold'
+        - $ref: '#/components/parameters/SearchFuzzAlgorithm'
+        - $ref: '#/components/parameters/SearchCaseSensitive'
+        - $ref: '#/components/parameters/SearchSortBy'
+        - $ref: '#/components/parameters/SearchSortDirection'
+        - $ref: '#/components/parameters/SearchIncludeScore'
+        - $ref: '#/components/parameters/SearchStart'
+        - $ref: '#/components/parameters/SearchEnd'
+        - $ref: '#/components/parameters/SearchLimit'
+        - $ref: '#/components/parameters/SearchBatchSize'
+        - $ref: '#/components/parameters/SearchCursor'
+        - $ref: '#/components/parameters/SearchIncludeMetadata'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: searchMetricNamesPost
+      summary: Search metric names
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      requestBody:
+        $ref: '#/components/requestBodies/MetricNameSearchForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/search/label_names:
+    get:
+      tags: [Query]
+      operationId: searchLabelNames
+      summary: Search label names
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      parameters:
+        - $ref: '#/components/parameters/SearchMatchers'
+        - $ref: '#/components/parameters/SearchTerms'
+        - $ref: '#/components/parameters/SearchExpression'
+        - $ref: '#/components/parameters/SearchFuzzThreshold'
+        - $ref: '#/components/parameters/SearchFuzzAlgorithm'
+        - $ref: '#/components/parameters/SearchCaseSensitive'
+        - $ref: '#/components/parameters/SearchSortBy'
+        - $ref: '#/components/parameters/SearchSortDirection'
+        - $ref: '#/components/parameters/SearchIncludeScore'
+        - $ref: '#/components/parameters/SearchStart'
+        - $ref: '#/components/parameters/SearchEnd'
+        - $ref: '#/components/parameters/SearchLimit'
+        - $ref: '#/components/parameters/SearchBatchSize'
+        - $ref: '#/components/parameters/SearchCursor'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: searchLabelNamesPost
+      summary: Search label names
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      requestBody:
+        $ref: '#/components/requestBodies/LabelNameSearchForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/search/label_values:
+    get:
+      tags: [Query]
+      operationId: searchLabelValues
+      summary: Search values for a label
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      parameters:
+        - $ref: '#/components/parameters/SearchLabelName'
+        - $ref: '#/components/parameters/SearchMatchers'
+        - $ref: '#/components/parameters/SearchTerms'
+        - $ref: '#/components/parameters/SearchExpression'
+        - $ref: '#/components/parameters/SearchFuzzThreshold'
+        - $ref: '#/components/parameters/SearchFuzzAlgorithm'
+        - $ref: '#/components/parameters/SearchCaseSensitive'
+        - $ref: '#/components/parameters/SearchSortBy'
+        - $ref: '#/components/parameters/SearchSortDirection'
+        - $ref: '#/components/parameters/SearchIncludeScore'
+        - $ref: '#/components/parameters/SearchStart'
+        - $ref: '#/components/parameters/SearchEnd'
+        - $ref: '#/components/parameters/SearchLimit'
+        - $ref: '#/components/parameters/SearchBatchSize'
+        - $ref: '#/components/parameters/SearchCursor'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: searchLabelValuesPost
+      summary: Search values for a label
+      description: Available with --enable-feature=search-api. Results stream as newline-delimited JSON.
+      requestBody:
+        $ref: '#/components/requestBodies/LabelValueSearchForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/SearchStream'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/series:
+    get:
+      tags: [Query]
+      operationId: listSeries
+      summary: List series matching selectors
+      parameters:
+        - $ref: '#/components/parameters/SeriesMatchers'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - $ref: '#/components/parameters/MetadataResultLimit'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: listSeriesPost
+      summary: List series matching selectors
+      requestBody:
+        $ref: '#/components/requestBodies/SeriesForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/labels:
+    get:
+      tags: [Query]
+      operationId: listLabelNames
+      summary: List label names
+      parameters:
+        - $ref: '#/components/parameters/Matchers'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - $ref: '#/components/parameters/MetadataResultLimit'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: listLabelNamesPost
+      summary: List label names
+      requestBody:
+        $ref: '#/components/requestBodies/MatcherForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/label/{name}/values:
+    get:
+      tags: [Query]
+      operationId: listLabelValues
+      summary: List values for a label name
+      parameters:
+        - $ref: '#/components/parameters/LabelName'
+        - $ref: '#/components/parameters/Matchers'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - $ref: '#/components/parameters/MetadataResultLimit'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: listLabelValuesPost
+      summary: List values for a label name
+      parameters:
+        - $ref: '#/components/parameters/LabelName'
+      requestBody:
+        $ref: '#/components/requestBodies/MatcherForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/metadata:
+    get:
+      tags: [Query]
+      operationId: listMetricMetadata
+      summary: List metric-family metadata
+      parameters:
+        - name: metric
+          in: query
+          description: Filter by metric family name. This parameter may be repeated.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit_per_metric
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Query]
+      operationId: listMetricMetadataPost
+      summary: List metric-family metadata
+      requestBody:
+        $ref: '#/components/requestBodies/MetadataForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/targets:
+    get:
+      tags: [Targets]
+      operationId: listTargets
+      summary: List active or dropped scrape targets
+      parameters:
+        - name: scrapePool
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [active, dropped, any]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/scrape_pools:
+    get:
+      tags: [Targets]
+      operationId: listScrapePools
+      summary: List configured scrape pools
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/scrape_pools/config:
+    get:
+      tags: [Targets]
+      operationId: getScrapePoolConfig
+      summary: Get the configuration for a scrape pool
+      description: Returns the pool configuration as YAML with resolved scrape settings and masked inline credentials.
+      parameters:
+        - $ref: '#/components/parameters/ScrapePool'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/targets/relabel_steps:
+    get:
+      tags: [Targets]
+      operationId: inspectTargetRelabelSteps
+      summary: Inspect target relabeling steps
+      parameters:
+        - $ref: '#/components/parameters/ScrapePool'
+        - $ref: '#/components/parameters/TargetLabels'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/targets/metadata:
+    get:
+      tags: [Targets]
+      operationId: listTargetMetadata
+      summary: List metric metadata reported by scrape targets
+      parameters:
+        - name: match_target
+          in: query
+          description: PromQL label selector for target labels.
+          schema:
+            type: string
+        - name: metric
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/alertmanagers:
+    get:
+      tags: [Rules and alerts]
+      operationId: listAlertmanagers
+      summary: List active and dropped Alertmanager targets
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/rules:
+    get:
+      tags: [Rules and alerts]
+      operationId: listRules
+      summary: List loaded recording and alerting rules
+      description: Return group and per-rule evaluation health, timestamps, durations, errors, and alert state.
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [alert, record]
+        - name: rule_name[]
+          in: query
+          description: Return rules with any of the supplied names.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: rule_group[]
+          in: query
+          description: Return rules from any of the supplied groups.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: file[]
+          in: query
+          description: Return rules from any of the supplied files.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: match[]
+          in: query
+          description: Return rules whose configured labels match any supplied selector.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: exclude_alerts
+          in: query
+          description: Omit active alert instances from alerting rules.
+          schema:
+            type: boolean
+            default: false
+        - name: group_limit
+          in: query
+          description: Maximum number of filtered rule groups to return. Zero returns all groups.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: group_next_token
+          in: query
+          description: Continue from the opaque token returned by a previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/alerts:
+    get:
+      tags: [Rules and alerts]
+      operationId: listAlerts
+      summary: List active alert instances
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/notifications:
+    get:
+      tags: [Status]
+      operationId: listStatusNotifications
+      summary: List active server status notifications
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/notifications/live:
+    get:
+      tags: [Status]
+      operationId: streamStatusNotifications
+      summary: Stream live server status notifications
+      description: Sends active notifications when the stream opens, then sends each update as a Server-Sent Event. The endpoint returns 204 when the configured subscriber limit is reached.
+      responses:
+        '200':
+          description: A stream of notification JSON objects in Server-Sent Events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '204':
+          description: The configured maximum number of live subscribers is already connected.
+  /api/v1/status/buildinfo:
+    get:
+      tags: [Status]
+      operationId: getBuildInformation
+      summary: Get server build information
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /api/v1/status/self_metrics:
+    get:
+      tags: [Status]
+      operationId: getSelfMetrics
+      summary: Get runtime metrics as Prometheus metric families
+      parameters:
+        - name: metric_name_pattern
+          in: query
+          description: Fully anchored RE2 expression used to select metric family names.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Prometheus metric family data in ProtoJSON format.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status:
+                    type: string
+                    enum: [success]
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, help, type, metric]
+                      properties:
+                        name:
+                          type: string
+                        help:
+                          type: string
+                        type:
+                          type: string
+                          enum: [COUNTER, GAUGE, HISTOGRAM, SUMMARY, UNTYPED]
+                        metric:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: true
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/status/walreplay:
+    get:
+      tags: [Status]
+      operationId: getWalReplayStatus
+      summary: Get live WAL replay segment progress
+      description: Available during startup before the server is ready. The current segment advances as WAL segments are replayed.
+      responses:
+        '200':
+          description: WAL replay segment indexes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status:
+                    type: string
+                    enum: [success]
+                  data:
+                    type: object
+                    required: [min, max, current]
+                    properties:
+                      min:
+                        type: integer
+                      max:
+                        type: integer
+                      current:
+                        type: integer
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/features:
+    get:
+      tags: [Status]
+      operationId: getEnabledFeatures
+      summary: List feature availability
+      description: The prometheus category reports whether the instance runs in Agent mode or server mode. The api category reports administrative and receiver endpoints alongside query capabilities. The otlp_receiver category reports OTLP ingestion and temporality options. The promql category reports language and evaluation features. The rules category reports rule evaluation and recording metadata. The scrape category reports scrape negotiation and metadata options. The tsdb category reports local storage features such as exemplar storage, start-timestamp storage, and shutdown snapshots.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /api/v1/status/runtimeinfo:
+    get:
+      tags: [Status]
+      operationId: getRuntimeInformation
+      summary: Get server runtime information
+      responses:
+        '200':
+          description: Current server, configuration, and TSDB runtime information.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RuntimeInformation'
+  /api/v1/status/tsdb:
+    get:
+      tags: [Status]
+      operationId: getTsdbStatus
+      summary: Get TSDB head cardinality and storage statistics
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum entries in each cardinality ranking. The default is 10.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10000
+            default: 10
+      responses:
+        '200':
+          description: Head cardinality rankings and local TSDB storage counters.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TSDBStatusData'
+  /api/v1/status/tsdb/blocks:
+    get:
+      tags: [Status]
+      operationId: getTsdbBlocks
+      summary: List persisted TSDB blocks
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /api/v1/status/config:
+    get:
+      tags: [Status]
+      operationId: getLoadedConfiguration
+      summary: Get the loaded server configuration
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /api/v1/status/flags:
+    get:
+      tags: [Status]
+      operationId: getCommandLineFlags
+      summary: Get supported command-line flag values
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /api/v1/admin/tsdb/snapshot:
+    post:
+      tags: [TSDB administration]
+      operationId: createTsdbSnapshot
+      summary: Create a consistent TSDB snapshot
+      description: Available when the web.enable-admin-api flag is enabled.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                skip_head:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [TSDB administration]
+      operationId: createTsdbSnapshotPut
+      summary: Create a consistent TSDB snapshot
+      description: Available when the web.enable-admin-api flag is enabled.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                skip_head:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/admin/tsdb/delete_series:
+    post:
+      tags: [TSDB administration]
+      operationId: deleteSeries
+      summary: Delete samples matching selectors and an optional time range
+      description: Available when the web.enable-admin-api flag is enabled.
+      requestBody:
+        $ref: '#/components/requestBodies/DeleteSeriesForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [TSDB administration]
+      operationId: deleteSeriesPut
+      summary: Delete samples matching selectors and an optional time range
+      description: Available when the web.enable-admin-api flag is enabled.
+      requestBody:
+        $ref: '#/components/requestBodies/DeleteSeriesForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/admin/tsdb/clean_tombstones:
+    post:
+      tags: [TSDB administration]
+      operationId: cleanTsdbTombstones
+      summary: Compact deleted samples and clean TSDB tombstones
+      description: Available when the web.enable-admin-api flag is enabled.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [TSDB administration]
+      operationId: cleanTsdbTombstonesPut
+      summary: Compact deleted samples and clean TSDB tombstones
+      description: Available when the web.enable-admin-api flag is enabled.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  parameters:
+    SearchMatchers:
+      name: match[]
+      in: query
+      description: PromQL selector used to scope the search. Repeat to combine selectors.
+      schema:
+        type: array
+        items:
+          type: string
+      style: form
+      explode: true
+    SearchTerms:
+      name: search[]
+      in: query
+      description: Fuzzy search term. Repeat to match any of the supplied terms.
+      schema:
+        type: array
+        items:
+          type: string
+      style: form
+      explode: true
+    SearchExpression:
+      name: search_expr
+      in: query
+      description: Boolean expression using NOT, AND, OR, parentheses, and quoted terms.
+      schema:
+        type: string
+    SearchFuzzThreshold:
+      name: fuzz_threshold
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 100
+    SearchFuzzAlgorithm:
+      name: fuzz_alg
+      in: query
+      schema:
+        type: string
+        enum: [subsequence, jarowinkler, substring, substring_left]
+    SearchCaseSensitive:
+      name: case_sensitive
+      in: query
+      schema:
+        type: boolean
+        default: true
+    SearchSortBy:
+      name: sort_by
+      in: query
+      schema:
+        type: string
+        enum: [alpha, score]
+    SearchSortDirection:
+      name: sort_dir
+      in: query
+      description: Valid with sort_by=alpha.
+      schema:
+        type: string
+        enum: [asc, dsc]
+    SearchIncludeScore:
+      name: include_score
+      in: query
+      schema:
+        type: boolean
+        default: false
+    SearchStart:
+      name: start
+      in: query
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    SearchEnd:
+      name: end
+      in: query
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    SearchLimit:
+      name: limit
+      in: query
+      description: Maximum results. Defaults to 100 and is bounded by --web.search.max-limit.
+      schema:
+        type: integer
+        minimum: 1
+    SearchBatchSize:
+      name: batch_size
+      in: query
+      description: Preferred results per stream batch, clamped to 1000 and the effective limit.
+      schema:
+        type: integer
+        minimum: 1
+    SearchCursor:
+      name: cursor
+      in: query
+      description: Opaque cursor returned in the previous stream trailer. Send it alone to continue.
+      schema:
+        type: string
+    SearchIncludeMetadata:
+      name: include_metadata
+      in: query
+      description: Include active scrape target metadata with metric names.
+      schema:
+        type: boolean
+    SearchLabelName:
+      name: label
+      in: query
+      required: true
+      description: Label whose values are searched.
+      schema:
+        type: string
+    Query:
+      name: query
+      in: query
+      required: true
+      description: PromQL expression.
+      schema:
+        type: string
+    QueryResultLimit:
+      name: limit
+      in: query
+      description: Maximum vector or matrix series returned by query endpoints. 0 disables the limit; cost endpoints validate and ignore it.
+      schema:
+        type: integer
+        minimum: 0
+    MetadataResultLimit:
+      name: limit
+      in: query
+      description: Maximum matching series used to compute metadata and maximum returned series, label names, or label values. 0 disables the limit.
+      schema:
+        type: integer
+        minimum: 0
+    QueryLookbackDelta:
+      name: lookback_delta
+      in: query
+      description: Per-query lookback override as a duration or floating-point number of seconds. A missing or zero value uses the server default.
+      schema:
+        type: string
+    Time:
+      name: time
+      in: query
+      description: RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    Start:
+      name: start
+      in: query
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    End:
+      name: end
+      in: query
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    RangeStart:
+      name: start
+      in: query
+      required: true
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    RangeEnd:
+      name: end
+      in: query
+      required: true
+      description: Inclusive RFC3339 timestamp or Unix timestamp in seconds.
+      schema:
+        type: string
+    Step:
+      name: step
+      in: query
+      required: true
+      description: Query resolution as a duration or a number of seconds.
+      schema:
+        type: string
+    Timeout:
+      name: timeout
+      in: query
+      description: Positive maximum query duration, bounded by the server query timeout.
+      schema:
+        type: string
+    Stats:
+      name: stats
+      in: query
+      description: Include query statistics; all adds per-step sample counts when promql-per-step-stats is enabled.
+      schema:
+        type: string
+        enum: ['true', all]
+    Cost:
+      name: cost
+      in: query
+      description: Include estimated and actual cost in query results.
+      schema:
+        type: boolean
+    MaxSeries:
+      name: max_series
+      in: query
+      description: Per-request maximum series count when query-cost is enabled.
+      schema:
+        type: integer
+        minimum: 0
+    MaxSamplesRead:
+      name: max_samples_read
+      in: query
+      description: Per-request maximum samples read when query-cost is enabled.
+      schema:
+        type: integer
+        minimum: 0
+    MaxQueryDuration:
+      name: max_query_duration
+      in: query
+      description: Per-request maximum query duration when query-cost is enabled.
+      schema:
+        type: string
+    Matchers:
+      name: match[]
+      in: query
+      description: PromQL selector. Repeat this parameter to provide multiple selectors.
+      schema:
+        type: array
+        items:
+          type: string
+      style: form
+      explode: true
+    SeriesMatchers:
+      name: match[]
+      in: query
+      required: true
+      description: PromQL selector. Repeat this parameter to provide multiple selectors.
+      schema:
+        type: array
+        minItems: 1
+        items:
+          type: string
+      style: form
+      explode: true
+    LabelName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    ScrapePool:
+      name: scrapePool
+      in: query
+      required: true
+      description: Name of a configured scrape pool.
+      schema:
+        type: string
+    TargetLabels:
+      name: labels
+      in: query
+      required: true
+      description: JSON object containing the target labels before relabeling.
+      schema:
+        type: string
+  requestBodies:
+    PromQLForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [query]
+            properties:
+              query:
+                type: string
+    MetricNameSearchForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/SearchForm'
+              - type: object
+                properties:
+                  include_metadata:
+                    type: boolean
+    LabelNameSearchForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            $ref: '#/components/schemas/SearchForm'
+    LabelValueSearchForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/SearchForm'
+              - type: object
+                required: [label]
+                properties:
+                  label:
+                    type: string
+    InstantQueryForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [query]
+            properties:
+              query:
+                type: string
+              time:
+                type: string
+              timeout:
+                type: string
+              lookback_delta:
+                type: string
+              limit:
+                type: integer
+                minimum: 0
+              stats:
+                type: string
+                enum: ['true', all]
+              cost:
+                type: boolean
+              max_series:
+                type: integer
+                minimum: 0
+              max_samples_read:
+                type: integer
+                minimum: 0
+              max_query_duration:
+                type: string
+    RangeQueryForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [query, start, end, step]
+            properties:
+              query:
+                type: string
+              start:
+                type: string
+              end:
+                type: string
+              step:
+                type: string
+              limit:
+                type: integer
+                minimum: 0
+              timeout:
+                type: string
+              lookback_delta:
+                type: string
+              stats:
+                type: string
+                enum: ['true', all]
+              cost:
+                type: boolean
+              max_series:
+                type: integer
+                minimum: 0
+              max_samples_read:
+                type: integer
+                minimum: 0
+              max_query_duration:
+                type: string
+    ExemplarQueryForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [query]
+            properties:
+              query:
+                type: string
+              start:
+                type: string
+              end:
+                type: string
+    MatcherForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            properties:
+              "match[]":
+                type: array
+                items:
+                  type: string
+                style: form
+                explode: true
+              start:
+                type: string
+              end:
+                type: string
+              limit:
+                type: integer
+                minimum: 0
+    SeriesForm:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: ["match[]"]
+            properties:
+              "match[]":
+                type: array
+                minItems: 1
+                items:
+                  type: string
+                style: form
+                explode: true
+              start:
+                type: string
+              end:
+                type: string
+              limit:
+                type: integer
+                minimum: 0
+    MetadataForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            properties:
+              metric:
+                type: array
+                items:
+                  type: string
+              limit:
+                type: integer
+                minimum: 0
+              limit_per_metric:
+                type: integer
+                minimum: 0
+    DeleteSeriesForm:
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: ["match[]"]
+            properties:
+              "match[]":
+                type: array
+                items:
+                  type: string
+              start:
+                type: string
+              end:
+                type: string
+  responses:
+    SearchStream:
+      description: Newline-delimited JSON batches followed by a success trailer with pagination state.
+      content:
+        application/x-ndjson:
+          schema:
+            type: string
+            description: Each line is a JSON object with a results array or stream trailer.
+    Success:
+      description: Successful Prometheus API response.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Success'
+    Error:
+      description: Prometheus API error response.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    RuntimeInformation:
+      type: object
+      required:
+        - startTime
+        - serverTime
+        - CWD
+        - hostname
+        - nodeVersion
+        - uptime
+        - reloadConfigSuccess
+        - lastConfigTime
+        - timeSeriesCount
+        - storageRetention
+      properties:
+        startTime: { type: string, format: date-time }
+        serverTime: { type: string, format: date-time }
+        CWD: { type: string }
+        hostname: { type: string }
+        nodeVersion: { type: string }
+        uptime: { type: number, minimum: 0 }
+        reloadConfigSuccess: { type: boolean }
+        lastConfigTime: { type: string, format: date-time }
+        timeSeriesCount: { type: integer, minimum: 0 }
+        storageRetention: { type: string }
+    TSDBStatusData:
+      type: object
+      required:
+        - headStats
+        - seriesCountByMetricName
+        - labelValueCountByLabelName
+        - memoryInBytesByLabelName
+        - seriesCountByLabelValuePair
+        - blockStats
+        - walStats
+        - walPath
+      properties:
+        headStats:
+          type: object
+          required: [numSeries, numLabelPairs, chunkCount, minTime, maxTime]
+          properties:
+            numSeries: { type: integer, minimum: 0 }
+            numLabelPairs: { type: integer, minimum: 0 }
+            chunkCount: { type: integer, minimum: 0 }
+            minTime: { type: integer }
+            maxTime: { type: integer }
+            numSamples: { type: integer, minimum: 0 }
+            numExemplars: { type: integer, minimum: 0 }
+        seriesCountByMetricName:
+          type: array
+          items: { $ref: '#/components/schemas/TSDBStatistic' }
+        labelValueCountByLabelName:
+          type: array
+          items: { $ref: '#/components/schemas/TSDBStatistic' }
+        memoryInBytesByLabelName:
+          type: array
+          items: { $ref: '#/components/schemas/TSDBStatistic' }
+        seriesCountByLabelValuePair:
+          type: array
+          items: { $ref: '#/components/schemas/TSDBStatistic' }
+        blockStats:
+          type: object
+          required: [numBlocks, numSamples]
+          properties:
+            numBlocks: { type: integer, minimum: 0 }
+            numSamples: { type: integer, minimum: 0 }
+        walStats:
+          type: object
+          required: [numSamples]
+          properties:
+            numSamples: { type: integer, minimum: 0 }
+        walPath:
+          type: string
+    TSDBStatistic:
+      type: object
+      required: [name, value]
+      properties:
+        name: { type: string }
+        value: { type: integer, minimum: 0 }
+    SearchForm:
+      type: object
+      properties:
+        "match[]":
+          type: array
+          items:
+            type: string
+        "search[]":
+          type: array
+          items:
+            type: string
+        search_expr:
+          type: string
+        fuzz_threshold:
+          type: integer
+          minimum: 0
+          maximum: 100
+        fuzz_alg:
+          type: string
+          enum: [subsequence, jarowinkler, substring, substring_left]
+        case_sensitive:
+          type: boolean
+        sort_by:
+          type: string
+          enum: [alpha, score]
+        sort_dir:
+          type: string
+          enum: [asc, dsc]
+        include_score:
+          type: boolean
+        start:
+          type: string
+        end:
+          type: string
+        limit:
+          type: integer
+          minimum: 1
+        batch_size:
+          type: integer
+          minimum: 1
+        cursor:
+          type: string
+    Success:
+      type: object
+      required: [status, data]
+      properties:
+        status:
+          const: success
+        data: {}
+        warnings:
+          type: array
+          items:
+            type: string
+        infos:
+          type: array
+          items:
+            type: string
+    Error:
+      type: object
+      required: [status, errorType, error]
+      properties:
+        status:
+          const: error
+        errorType:
+          type: string
+        error:
+          type: string
