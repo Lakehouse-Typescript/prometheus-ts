@@ -1,0 +1,145 @@
+[
+  { "name": "instant-selector", "mode": "instant", "query": "up" },
+  {
+    "name": "instant-equality-matcher",
+    "mode": "instant",
+    "query": "up{job=\"api\"}"
+  },
+  {
+    "name": "instant-regex-matcher",
+    "mode": "instant",
+    "query": "up{instance=~\"api-0.*\"}"
+  },
+  {
+    "name": "metric-name-regex",
+    "mode": "instant",
+    "query": "{__name__=~\"http_.*_total\",job=\"api\"}"
+  },
+  {
+    "name": "absent-series",
+    "mode": "instant",
+    "query": "absent(up{job=\"missing\"})"
+  },
+  { "name": "range-selector", "mode": "range", "query": "http_requests_total" },
+  {
+    "name": "range-label-filter",
+    "mode": "range",
+    "query": "http_requests_total{route=\"/checkout\"}"
+  },
+  { "name": "rate", "mode": "range", "query": "rate(http_requests_total[5m])" },
+  {
+    "name": "irate",
+    "mode": "range",
+    "query": "irate(http_requests_total[5m])"
+  },
+  {
+    "name": "increase",
+    "mode": "range",
+    "query": "increase(http_requests_total[15m])"
+  },
+  {
+    "name": "sum-rate",
+    "mode": "range",
+    "query": "sum(rate(http_requests_total[5m]))"
+  },
+  {
+    "name": "sum-by-job",
+    "mode": "range",
+    "query": "sum by(job)(rate(http_requests_total[5m]))"
+  },
+  {
+    "name": "sum-by-route",
+    "mode": "range",
+    "query": "sum by(route)(rate(http_requests_total[5m]))"
+  },
+  {
+    "name": "sum-without-instance",
+    "mode": "range",
+    "query": "sum without(instance)(rate(http_requests_total[5m]))"
+  },
+  {
+    "name": "errors-by-job-status",
+    "mode": "range",
+    "query": "sum by(job,status)(rate(http_errors_total[5m]))"
+  },
+  {
+    "name": "average-cpu-by-job",
+    "mode": "range",
+    "query": "avg by(job)(cpu_usage_ratio)"
+  },
+  {
+    "name": "max-memory-by-region",
+    "mode": "range",
+    "query": "max by(region)(memory_usage_bytes)"
+  },
+  {
+    "name": "topk-rate",
+    "mode": "range",
+    "query": "topk(10,rate(http_requests_total[5m]))"
+  },
+  { "name": "count-by-job", "mode": "range", "query": "count by(job)(up)" },
+  {
+    "name": "count-values",
+    "mode": "instant",
+    "query": "count_values(\"observed\",http_requests_total)"
+  },
+  {
+    "name": "label-replace",
+    "mode": "range",
+    "queryParts": [
+      "label_replace(http_requests_total,\"endpoint\",\"$1\",",
+      "\"route\",\"/(.+)\")"
+    ]
+  },
+  {
+    "name": "label-join",
+    "mode": "range",
+    "query": "label_join(up,\"job_instance\",\"/\",\"job\",\"instance\")"
+  },
+  {
+    "name": "max-over-time",
+    "mode": "range",
+    "query": "max_over_time(memory_usage_bytes[15m])"
+  },
+  {
+    "name": "average-over-time",
+    "mode": "range",
+    "query": "avg_over_time(cpu_usage_ratio[5m])"
+  },
+  {
+    "name": "changes",
+    "mode": "range",
+    "query": "changes(http_requests_total[15m])"
+  },
+  {
+    "name": "quantile-over-time",
+    "mode": "range",
+    "query": "quantile_over_time(0.95,cpu_usage_ratio[5m])"
+  },
+  {
+    "name": "histogram-quantile",
+    "mode": "range",
+    "queryParts": [
+      "histogram_quantile(0.9,sum by(job,route,le)(",
+      "rate(http_request_duration_seconds_bucket[5m])))"
+    ]
+  },
+  {
+    "name": "histogram-sum-rate",
+    "mode": "range",
+    "query": "sum by(job)(rate(http_request_duration_seconds_sum[5m]))"
+  },
+  {
+    "name": "request-count-ratio",
+    "mode": "range",
+    "query": "http_requests_total/http_request_duration_seconds_count"
+  },
+  {
+    "name": "info-join",
+    "mode": "range",
+    "queryParts": [
+      "http_requests_total * on(job,instance) ",
+      "group_left(cluster) target_info"
+    ]
+  }
+]
