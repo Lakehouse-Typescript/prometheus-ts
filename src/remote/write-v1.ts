@@ -1,15 +1,27 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { decompressSnappyBlock, decompressSnappyBlockAsync, RemoteWritePayloadTooLargeError } from './write-v1-snappy.js';
+import {
+  assertRemoteWriteRequestSize,
+  decompressSnappyBlock,
+  decompressSnappyBlockAsync,
+  MAX_REMOTE_WRITE_DECOMPRESSED_BYTES,
+  RemoteWritePayloadTooLargeError,
+} from './write-v1-snappy.js';
 import { createSample, type FloatSample } from '../model/sample.js';
 import { createExemplar, type Exemplar } from '../model/exemplar.js';
 import { normalizeLabels, validateMetricName, type Label } from '../model/labels.js';
-import { createMetricMetadata, metricTypeFromNumber, type MetricMetadata } from '../model/metadata.js';
+import type { MetricMetadata } from '../model/metadata.js';
+import type { NativeHistogramSample } from '../model/histogram.js';
+import { maxLabelsPerRequest, maxLabelsPerSeries } from './write-limits.js';
+import { readMetricMetadata } from './write-v1-metadata.js';
+import {
+  decodeRemoteHistogramSampleV1,
+  decodeRemoteHistogramSampleV1Async,
+} from './write-v2-histogram.js';
 import {
   readField,
   readLengthDelimited,
   readSafeInt64,
   readString,
-  readVarint,
   requireWireType,
   skipField,
   type ProtobufCursor,
@@ -25,9 +37,7 @@ export {
   skipField,
 } from '../util/protobuf.js';
 export type { ProtobufCursor as RemoteWriteCursor } from '../util/protobuf.js';
-export { decompressSnappyBlock, decompressSnappyBlockAsync, RemoteWritePayloadTooLargeError, snappyBlockDecompressedLength } from './write-v1-snappy.js';
-
-export const MAX_REMOTE_WRITE_REQUEST_BYTES = 32 * 1024 * 1024;
+export * from './write-v1-snappy.js';
 const maxSeriesPerRequest = 100_000;
 const maxSamplesPerRequest = 1_000_000;
 const maxExemplarsPerRequest = 1_000_000;
@@ -41,7 +51,9 @@ type RemoteExemplar = Readonly<{ labels: readonly Label[]; timestamp: number; va
 type RemoteTimeSeries = Readonly<{
   labels: readonly Label[];
   samples: readonly RemoteSample[];
+  histograms: readonly Buffer[];
   exemplars: readonly RemoteExemplar[];
+  labelCount: number;
 }>;
 type RemoteMetricMetadata = MetricMetadata;
 
@@ -69,7 +81,10 @@ function readSample(bytes: Buffer): RemoteSample {
   return Object.freeze({ timestamp, value, stale });
 }
 
-function readExemplar(bytes: Buffer): RemoteExemplar {
+function readExemplar(
+  bytes: Buffer,
+  remainingLabelLimit: number,
+): RemoteExemplar {
   const cursor: Cursor = { offset: 0 };
   const labels: Label[] = [];
   let timestamp = 0;
@@ -78,8 +93,17 @@ function readExemplar(bytes: Buffer): RemoteExemplar {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
+      if (labels.length >= 128) {
+        throw new RemoteWritePayloadTooLargeError(
+          'Remote write exemplar exceeds 128 labels',
+        );
+      }
+      if (labels.length >= remainingLabelLimit) {
+        throw new RemoteWritePayloadTooLargeError(
+          `Remote write request exceeds ${maxLabelsPerRequest} labels`,
+        );
+      }
       labels.push(readLabel(readLengthDelimited(bytes, cursor, 'Remote write exemplar label')));
-      if (labels.length > 128) {throw new RemoteWritePayloadTooLargeError('Remote write exemplar exceeds 128 labels');}
     } else if (field.number === 2) {
       requireWireType(field, 1);
       if (cursor.offset + 8 > bytes.length) {throw new TypeError('Truncated remote write exemplar value');}
@@ -93,35 +117,6 @@ function readExemplar(bytes: Buffer): RemoteExemplar {
     }
   }
   return Object.freeze({ labels: normalizeLabels(labels), timestamp, value });
-}
-
-function readMetricMetadata(bytes: Buffer): RemoteMetricMetadata {
-  const cursor: Cursor = { offset: 0 };
-  let type = 0;
-  let metricFamilyName = '';
-  let help = '';
-  let unit = '';
-  while (cursor.offset < bytes.length) {
-    const field = readField(bytes, cursor);
-    if (field.number === 1) {
-      requireWireType(field, 0);
-      const value = readVarint(bytes, cursor, 'Remote write metric metadata type');
-      if (value > 7n) {throw new TypeError('Unsupported remote write metric metadata type');}
-      type = Number(value);
-    } else if (field.number === 2) {
-      requireWireType(field, 2);
-      metricFamilyName = readString(bytes, cursor, 'Remote write metric family name');
-    } else if (field.number === 4) {
-      requireWireType(field, 2);
-      help = readString(bytes, cursor, 'Remote write metric help');
-    } else if (field.number === 5) {
-      requireWireType(field, 2);
-      unit = readString(bytes, cursor, 'Remote write metric unit');
-    } else {
-      skipField(bytes, cursor, field.wireType);
-    }
-  }
-  return createMetricMetadata({ metricFamilyName, type: metricTypeFromNumber(type), help, unit });
 }
 
 function readLabel(bytes: Buffer): Label {
@@ -143,58 +138,135 @@ function readLabel(bytes: Buffer): Label {
   return Object.freeze({ name, value });
 }
 
-function readTimeSeries(bytes: Buffer): RemoteTimeSeries {
+function readTimeSeries(
+  bytes: Buffer,
+  remainingLabelLimit: number,
+  remainingSampleLimit: number,
+  remainingExemplarLimit: number,
+): RemoteTimeSeries {
   const cursor: Cursor = { offset: 0 };
   const labels: Label[] = [];
   const samples: RemoteSample[] = [];
+  const histograms: Buffer[] = [];
   const exemplars: RemoteExemplar[] = [];
+  let labelCount = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
+      if (labels.length >= maxLabelsPerSeries) {
+        throw new RemoteWritePayloadTooLargeError(
+          `A time series cannot contain more than ${maxLabelsPerSeries} labels`,
+        );
+      }
+      if (labelCount >= remainingLabelLimit) {
+        throw new RemoteWritePayloadTooLargeError(
+          `Remote write request exceeds ${maxLabelsPerRequest} labels`,
+        );
+      }
       labels.push(readLabel(readLengthDelimited(bytes, cursor, 'Remote write label')));
+      labelCount += 1;
     } else if (field.number === 2) {
       requireWireType(field, 2);
-      samples.push(readSample(readLengthDelimited(bytes, cursor, 'Remote write sample')));
-      if (samples.length > maxSamplesPerRequest) {
+      if (samples.length + histograms.length >= remainingSampleLimit) {
         throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${maxSamplesPerRequest} samples`);
       }
+      samples.push(
+        readSample(readLengthDelimited(bytes, cursor, 'Remote write sample')),
+      );
     } else if (field.number === 3) {
       requireWireType(field, 2);
-      exemplars.push(readExemplar(readLengthDelimited(bytes, cursor, 'Remote write exemplar')));
-      if (exemplars.length > maxExemplarsPerRequest) {
+      if (exemplars.length >= remainingExemplarLimit) {
         throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${maxExemplarsPerRequest} exemplars`);
       }
+      const exemplar = readExemplar(
+        readLengthDelimited(bytes, cursor, 'Remote write exemplar'),
+        remainingLabelLimit - labelCount,
+      );
+      exemplars.push(exemplar);
+      labelCount += exemplar.labels.length;
+    } else if (field.number === 4) {
+      requireWireType(field, 2);
+      if (samples.length + histograms.length >= remainingSampleLimit) {
+        throw new RemoteWritePayloadTooLargeError(
+          `Remote write request exceeds ${maxSamplesPerRequest} samples`,
+        );
+      }
+      histograms.push(
+        readLengthDelimited(bytes, cursor, 'Remote write histogram'),
+      );
     } else {
       skipField(bytes, cursor, field.wireType);
     }
   }
-  return Object.freeze({ labels: Object.freeze(labels), samples: Object.freeze(samples), exemplars: Object.freeze(exemplars) });
+  return Object.freeze({
+    labels: Object.freeze(labels),
+    samples: Object.freeze(samples),
+    histograms: Object.freeze(histograms),
+    exemplars: Object.freeze(exemplars),
+    labelCount,
+  });
 }
 
-async function readTimeSeriesAsync(bytes: Buffer, checkTimeout?: () => void): Promise<RemoteTimeSeries> {
+async function readTimeSeriesAsync(
+  bytes: Buffer,
+  remainingLabelLimit: number,
+  remainingSampleLimit: number,
+  remainingExemplarLimit: number,
+  checkTimeout?: () => void,
+): Promise<RemoteTimeSeries> {
   const cursor: Cursor = { offset: 0 };
   const labels: Label[] = [];
   const samples: RemoteSample[] = [];
+  const histograms: Buffer[] = [];
   const exemplars: RemoteExemplar[] = [];
+  let labelCount = 0;
   let processedFields = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
+      if (labels.length >= maxLabelsPerSeries) {
+        throw new RemoteWritePayloadTooLargeError(
+          `A time series cannot contain more than ${maxLabelsPerSeries} labels`,
+        );
+      }
+      if (labelCount >= remainingLabelLimit) {
+        throw new RemoteWritePayloadTooLargeError(
+          `Remote write request exceeds ${maxLabelsPerRequest} labels`,
+        );
+      }
       labels.push(readLabel(readLengthDelimited(bytes, cursor, 'Remote write label')));
+      labelCount += 1;
     } else if (field.number === 2) {
       requireWireType(field, 2);
-      samples.push(readSample(readLengthDelimited(bytes, cursor, 'Remote write sample')));
-      if (samples.length > maxSamplesPerRequest) {
+      if (samples.length + histograms.length >= remainingSampleLimit) {
         throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${maxSamplesPerRequest} samples`);
       }
+      samples.push(
+        readSample(readLengthDelimited(bytes, cursor, 'Remote write sample')),
+      );
     } else if (field.number === 3) {
       requireWireType(field, 2);
-      exemplars.push(readExemplar(readLengthDelimited(bytes, cursor, 'Remote write exemplar')));
-      if (exemplars.length > maxExemplarsPerRequest) {
+      if (exemplars.length >= remainingExemplarLimit) {
         throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${maxExemplarsPerRequest} exemplars`);
       }
+      const exemplar = readExemplar(
+        readLengthDelimited(bytes, cursor, 'Remote write exemplar'),
+        remainingLabelLimit - labelCount,
+      );
+      exemplars.push(exemplar);
+      labelCount += exemplar.labels.length;
+    } else if (field.number === 4) {
+      requireWireType(field, 2);
+      if (samples.length + histograms.length >= remainingSampleLimit) {
+        throw new RemoteWritePayloadTooLargeError(
+          `Remote write request exceeds ${maxSamplesPerRequest} samples`,
+        );
+      }
+      histograms.push(
+        readLengthDelimited(bytes, cursor, 'Remote write histogram'),
+      );
     } else {
       skipField(bytes, cursor, field.wireType);
     }
@@ -205,24 +277,46 @@ async function readTimeSeriesAsync(bytes: Buffer, checkTimeout?: () => void): Pr
       checkTimeout?.();
     }
   }
-  return Object.freeze({ labels: Object.freeze(labels), samples: Object.freeze(samples), exemplars: Object.freeze(exemplars) });
+  return Object.freeze({
+    labels: Object.freeze(labels),
+    samples: Object.freeze(samples),
+    histograms: Object.freeze(histograms),
+    exemplars: Object.freeze(exemplars),
+    labelCount,
+  });
 }
 
-function readWriteRequest(bytes: Buffer): Readonly<{ series: readonly RemoteTimeSeries[]; metadata: readonly RemoteMetricMetadata[] }> {
+function readWriteRequest(
+  bytes: Buffer,
+): Readonly<{
+  series: readonly RemoteTimeSeries[];
+  metadata: readonly RemoteMetricMetadata[];
+}> {
   const cursor: Cursor = { offset: 0 };
   const series: RemoteTimeSeries[] = [];
   const metadata: RemoteMetricMetadata[] = [];
   let sampleCount = 0;
   let exemplarCount = 0;
+  let labelCount = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
-      const timeSeries = readTimeSeries(readLengthDelimited(bytes, cursor, 'Remote write time series'));
+      const timeSeries = readTimeSeries(
+        readLengthDelimited(bytes, cursor, 'Remote write time series'),
+        maxLabelsPerRequest - labelCount,
+        maxSamplesPerRequest - sampleCount,
+        maxExemplarsPerRequest - exemplarCount,
+      );
       series.push(timeSeries);
-      sampleCount += timeSeries.samples.length;
+      sampleCount += timeSeries.samples.length + timeSeries.histograms.length;
       exemplarCount += timeSeries.exemplars.length;
-      if (series.length > maxSeriesPerRequest || sampleCount > maxSamplesPerRequest || exemplarCount > maxExemplarsPerRequest) {
+      labelCount += timeSeries.labelCount;
+      if (
+        series.length > maxSeriesPerRequest
+        || sampleCount > maxSamplesPerRequest
+        || exemplarCount > maxExemplarsPerRequest
+      ) {
         throw new RemoteWritePayloadTooLargeError('Remote write request exceeds the series or sample limit');
       }
     } else if (field.number === 3) {
@@ -241,12 +335,16 @@ function readWriteRequest(bytes: Buffer): Readonly<{ series: readonly RemoteTime
 async function readWriteRequestAsync(
   bytes: Buffer,
   checkTimeout?: () => void,
-): Promise<Readonly<{ series: readonly RemoteTimeSeries[]; metadata: readonly RemoteMetricMetadata[] }>> {
+): Promise<Readonly<{
+  series: readonly RemoteTimeSeries[];
+  metadata: readonly RemoteMetricMetadata[];
+}>> {
   const cursor: Cursor = { offset: 0 };
   const series: RemoteTimeSeries[] = [];
   const metadata: RemoteMetricMetadata[] = [];
   let sampleCount = 0;
   let exemplarCount = 0;
+  let labelCount = 0;
   let processedFields = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
@@ -254,12 +352,20 @@ async function readWriteRequestAsync(
       requireWireType(field, 2);
       const timeSeries = await readTimeSeriesAsync(
         readLengthDelimited(bytes, cursor, 'Remote write time series'),
+        maxLabelsPerRequest - labelCount,
+        maxSamplesPerRequest - sampleCount,
+        maxExemplarsPerRequest - exemplarCount,
         checkTimeout,
       );
       series.push(timeSeries);
-      sampleCount += timeSeries.samples.length;
+      sampleCount += timeSeries.samples.length + timeSeries.histograms.length;
       exemplarCount += timeSeries.exemplars.length;
-      if (series.length > maxSeriesPerRequest || sampleCount > maxSamplesPerRequest || exemplarCount > maxExemplarsPerRequest) {
+      labelCount += timeSeries.labelCount;
+      if (
+        series.length > maxSeriesPerRequest
+        || sampleCount > maxSamplesPerRequest
+        || exemplarCount > maxExemplarsPerRequest
+      ) {
         throw new RemoteWritePayloadTooLargeError('Remote write request exceeds the series or sample limit');
       }
       if (series.length % 512 === 0) {
@@ -289,13 +395,16 @@ async function readWriteRequestAsync(
 
 export type DecodedRemoteWriteV1 = Readonly<{
   samples: readonly FloatSample[];
+  histograms: readonly NativeHistogramSample[];
   exemplars: readonly Exemplar[];
   metadata: readonly MetricMetadata[];
 }>;
 
 export function decodeRemoteWriteV1Request(compressed: Buffer): DecodedRemoteWriteV1 {
+  assertRemoteWriteRequestSize(compressed);
   const request = readWriteRequest(decompressSnappyBlock(compressed));
   const samples: FloatSample[] = [];
+  const histograms: NativeHistogramSample[] = [];
   const exemplars: Exemplar[] = [];
   for (const timeSeries of request.series) {
     const labels = normalizeLabels(timeSeries.labels);
@@ -310,6 +419,9 @@ export function decodeRemoteWriteV1Request(compressed: Buffer): DecodedRemoteWri
         ...(sample.stale ? { stale: true as const } : {}),
       }));
     }
+    for (const histogram of timeSeries.histograms) {
+      histograms.push(decodeRemoteHistogramSampleV1(histogram, labels));
+    }
     for (const exemplar of timeSeries.exemplars) {
       exemplars.push(createExemplar({
         seriesLabels: labels,
@@ -321,6 +433,7 @@ export function decodeRemoteWriteV1Request(compressed: Buffer): DecodedRemoteWri
   }
   return Object.freeze({
     samples: Object.freeze(samples),
+    histograms: Object.freeze(histograms),
     exemplars: Object.freeze(exemplars),
     metadata: request.metadata,
   });
@@ -329,9 +442,15 @@ export function decodeRemoteWriteV1Request(compressed: Buffer): DecodedRemoteWri
 export async function decodeRemoteWriteV1RequestAsync(
   compressed: Buffer,
   checkTimeout?: () => void,
+  maxDecompressedBytes = MAX_REMOTE_WRITE_DECOMPRESSED_BYTES,
 ): Promise<DecodedRemoteWriteV1> {
-  const request = await readWriteRequestAsync(await decompressSnappyBlockAsync(compressed, checkTimeout), checkTimeout);
+  assertRemoteWriteRequestSize(compressed);
+  const request = await readWriteRequestAsync(
+    await decompressSnappyBlockAsync(compressed, checkTimeout, maxDecompressedBytes),
+    checkTimeout,
+  );
   const samples: FloatSample[] = [];
+  const histograms: NativeHistogramSample[] = [];
   const exemplars: Exemplar[] = [];
   let processedItems = 0;
   let processedSeries = 0;
@@ -348,6 +467,17 @@ export async function decodeRemoteWriteV1RequestAsync(
         value: sample.value,
         ...(sample.stale ? { stale: true as const } : {}),
       }));
+      processedItems += 1;
+      if (processedItems % 4_096 === 0) {
+        checkTimeout?.();
+        await yieldToEventLoop();
+        checkTimeout?.();
+      }
+    }
+    for (const histogram of timeSeries.histograms) {
+      histograms.push(await decodeRemoteHistogramSampleV1Async(
+        histogram, labels, checkTimeout,
+      ));
       processedItems += 1;
       if (processedItems % 4_096 === 0) {
         checkTimeout?.();
@@ -379,6 +509,7 @@ export async function decodeRemoteWriteV1RequestAsync(
   checkTimeout?.();
   return Object.freeze({
     samples: Object.freeze(samples),
+    histograms: Object.freeze(histograms),
     exemplars: Object.freeze(exemplars),
     metadata: request.metadata,
   });

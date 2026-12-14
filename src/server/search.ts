@@ -1,3 +1,5 @@
+import { badRequest } from './http-errors.js';
+
 export type SearchFuzzAlgorithm = 'subsequence' | 'jarowinkler' | 'substring' | 'substring_left';
 export type SearchBooleanExpression = SearchBooleanTerm | SearchBooleanGroup | SearchBooleanNot;
 
@@ -31,15 +33,15 @@ function readQuotedSearchTerm(input: string, start: number): Readonly<{ token: S
     }
     if (character === '\\') {
       const escaped = input[index] ?? '';
-      if (escaped !== '"' && escaped !== '\\') {throw new TypeError('search_expr only supports \\" and \\\\ escapes inside quotes');}
+      if (escaped !== '"' && escaped !== '\\') {throw badRequest('search_expr only supports \\" and \\\\ escapes inside quotes');}
       value += escaped;
       index += 1;
       continue;
     }
     value += character;
   }
-  if (!closed) {throw new TypeError('search_expr contains an unterminated quoted term');}
-  if (value === '') {throw new TypeError('search_expr terms must not be empty');}
+  if (!closed) {throw badRequest('search_expr contains an unterminated quoted term');}
+  if (value === '') {throw badRequest('search_expr terms must not be empty');}
   return { token: { kind: 'quoted', value }, next: index };
 }
 
@@ -167,7 +169,7 @@ export function scoreSearchValue(value: string, options: SearchMatchOptions): nu
 }
 
 export function parseSearchExpression(input: string): SearchBooleanExpression {
-  if (new TextEncoder().encode(input).byteLength > 4_096) {throw new TypeError('search_expr exceeds the 4096-byte limit');}
+  if (new TextEncoder().encode(input).byteLength > 4_096) {throw badRequest('search_expr exceeds the 4096-byte limit');}
 
   const tokens: SearchExpressionToken[] = [];
   for (let index = 0; index < input.length;) {
@@ -204,7 +206,7 @@ export function parseSearchExpression(input: string): SearchBooleanExpression {
     return token;
   };
   const parsePrimary = (depth: number): SearchBooleanExpression => {
-    if (depth > 16) {throw new TypeError('search_expr exceeds the 16-level nesting limit');}
+    if (depth > 16) {throw badRequest('search_expr exceeds the 16-level nesting limit');}
     if (current().kind === 'not') {
       consume();
       return { kind: 'not', expression: parsePrimary(depth + 1) };
@@ -212,15 +214,15 @@ export function parseSearchExpression(input: string): SearchBooleanExpression {
     if (current().kind === '(') {
       consume();
       const expression = parseOr(depth + 1);
-      if (current().kind !== ')') {throw new TypeError('search_expr is missing a closing parenthesis');}
+      if (current().kind !== ')') {throw badRequest('search_expr is missing a closing parenthesis');}
       consume();
       return expression;
     }
     const token = current();
-    if (token.kind !== 'word' && token.kind !== 'quoted') {throw new TypeError('search_expr expected a search term');}
+    if (token.kind !== 'word' && token.kind !== 'quoted') {throw badRequest('search_expr expected a search term');}
     consume();
     terms += 1;
-    if (terms > 32) {throw new TypeError('search_expr exceeds the 32-term limit');}
+    if (terms > 32) {throw badRequest('search_expr exceeds the 32-term limit');}
     return { kind: 'term', value: token.value };
   };
   const parseAnd = (depth: number): SearchBooleanExpression => {
@@ -240,11 +242,11 @@ export function parseSearchExpression(input: string): SearchBooleanExpression {
     return expression;
   };
 
-  if (input.trim() === '') {throw new TypeError('search_expr must contain a search term');}
+  if (input.trim() === '') {throw badRequest('search_expr must contain a search term');}
   const expression = parseOr(0);
-  if (current().kind !== 'end') {throw new TypeError(`search_expr has unexpected token ${JSON.stringify(current().value)}`);}
+  if (current().kind !== 'end') {throw badRequest(`search_expr has unexpected token ${JSON.stringify(current().value)}`);}
   if (canAcceptWithoutPositiveTerm(expression)) {
-    throw new TypeError('every accepting search_expr path must contain a positive term');
+    throw badRequest('every accepting search_expr path must contain a positive term');
   }
   return expression;
 }

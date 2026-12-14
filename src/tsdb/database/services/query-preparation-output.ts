@@ -29,7 +29,10 @@ export class DatabaseQueryPreparationOutputService {
 
   createPreparedQueryable(state: PreparedQueryState): Queryable {
     return Object.assign(
-      { instantSeriesAreLabelOrdered: true } as Queryable,
+      {
+        instantSeriesAreLabelOrdered: true,
+        instantSeriesCountHint: state.preparedByFingerprint.size,
+      } as Queryable,
       this.createPreparedCostOperations(state),
       this.createPreparedIterationOperations(state),
       this.createPreparedSelectionOperations(state),

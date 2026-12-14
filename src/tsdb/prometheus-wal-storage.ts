@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, open, readFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { log } from '../util/logger.js';
@@ -154,6 +154,16 @@ export class PrometheusWriteAheadLog {
     await assertDenseArray(exemplarInputs, 'exemplar');
     await assertDenseArray(metadataInputs, 'metadata');
     if (sampleInputs.length === 0 && exemplarInputs.length === 0 && metadataInputs.length === 0) {return;}
+    const checkpoint = {
+      segmentIndex: this.segmentIndex,
+      pageBaseOffset: this.pageBaseOffset,
+      pageUsed: this.pageUsed,
+      page: Buffer.from(this.page),
+      nextRef: this.nextRef.value,
+      seriesRefs: new Map(this.seriesRefs),
+      seriesLabels: new Map(this.seriesLabels),
+      metadata: [...this.metadata],
+    };
     try {
       const batchSize = 256;
       const writeBatches = async <T>(
@@ -185,7 +195,13 @@ export class PrometheusWriteAheadLog {
         }
       }
     } catch (error) {
-      this.failed = true;
+      try {
+        await this.rollbackAppend(checkpoint);
+        this.failed = false;
+      } catch (rollbackError) {
+        this.failed = true;
+        throw new AggregateError([error, rollbackError], 'Unable to recover after a Prometheus WAL append failed');
+      }
       throw error;
     }
   }
@@ -218,8 +234,21 @@ export class PrometheusWriteAheadLog {
   }
 
   async close(): Promise<void> {
-    await this.sync();
-    await this.handle.close();
+    const errors: unknown[] = [];
+    if (!this.failed) {
+      try {
+        await this.sync();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      await this.handle.close();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) {throw errors[0];}
+    if (errors.length > 1) {throw new AggregateError(errors, 'Unable to close Prometheus WAL cleanly');}
   }
 
   get filename(): string {
@@ -240,6 +269,47 @@ export class PrometheusWriteAheadLog {
     );
     if (result.bytesWritten !== this.pageUsed - this.persistedPageUsed) {throw new Error('Short write while persisting Prometheus WAL page');}
     this.persistedPageUsed = this.pageUsed;
+  }
+
+  private async rollbackAppend(checkpoint: Readonly<{
+    segmentIndex: number;
+    pageBaseOffset: number;
+    pageUsed: number;
+    page: Buffer;
+    nextRef: bigint;
+    seriesRefs: Map<string, bigint>;
+    seriesLabels: Map<bigint, readonly Label[]>;
+    metadata: StoredMetricMetadata[];
+  }>): Promise<void> {
+    await this.handle.close().catch(() => undefined);
+    const entries = await readdir(this.directory, { withFileTypes: true });
+    let removedSegment = false;
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^\d{8}$/u.test(entry.name) || Number(entry.name) <= checkpoint.segmentIndex) {continue;}
+      await rm(join(this.directory, entry.name), { force: true });
+      removedSegment = true;
+    }
+    const restoredHandle = await open(join(this.directory, segmentName(checkpoint.segmentIndex)), 'r+');
+    this.handle = restoredHandle;
+    try {
+      await restoredHandle.truncate(checkpoint.pageBaseOffset + checkpoint.pageUsed);
+      await restoredHandle.sync();
+    } catch (error) {
+      await restoredHandle.close();
+      throw error;
+    }
+    if (removedSegment) {await syncDirectory(this.directory);}
+    this.segmentIndex = checkpoint.segmentIndex;
+    this.pageBaseOffset = checkpoint.pageBaseOffset;
+    this.pageUsed = checkpoint.pageUsed;
+    this.persistedPageUsed = checkpoint.pageUsed;
+    this.page.set(checkpoint.page);
+    this.nextRef.value = checkpoint.nextRef;
+    this.seriesRefs.clear();
+    for (const [key, value] of checkpoint.seriesRefs) {this.seriesRefs.set(key, value);}
+    this.seriesLabels.clear();
+    for (const [key, value] of checkpoint.seriesLabels) {this.seriesLabels.set(key, value);}
+    this.metadata = [...checkpoint.metadata];
   }
 
   private async flushFullPage(): Promise<void> {

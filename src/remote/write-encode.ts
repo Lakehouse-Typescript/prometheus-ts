@@ -19,6 +19,7 @@ export type EncodedRemoteWriteRequest = Readonly<{
   samples: number;
   histograms: number;
   exemplars: number;
+  shard?: number;
   minTimestamp?: number;
   maxTimestamp?: number;
 }>;
@@ -313,15 +314,70 @@ export function* iterateRemoteWriteRequests(
   onDroppedExemplars?: (count: number) => void,
   onDroppedSamples?: (count: number) => void,
   metadataCatalog?: readonly MetricMetadata[] | ReadonlyMap<string, readonly MetricMetadata[]>,
+  maxShards = config.queueConfig.maxShards ?? 1,
 ): Generator<EncodedRemoteWriteRequest, void, undefined> {
+  if (!Number.isSafeInteger(maxShards) || maxShards < 1 || maxShards > 256) {
+    throw new RangeError('Remote write max_shards must be an integer between 1 and 256');
+  }
   const transformed = transformAppend(append, config, externalLabels, conversionState, metadataCatalog);
-  yield* iterateRemoteWriteChunks(
-    transformed,
-    config,
-    enableTypeAndUnitLabels,
-    onDroppedExemplars,
-    onDroppedSamples,
-  );
+  if (maxShards <= 1) {
+    yield* iterateRemoteWriteChunks(
+      transformed,
+      config,
+      enableTypeAndUnitLabels,
+      onDroppedExemplars,
+      onDroppedSamples,
+    );
+    return;
+  }
+  const shardGroups = new Map<number, { samples: Sample[]; exemplars: Exemplar[] }>();
+  const shardByLabels = new Set(config.queueConfig.shardByLabels ?? []);
+  const shardForLabels = (labels: readonly Label[]): number => {
+    const selectedLabels = shardByLabels.size === 0
+      ? []
+      : labels.filter((label) => shardByLabels.has(label.name));
+    const fingerprint = labelsFingerprint(selectedLabels.length > 0 ? selectedLabels : labels);
+    let hash = 2_166_136_261;
+    for (let index = 0; index < fingerprint.length; index += 1) {
+      hash = Math.imul(hash ^ fingerprint.charCodeAt(index), 16_777_619);
+    }
+    return (hash >>> 0) % maxShards;
+  };
+  for (const sample of transformed.samples) {
+    const shard = shardForLabels(sample.labels);
+    const group = shardGroups.get(shard) ?? { samples: [], exemplars: [] };
+    group.samples.push(sample);
+    shardGroups.set(shard, group);
+  }
+  for (const exemplar of transformed.exemplars) {
+    const shard = shardForLabels(exemplar.seriesLabels);
+    const group = shardGroups.get(shard) ?? { samples: [], exemplars: [] };
+    group.exemplars.push(exemplar);
+    shardGroups.set(shard, group);
+  }
+  if (shardGroups.size === 0 && transformed.metadata.length > 0) {
+    shardGroups.set(0, { samples: [], exemplars: [] });
+  }
+  const metadataShard = shardGroups.size === 0
+    ? 0
+    : Math.min(...shardGroups.keys());
+  for (const [shard, group] of [...shardGroups].sort(([left], [right]) => left - right)) {
+    const shardAppend = Object.freeze({
+      ...transformed,
+      samples: Object.freeze(group.samples),
+      exemplars: Object.freeze(group.exemplars),
+      metadata: shard === metadataShard ? transformed.metadata : Object.freeze([]),
+    });
+    for (const request of iterateRemoteWriteChunks(
+      shardAppend,
+      config,
+      enableTypeAndUnitLabels,
+      onDroppedExemplars,
+      onDroppedSamples,
+    )) {
+      yield Object.freeze({ ...request, shard });
+    }
+  }
 }
 
 export function encodeRemoteWriteRequests(

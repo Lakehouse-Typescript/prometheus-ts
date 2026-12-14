@@ -86,6 +86,7 @@ export abstract class KubernetesDiscoveryBase {
       descriptor.selector.label,
       descriptor.selector.field,
     );
+    let initialSyncComplete = false;
     const update = (object: KubernetesObject): void => {
       const table = this.objects.get(descriptor.kind) as ResourceTable;
       table.set(objectKey(object), object as KubernetesRecord);
@@ -122,6 +123,10 @@ export abstract class KubernetesDiscoveryBase {
           failure = error;
         }
         if (signal.aborted) {break;}
+        if (failure === undefined && !initialSyncComplete) {
+          initialSyncComplete = true;
+          this.scheduleTargetUpdate(onTargets);
+        }
         if (failure === undefined) {
           const result = await Promise.race([failurePromise.then(() => 'failure' as const), stopped.then(() => 'stop' as const)]);
           if (result === 'stop') {break;}

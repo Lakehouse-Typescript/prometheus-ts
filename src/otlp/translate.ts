@@ -9,6 +9,7 @@ import {
   timestampMilliseconds,
 } from './translate-common.js';
 import { processMetricPoints } from './translate-metric-points.js';
+import { parseOtlpInput } from './errors.js';
 import type {
   OtlpAttribute,
   OtlpMetric,
@@ -209,11 +210,16 @@ function addTargetInfo(
     help: 'Target metadata',
     unit: '',
   });
-  const normalized = normalizeLabels([...labels].map(([name, value]) => ({ name, value })));
+  const normalized = parseOtlpInput(() => normalizeLabels(
+    [...labels].map(([name, value]) => ({ name, value })),
+  ));
   const outputLabels = enableTypeAndUnitLabels
     ? addMetricTypeAndUnitLabels(normalized, entry)
     : normalized;
-  output.push(createSample({ labels: outputLabels, timestamp: timestampMilliseconds(latestTime, 'OTLP target_info timestamp'), value: 1 }));
+  const timestamp = parseOtlpInput(() =>
+    timestampMilliseconds(latestTime, 'OTLP target_info timestamp'),
+  );
+  output.push(createSample({ labels: outputLabels, timestamp, value: 1 }));
   metadata.set(JSON.stringify([entry.metricFamilyName, entry.type, entry.help, entry.unit]), entry);
 }
 

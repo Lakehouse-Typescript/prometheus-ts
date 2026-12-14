@@ -136,8 +136,12 @@ export type MutableSeries = {
 
 export type CompactionCandidateSeries = {
   labels: readonly Label[];
-  samples: Sample[];
-  sampleIndexes: number[];
+  samplesByTimestamp: Map<number, CompactionCandidateSample>;
+};
+
+export type CompactionCandidateSample = {
+  value: Sample | number;
+  sourceBlockUlids?: BlockUlidReferences;
 };
 
 export type PersistedSampleLocation = Readonly<{

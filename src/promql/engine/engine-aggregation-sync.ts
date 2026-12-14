@@ -109,6 +109,25 @@ function evaluateTopK(
 ): PromQLVector {
   const count = aggregationKCount(asScalar(parameter!, expression.operator), samples.length);
   if (count === 0) {return vector([]);}
+  const instant = timestamp === context.start && timestamp === context.end;
+  const direction = expression.operator === 'topk' ? -1 : 1;
+  if (
+    !expression.grouping ||
+    (expression.grouping.mode === 'by' &&
+      expression.grouping.labels.length === 0)
+  ) {
+    const groupSamples: FloatSample[] = [];
+    for (const sample of samples) {
+      if (isNativeHistogramSample(sample)) {
+        annotateIgnoredHistogram(context, expression.operator, sample.labels);
+      } else {
+        groupSamples.push(sample);
+      }
+    }
+    const results: FloatSample[] = [];
+    appendTopKGroupResults(results, groupSamples, count, direction, instant);
+    return vector(results);
+  }
   const groups = new Map<string, { labels: readonly Label[]; samples: FloatSample[] }>();
   for (const sample of samples) {
     if (isNativeHistogramSample(sample)) {
@@ -122,17 +141,36 @@ function evaluateTopK(
     groups.set(key, group);
   }
   const results: FloatSample[] = [];
-  const instant = timestamp === context.start && timestamp === context.end;
   for (const group of groups.values()) {
-    const direction = expression.operator === 'topk' ? -1 : 1;
-    const selected = instant && count * 4 < group.samples.length
-      ? selectTopKIndices(group.samples, count, direction).map((index) => group.samples[index]!)
-      : [...group.samples]
-        .sort((left, right) => compareFloatSamples(left, right, direction))
-        .slice(0, count);
-    appendTopKResults(results, group.samples, selected, instant);
+    appendTopKGroupResults(results, group.samples, count, direction, instant);
   }
   return vector(results);
+}
+
+function appendTopKGroupResults(
+  results: FloatSample[],
+  samples: readonly FloatSample[],
+  count: number,
+  direction: number,
+  instant: boolean,
+): void {
+  if (count * 4 < samples.length) {
+    const selectedIndexes = selectTopKIndices(samples, count, direction);
+    if (instant) {
+      for (const index of selectedIndexes) {results.push(samples[index]!);}
+      return;
+    }
+    const selected = new Uint8Array(samples.length);
+    for (const index of selectedIndexes) {selected[index] = 1;}
+    for (let index = 0; index < samples.length; index += 1) {
+      if (selected[index]) {results.push(samples[index]!);}
+    }
+    return;
+  }
+  const selected = [...samples]
+    .sort((left, right) => compareFloatSamples(left, right, direction))
+    .slice(0, count);
+  appendTopKResults(results, samples, selected, instant);
 }
 
 function compareFloatSamples(left: FloatSample, right: FloatSample, direction: number): number {

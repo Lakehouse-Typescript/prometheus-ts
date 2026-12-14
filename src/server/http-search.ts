@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { LabelMatcher, MetricMetadata } from '../model/index.js';
 import type { TimeSeriesDatabase } from '../tsdb/database.js';
 import type { ScrapeManager } from '../scrape/manager.js';
-import { parseTimestamp } from '../util/duration.js';
+import { badRequest, parseHttpTimestamp } from './http-errors.js';
 import { parseMatcherSets, parseBooleanParameter } from './http-query-utils.js';
 import {
   parseSearchExpression,
@@ -53,7 +53,7 @@ function parseSearchCursor(
   validateCursorParameterSet(input);
   const encoded = input.get('cursor')!;
   if (encoded.length === 0 || encoded.length > 16_384 || !/^[A-Za-z0-9_-]+$/u.test(encoded)) {
-    throw new TypeError('cursor is invalid or exceeds the 16384-character limit');
+    throw badRequest('cursor is invalid or exceeds the 16384-character limit');
   }
   const payload = decodeAndValidateSearchCursor(encoded, endpoint);
   const after = parseSearchCursorPosition(payload.after);
@@ -66,7 +66,7 @@ function parseSearchCursor(
 
 function validateCursorParameterSet(input: URLSearchParams): void {
   if ([...input.keys()].some((key) => key !== 'cursor') || input.getAll('cursor').length !== 1) {
-    throw new TypeError('cursor must be the only search parameter');
+    throw badRequest('cursor must be the only search parameter');
   }
 }
 
@@ -75,12 +75,12 @@ function decodeAndValidateSearchCursor(encoded: string, endpoint: SearchEndpoint
   try {
     value = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
   } catch {
-    throw new TypeError('cursor is invalid');
+    throw badRequest('cursor is invalid');
   }
-  if (!isObjectRecord(value)) {throw new TypeError('cursor is invalid');}
+  if (!isObjectRecord(value)) {throw badRequest('cursor is invalid');}
   const payload = value as Record<string, unknown>;
   if (payload.version !== 1 || payload.endpoint !== endpoint || !Array.isArray(payload.parameters)) {
-    throw new TypeError('cursor does not belong to this search endpoint');
+    throw badRequest('cursor does not belong to this search endpoint');
   }
   return payload as unknown as SearchCursorPayload;
 }
@@ -90,15 +90,15 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseSearchCursorPosition(value: unknown): SearchCursor {
-  if (!isObjectRecord(value)) {throw new TypeError('cursor is invalid');}
+  if (!isObjectRecord(value)) {throw badRequest('cursor is invalid');}
   const score = value.score;
   if (typeof value.value !== 'string'
     || (score !== undefined && (typeof score !== 'number' || !Number.isFinite(score)))) {
-    throw new TypeError('cursor is invalid');
+    throw badRequest('cursor is invalid');
   }
-  if (value.value === '') {throw new TypeError('cursor cannot resume after an empty value');}
+  if (value.value === '') {throw badRequest('cursor cannot resume after an empty value');}
   if (Buffer.from(value.value, 'utf8').toString('utf8') !== value.value) {
-    throw new TypeError('cursor contains text that is not valid UTF-8');
+    throw badRequest('cursor contains text that is not valid UTF-8');
   }
   return { value: value.value, ...(typeof score === 'number' ? { score } : {}) };
 }
@@ -107,10 +107,10 @@ function parseSearchCursorParameters(value: readonly (readonly [string, string])
   const entries: [string, string][] = [];
   for (const entry of value) {
     if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') {
-      throw new TypeError('cursor is invalid');
+      throw badRequest('cursor is invalid');
     }
     if (entry[0] === 'cursor' || Buffer.from(entry[1], 'utf8').toString('utf8') !== entry[1]) {
-      throw new TypeError('cursor contains invalid search parameters');
+      throw badRequest('cursor contains invalid search parameters');
     }
     entries.push([entry[0], entry[1]]);
   }
@@ -179,18 +179,18 @@ function parseSearchDateRange(parameters: URLSearchParams): Readonly<{ start: nu
   const now = Date.now();
   const startText = parameters.get('start');
   const endText = parameters.get('end');
-  const start = startText ? parseTimestamp(startText, now - 60 * 60_000) : now - 60 * 60_000;
-  const end = endText ? parseTimestamp(endText, now) : now;
-  if (end < start) {throw new TypeError('end timestamp must not be before start timestamp');}
+  const start = startText ? parseHttpTimestamp(startText, now - 60 * 60_000) : now - 60 * 60_000;
+  const end = endText ? parseHttpTimestamp(endText, now) : now;
+  if (end < start) {throw badRequest('end timestamp must not be before start timestamp');}
   return { start, end };
 }
 
 function parseSearchTerms(parameters: URLSearchParams): ParsedSearchTerms {
   const searches = parameters.getAll('search[]');
-  if (searches.length > 32) {throw new TypeError(`too many search[] terms: got ${searches.length}, maximum is 32`);}
+  if (searches.length > 32) {throw badRequest(`too many search[] terms: got ${searches.length}, maximum is 32`);}
   const expressionText = parameters.get('search_expr');
   if (expressionText && searches.some((search) => search !== '')) {
-    throw new TypeError('search_expr cannot be used together with search[]');
+    throw badRequest('search_expr cannot be used together with search[]');
   }
   const expression = expressionText ? parseSearchExpression(expressionText) : undefined;
   return { searches, ...(expression === undefined ? {} : { expression }) };
@@ -206,10 +206,10 @@ function parseSearchFuzzOptions(parameters: URLSearchParams): SearchFuzzOptions 
 
 function parseFuzzThreshold(text: string): number {
   if (text === '') {return 0;}
-  if (!/^\d+$/u.test(text)) {throw new TypeError('fuzz_threshold must be an integer from 0 to 100');}
+  if (!/^\d+$/u.test(text)) {throw badRequest('fuzz_threshold must be an integer from 0 to 100');}
   const threshold = Number(text);
   if (!Number.isSafeInteger(threshold) || threshold > 100) {
-    throw new TypeError('fuzz_threshold must be an integer from 0 to 100');
+    throw badRequest('fuzz_threshold must be an integer from 0 to 100');
   }
   return threshold;
 }
@@ -217,7 +217,7 @@ function parseFuzzThreshold(text: string): number {
 function parseFuzzAlgorithm(text: string): SearchFuzzAlgorithm {
   const algorithm = text === '' ? 'subsequence' : text as SearchFuzzAlgorithm;
   if (!validSearchAlgorithms.has(algorithm)) {
-    throw new TypeError(`unsupported fuzz_alg ${JSON.stringify(text)}: choose subsequence, jarowinkler, substring, or substring_left`);
+    throw badRequest(`unsupported fuzz_alg ${JSON.stringify(text)}: choose subsequence, jarowinkler, substring, or substring_left`);
   }
   return algorithm;
 }
@@ -229,7 +229,7 @@ function readOptionalBoolean(parameters: URLSearchParams, name: string, fallback
 function parseSearchSortOptions(parameters: URLSearchParams): SearchSortOptions {
   const sortByText = parameters.get('sort_by') ?? '';
   if (sortByText !== '' && sortByText !== 'alpha' && sortByText !== 'score') {
-    throw new TypeError(`invalid sort_by ${JSON.stringify(sortByText)}: choose alpha or score`);
+    throw badRequest(`invalid sort_by ${JSON.stringify(sortByText)}: choose alpha or score`);
   }
   const sortDirText = parameters.get('sort_dir') ?? '';
   validateSearchSortDirection(sortByText, sortDirText);
@@ -240,10 +240,10 @@ function parseSearchSortOptions(parameters: URLSearchParams): SearchSortOptions 
 }
 
 function validateSearchSortDirection(sortBy: string, sortDir: string): void {
-  if (sortDir !== '' && sortBy === '') {throw new TypeError('sort_dir is only valid when sort_by is set');}
-  if (sortDir !== '' && sortBy === 'score') {throw new TypeError('sort_dir is not supported for sort_by=score');}
+  if (sortDir !== '' && sortBy === '') {throw badRequest('sort_dir is only valid when sort_by is set');}
+  if (sortDir !== '' && sortBy === 'score') {throw badRequest('sort_dir is not supported for sort_by=score');}
   if (sortDir !== '' && sortDir !== 'asc' && sortDir !== 'dsc') {
-    throw new TypeError(`invalid sort_dir ${JSON.stringify(sortDir)}: choose asc or dsc`);
+    throw badRequest(`invalid sort_dir ${JSON.stringify(sortDir)}: choose asc or dsc`);
   }
 }
 
@@ -253,13 +253,13 @@ function validateSearchSortCursor(
   cursor: SearchCursor | undefined,
 ): void {
   if (sorting.sortBy === 'score' && !terms.expression && terms.searches.every((search) => search === '')) {
-    throw new TypeError('sort_by=score requires search[] or search_expr');
+    throw badRequest('sort_by=score requires search[] or search_expr');
   }
   if (cursor && ((sorting.sortBy === 'score') !== (cursor.score !== undefined))) {
-    throw new TypeError('cursor score does not match the search sort mode');
+    throw badRequest('cursor score does not match the search sort mode');
   }
   if (cursor?.score !== undefined && (cursor.score < 0 || cursor.score > 1)) {
-    throw new TypeError('cursor score must be between 0 and 1');
+    throw badRequest('cursor score must be between 0 and 1');
   }
 }
 
@@ -272,27 +272,27 @@ function parseSearchPagination(parameters: URLSearchParams, maxLimit: number): R
 function parseSearchLimit(text: string, maxLimit: number): number {
   const defaultLimit = maxLimit > 0 ? Math.min(100, maxLimit) : 100;
   if (text === '') {return defaultLimit;}
-  if (!/^\d+$/u.test(text)) {throw new TypeError('limit must be a positive integer');}
+  if (!/^\d+$/u.test(text)) {throw badRequest('limit must be a positive integer');}
   const limit = Number(text);
-  if (!Number.isSafeInteger(limit) || limit <= 0) {throw new TypeError('limit must be a positive integer');}
+  if (!Number.isSafeInteger(limit) || limit <= 0) {throw badRequest('limit must be a positive integer');}
   if (maxLimit > 0 && limit > maxLimit) {
-    throw new TypeError(`limit ${limit} exceeds the configured maximum (${maxLimit}, see --web.search.max-limit)`);
+    throw badRequest(`limit ${limit} exceeds the configured maximum (${maxLimit}, see --web.search.max-limit)`);
   }
   return limit;
 }
 
 function parseSearchBatchSize(text: string, limit: number): number {
   if (text === '') {return Math.min(100, limit);}
-  if (!/^\d+$/u.test(text)) {throw new TypeError('batch_size must be a positive integer');}
+  if (!/^\d+$/u.test(text)) {throw badRequest('batch_size must be a positive integer');}
   const batchSize = Number(text);
-  if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {throw new TypeError('batch_size must be a positive integer');}
+  if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {throw badRequest('batch_size must be a positive integer');}
   return Math.min(batchSize, 1_000, limit);
 }
 
 function readSearchLabelName(parameters: URLSearchParams, endpoint: SearchEndpoint): string | undefined {
   if (endpoint !== 'label_values') {return undefined;}
   const labelName = parameters.get('label') ?? '';
-  if (!labelName) {throw new TypeError('missing required parameter "label"');}
+  if (!labelName) {throw badRequest('missing required parameter "label"');}
   return labelName;
 }
 

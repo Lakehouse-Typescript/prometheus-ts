@@ -4,7 +4,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Http2ServerRequest } from 'node:http2';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { StatusNotifications } from './notifications.js';
-import { isPrometheusJsonValue } from './http-json-values.js';
 
 const httpMetricHandlers = new Set([
   '/', '/-/', '/-/healthy', '/-/ready', '/-/reload', '/-/quit',
@@ -77,16 +76,56 @@ export function sendJson(response: ServerResponse, statusCode: number, body: unk
 type JsonSerializeTask =
   | Readonly<{ kind: 'value'; value: unknown }>
   | Readonly<{ kind: 'text'; value: string }>
-  | Readonly<{ kind: 'array'; value: readonly unknown[]; index: number }>
+  | Readonly<{ kind: 'jsonString'; value: string; index: number }>
+  | Readonly<{
+    kind: 'array';
+    value: readonly unknown[];
+    index: number;
+    length: number;
+  }>
   | Readonly<{ kind: 'object'; value: Record<string, unknown>; keys: readonly string[]; index: number; emitted: number }>;
 
 function jsonValueAfterToJSON(value: unknown, key: string): unknown {
-  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {return value;}
+  const valueType = typeof value;
+  if (
+    value === null
+    || (
+      valueType !== 'object'
+      && valueType !== 'function'
+      && valueType !== 'bigint'
+    )
+  ) {return value;}
   const toJSON = (value as { toJSON?: (key: string) => unknown }).toJSON;
   const normalized = typeof toJSON === 'function' ? toJSON.call(value, key) : value;
-  return normalized instanceof Number || normalized instanceof String || normalized instanceof Boolean
-    ? normalized.valueOf()
-    : normalized;
+  if (
+    typeof normalized !== 'object'
+    || normalized === null
+  ) {return normalized;}
+  let isNumberObject = false;
+  try {
+    Number.prototype.valueOf.call(normalized);
+    isNumberObject = true;
+  } catch {}
+  if (isNumberObject) {return +(normalized as unknown as number);}
+  let isStringObject = false;
+  try {
+    String.prototype.valueOf.call(normalized);
+    isStringObject = true;
+  } catch {}
+  if (isStringObject) {return `${normalized as unknown as string}`;}
+  try {return Boolean.prototype.valueOf.call(normalized);} catch {}
+  try {return BigInt.prototype.valueOf.call(normalized);} catch {}
+  return normalized;
+}
+
+function rawJsonText(value: unknown): string | undefined {
+  const isRawJSON = (JSON as typeof JSON & {
+    isRawJSON?: (candidate: unknown) => boolean;
+  }).isRawJSON;
+  if (typeof isRawJSON !== 'function' || !isRawJSON.call(JSON, value)) {
+    return undefined;
+  }
+  return (value as { rawJSON: string }).rawJSON;
 }
 
 type JsonSerializeState = Readonly<{
@@ -100,30 +139,18 @@ function omittedJsonValue(value: unknown): boolean {
 }
 
 function processArrayTask(task: Extract<JsonSerializeTask, { kind: 'array' }>, state: JsonSerializeState): number {
-  if (task.index >= task.value.length) {
+  if (task.index >= task.length) {
     state.append(']');
     state.ancestors.delete(task.value as object);
     return 1;
   }
-  let batchEnd = task.index;
-  const batchLimit = Math.min(task.value.length, task.index + 16);
-  while (batchEnd < batchLimit) {
-    const value = task.value[batchEnd];
-    if (!isPrometheusJsonValue(value) || value === null || typeof value !== 'object'
-      || Object.getPrototypeOf(value) !== Object.prototype) {break;}
-    batchEnd += 1;
-  }
-  const batchSize = batchEnd - task.index;
-  if (batchSize >= 4) {
-    const serialized = JSON.stringify(task.value.slice(task.index, batchEnd));
-    if (serialized === undefined) {throw new TypeError('JSON response body is not serializable');}
-    if (task.index > 0) {state.append(',');}
-    state.append(serialized.slice(1, -1));
-    state.stack.push({ kind: 'array', value: task.value, index: batchEnd });
-    return batchSize * 3 - (task.index === 0 ? 1 : 0);
-  }
   const value = jsonValueAfterToJSON(task.value[task.index], String(task.index));
-  state.stack.push({ kind: 'array', value: task.value, index: task.index + 1 });
+  state.stack.push({
+    kind: 'array',
+    value: task.value,
+    index: task.index + 1,
+    length: task.length,
+  });
   state.stack.push(omittedJsonValue(value) ? { kind: 'text', value: 'null' } : { kind: 'value', value });
   if (task.index > 0) {state.stack.push({ kind: 'text', value: ',' });}
   return 1;
@@ -144,32 +171,42 @@ function processObjectTask(task: Extract<JsonSerializeTask, { kind: 'object' }>,
   state.stack.push({ ...task, index: task.index + 1, emitted: task.emitted + 1 });
   state.stack.push({ kind: 'value', value });
   state.stack.push({ kind: 'text', value: ':' });
-  state.stack.push({ kind: 'text', value: JSON.stringify(key) });
+  state.stack.push({ kind: 'text', value: '"' });
+  state.stack.push({ kind: 'jsonString', value: key, index: 0 });
+  state.stack.push({ kind: 'text', value: '"' });
   if (task.emitted > 0) {state.stack.push({ kind: 'text', value: ',' });}
 }
 
 function processValueTask(value: unknown, state: JsonSerializeState): void {
   if (value === null) {state.append('null'); return;}
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+  if (typeof value === 'string') {
+    state.append('"');
+    state.stack.push({ kind: 'text', value: '"' });
+    state.stack.push({ kind: 'jsonString', value, index: 0 });
+    return;
+  }
+  if (typeof value === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
     const encoded = JSON.stringify(value);
     if (encoded === undefined) {throw new TypeError('JSON response body is not serializable');}
     state.append(encoded);
     return;
   }
   if (typeof value !== 'object') {throw new TypeError('JSON response body is not serializable');}
-  if (Object.getPrototypeOf(value) === BigInt.prototype) {throw new TypeError('Do not know how to serialize a BigInt');}
+  const rawText = rawJsonText(value);
+  if (rawText !== undefined) {state.append(rawText); return;}
   if (state.ancestors.has(value)) {throw new TypeError('Converting circular structure to JSON');}
   state.ancestors.add(value);
-  if (isPrometheusJsonValue(value)) {
-    const encoded = JSON.stringify(value);
-    if (encoded === undefined) {throw new TypeError('JSON response body is not serializable');}
-    state.append(encoded);
-    state.ancestors.delete(value);
-    return;
-  }
   if (Array.isArray(value)) {
     state.append('[');
-    state.stack.push({ kind: 'array', value: value as readonly unknown[], index: 0 });
+    state.stack.push({
+      kind: 'array',
+      value: value as readonly unknown[],
+      index: 0,
+      length: value.length,
+    });
     return;
   }
   state.append('{');
@@ -184,6 +221,14 @@ function processValueTask(value: unknown, state: JsonSerializeState): void {
 
 function processJsonSerializeTask(task: JsonSerializeTask, state: JsonSerializeState): number {
   if (task.kind === 'text') {state.append(task.value); return 1;}
+  if (task.kind === 'jsonString') {
+    if (task.index >= task.value.length) {return 0;}
+    const end = Math.min(task.value.length, task.index + 8_192);
+    const encoded = JSON.stringify(task.value.slice(task.index, end))!;
+    state.append(encoded.slice(1, -1));
+    state.stack.push({ ...task, index: end });
+    return end - task.index;
+  }
   if (task.kind === 'array') {return processArrayTask(task, state);}
   if (task.kind === 'object') {processObjectTask(task, state); return 1;}
   processValueTask(task.value, state);
@@ -280,7 +325,10 @@ export function sendText(response: ServerResponse, statusCode: number, body: str
   response.end(body);
 }
 
-export function closeOversizedRequestAfterResponse(request: IncomingMessage, response: ServerResponse): void {
+export function closeRequestAfterResponse(
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
   if (request.httpVersionMajor === 2) {
     const http2Request = request as unknown as Http2ServerRequest;
     response.once('finish', () => http2Request.stream.close(http2Constants.NGHTTP2_NO_ERROR));
@@ -288,6 +336,20 @@ export function closeOversizedRequestAfterResponse(request: IncomingMessage, res
   }
   response.shouldKeepAlive = false;
   response.setHeader('connection', 'close');
+}
+
+export function closeIncompleteRequestAfterResponse(
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
+  if (!request.complete) {closeRequestAfterResponse(request, response);}
+}
+
+export function closeOversizedRequestAfterResponse(
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
+  closeRequestAfterResponse(request, response);
 }
 
 export function sendBody(
@@ -368,19 +430,26 @@ export async function serveNotificationStream(
       const writable = response.write(`data: ${JSON.stringify(notification)}\n\n`);
       if (!writable) {
         await new Promise<void>((resolve) => {
+          let settled = false;
           const resume = (): void => {
+            if (settled) {return;}
+            settled = true;
             response.off('drain', resume);
             response.off('close', resume);
+            notifications.shutdownController.signal.removeEventListener('abort', resume);
             resolve();
           };
           response.once('drain', resume);
           response.once('close', resume);
+          notifications.shutdownController.signal.addEventListener('abort', resume, { once: true });
+          if (notifications.shutdownController.signal.aborted) {resume();}
         });
       }
     }
   } finally {
     response.off('close', unsubscribe);
     unsubscribe();
+    if (!response.destroyed && !response.writableEnded) {response.end();}
   }
 }
 

@@ -33,8 +33,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.ec2Groups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('ec2'),
       createDiscovery: () => loadDiscoveryProvider('ec2').then(({ Ec2Discovery }) =>
         Ec2Discovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -52,8 +51,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.ecsGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('ecs'),
       createDiscovery: () => loadDiscoveryProvider('ecs').then(({ EcsDiscovery }) =>
         EcsDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -71,8 +69,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.lightsailGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('lightsail'),
       createDiscovery: () => loadDiscoveryProvider('lightsail').then(({ LightsailDiscovery }) =>
         LightsailDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -90,8 +87,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.elasticacheGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('elasticache'),
       createDiscovery: () => loadDiscoveryProvider('elasticache').then(({ ElasticacheDiscovery }) =>
         ElasticacheDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -109,8 +105,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.mskGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('msk'),
       createDiscovery: () => loadDiscoveryProvider('msk').then(({ MskDiscovery }) =>
         MskDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -128,8 +123,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.mqGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('mq'),
       createDiscovery: () => loadDiscoveryProvider('mq').then(({ MqDiscovery }) =>
         MqDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -147,8 +141,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.rdsGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('rds'),
       createDiscovery: () => loadDiscoveryProvider('rds').then(({ RdsDiscovery }) =>
         RdsDiscovery.create(config, this.baseDirectoryForJob(job), signal)),
     });
@@ -166,8 +159,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.digitalOceanGroups,
-      retryCreation: true,
+      groupsByConfig: this.providerGroupsFor('digitalOcean'),
       createDiscovery: () => loadDiscoveryProvider('digitalocean').then(({ DigitalOceanDiscovery }) =>
         new DigitalOceanDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -185,7 +177,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.gceGroups,
+      groupsByConfig: this.providerGroupsFor('gce'),
       createDiscovery: () => loadDiscoveryProvider('gce').then(({ GceDiscovery }) =>
         new GceDiscovery(config)),
     });
@@ -203,7 +195,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.azureGroups,
+      groupsByConfig: this.providerGroupsFor('azure'),
       createDiscovery: () => loadDiscoveryProvider('azure').then(({ AzureDiscovery }) =>
         new AzureDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -221,7 +213,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.hetznerGroups,
+      groupsByConfig: this.providerGroupsFor('hetzner'),
       createDiscovery: () => loadDiscoveryProvider('hetzner').then(({ HetznerDiscovery }) =>
         new HetznerDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -239,7 +231,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.ionosGroups,
+      groupsByConfig: this.providerGroupsFor('ionos'),
       createDiscovery: () => loadDiscoveryProvider('ionos').then(({ IonosDiscovery }) =>
         new IonosDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -257,7 +249,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.vultrGroups,
+      groupsByConfig: this.providerGroupsFor('vultr'),
       createDiscovery: () => loadDiscoveryProvider('vultr').then(({ VultrDiscovery }) =>
         new VultrDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -275,7 +267,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.linodeGroups,
+      groupsByConfig: this.providerGroupsFor('linode'),
       createDiscovery: () => loadDiscoveryProvider('linode').then(({ LinodeDiscovery }) =>
         new LinodeDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -293,7 +285,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.scalewayGroups,
+      groupsByConfig: this.providerGroupsFor('scaleway'),
       createDiscovery: () => loadDiscoveryProvider('scaleway').then(({ ScalewayDiscovery }) =>
         new ScalewayDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -311,7 +303,7 @@ export abstract class ScrapeManagerDiscoveryCloud extends ScrapeManagerDiscovery
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.nomadGroups,
+      groupsByConfig: this.providerGroupsFor('nomad'),
       createDiscovery: () => loadDiscoveryProvider('nomad').then(({ NomadDiscovery }) =>
         new NomadDiscovery(config, this.baseDirectoryForJob(job))),
     });

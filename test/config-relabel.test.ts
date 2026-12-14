@@ -282,7 +282,12 @@ describe('relabeling', () => {
     expect(() => parseRelabelConfigs([{ source_labels: 'job' }], 'relabel')).toThrow('source_labels must be a sequence');
     expect(() => parseRelabelConfigs([{ source_labels: [1] }], 'relabel')).toThrow('non-empty string');
     expect(() => parseRelabelConfigs([{ action: 1 }], 'relabel')).toThrow('supported relabel action');
-    expect(() => parseRelabelConfigs([{ action: 'replace', target_label: 'bad\u0000name' }], 'relabel')).toThrow('Invalid label name');
+    expect(
+      parseRelabelConfigs(
+        [{ action: 'replace', target_label: 'bad\u0000name' }],
+        'relabel',
+      ),
+    ).toMatchObject([{ targetLabel: 'bad\u0000name' }]);
     for (const field of ['regex', 'separator', 'replacement']) {
       expect(() => parseRelabelConfigs([{ target_label: 'x', [field]: 1 }], 'relabel')).toThrow(`${field} must be a string`);
     }
@@ -351,7 +356,10 @@ describe('relabeling', () => {
     const invalidMappedName = parseRelabelConfigs([
       { action: 'labelmap', regex: '^job$', replacement: 'bad\u0000name' },
     ], 'metric_relabel');
-    expect(() => applyRelabelConfigs(equalSource, invalidMappedName)).toThrow('Invalid label name');
+    expect(applyRelabelConfigs(equalSource, invalidMappedName)).toContainEqual({
+      name: 'bad\u0000name',
+      value: 'api',
+    });
   });
 
   test('covers metadata lookup precedence and unknown family candidates', () => {

@@ -1,6 +1,6 @@
 {
   "name": "prometheus-ts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A TypeScript monitoring server for Node.js with PromQL, service discovery, alerting, and durable local time-series storage.",
   "repository": {
     "type": "git",
@@ -110,7 +110,10 @@
     "build": "tsc -p tsconfig.json",
     "clean": "node -e \"import('node:fs').then(({rmSync}) => rmSync('dist', {recursive: true, force: true}))\"",
     "dev": "tsx src/main.ts",
-    "lint": "oxlint . --disable-nested-config",
+    "lint": "npm run lint:code && npm run lint:lines && npm run lint:names",
+    "lint:code": "oxlint . --disable-nested-config",
+    "lint:lines": "node scripts/check-line-length.mjs",
+    "lint:names": "node scripts/check-names.mjs",
     "prepack": "npm run build",
     "pretest": "node scripts/install-provider-test-dependencies.mjs",
     "test": "vitest run",
@@ -210,6 +213,7 @@
     "oxlint": "1.95.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "typescript-compiler-api": "npm:typescript@5.9.3",
     "vitest": "^5.1.2"
   },
   "directories": {

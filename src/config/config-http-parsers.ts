@@ -3,6 +3,20 @@ import { type TracingConfig, type HttpHeaderConfig, type HttpOAuth2Config, type 
 import { defaultConfig } from './config-source-state.js';
 import { asRecord, asString, asBoolean, parseLabelMap, rejectUnsupportedKeys, optionalString, parseNonNegativeFloat, parseStringChoice } from './config-basic-parsers.js';
 
+export const httpClientConfigKeys = Object.freeze([
+  'basic_auth', 'authorization', 'bearer_token', 'bearer_token_file', 'oauth2', 'tls_config',
+  'follow_redirects', 'enable_http2', 'proxy_url', 'no_proxy', 'proxy_from_environment',
+  'proxy_connect_header', 'http_headers',
+]);
+
+export function inlineHttpClientConfigFields(
+  record: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return Object.fromEntries(httpClientConfigKeys
+    .filter((key) => record[key] !== undefined)
+    .map((key) => [key, record[key]]));
+}
+
 export function parseAlertmanagerTlsConfig(value: unknown, context: string): AlertmanagerTlsConfig {
   const record = asRecord(value, context);
   rejectUnsupportedKeys(record, [
@@ -370,9 +384,7 @@ export function parseHttpClientConfigFromRecord(
 export function parseHttpClientConfig(value: unknown, context: string): HttpClientConfig {
   const record = asRecord(value, context);
   rejectUnsupportedKeys(record, [
-    'basic_auth', 'authorization', 'bearer_token', 'bearer_token_file', 'oauth2', 'tls_config',
-    'follow_redirects', 'enable_http2', 'proxy_url', 'no_proxy', 'proxy_from_environment',
-    'proxy_connect_header', 'http_headers',
+    ...httpClientConfigKeys,
   ], context);
 
   let basicAuth: HttpClientConfig['basicAuth'];

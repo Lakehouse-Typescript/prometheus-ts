@@ -145,6 +145,7 @@ function createServerOptions(
     webCorsOrigin: options.webCorsOrigin,
     webConfigManager,
     webSearchMaxLimit: options.webSearchMaxLimit,
+    remoteReadMaxRequestBytes: options.remoteReadMaxRequestBytes,
     notifications: statusNotifications,
     onWebConfigReloadError: (error: Error) => {
       log('warn', `Web configuration reload rejected: ${error.message}`);
@@ -191,6 +192,7 @@ async function initializeDatabase(runtime: CliRuntimeContext): Promise<void> {
     options.enableOtlpDeltaToCumulative,
     options.enableOtlpNativeDeltaIngestion,
     options.enableTypeAndUnitLabels,
+    options.otlpMaxRequestBytes,
   );
   runtime.queryEngine = createQueryEngine(runtime, config);
 }

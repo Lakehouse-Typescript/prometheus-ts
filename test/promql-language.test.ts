@@ -28,7 +28,7 @@ describe('PromQL lexer', () => {
     const invalidUtf8 = tokenizePromQL('"\\xff"')[0]?.value;
     expect(invalidUtf8).toBe(String.fromCharCode(0xdcff));
     expect(() => modelLabels.validateLabelName(invalidUtf8 ?? '')).toThrow('Invalid label name');
-    expect(tokenizePromQL('µ_total', { allowUnquotedUTF8Names: true })[0]?.value).toBe('µ_total');
+    expect(tokenizePromQL('µ_total')[0]?.value).toBe('µ_total');
   });
 
   test('rejects malformed strings, escapes, numbers and durations', () => {
@@ -176,11 +176,11 @@ describe('PromQL parser', () => {
     });
   });
 
-  test('enforces expression length, syntax, and UTF-8 identifier settings', () => {
+  test('validates expression syntax and UTF-8 identifiers', () => {
     expect(() => parsePromQL('')).toThrow('expression is empty');
     expect(() => parsePromQL('1'.repeat(16_385))).toThrow('exceeds 16384');
     expect(() => parsePromQL('up trailing')).toThrow('Unexpected token');
-    expect(() => parsePromQL('µ_total')).toThrow('Unexpected character');
+    expect(parsePromQL('µ_total')).toMatchObject({ name: 'µ_total' });
     expect(parsePromQL('µ_total', { allowUnquotedUTF8Names: true })).toMatchObject({ name: 'µ_total' });
     expect(() => parsePromQL('up +')).toThrow('Expected an expression');
     expect(() => parsePromQL('up{job="api" instance="a"}')).toThrow('Expected "}"');
@@ -189,8 +189,16 @@ describe('PromQL parser', () => {
     expect(() => parsePromQL('up{job}')).toThrow('Expected a label matcher operator');
     expect(() => parsePromQL('abs(up)[true:]')).toThrow('Expected a duration value');
     expect(() => parsePromQL('sum by(1) (up)')).toThrow('Expected a grouping label');
-    expect(() => parsePromQL('{"bad\\nmetric"}')).toThrow('Invalid metric name');
-    expect(() => parsePromQL('up{"bad\\nlabel"="x"}')).toThrow('Invalid label name');
+    expect(parsePromQL('{"bad\\nmetric"}')).toMatchObject({
+      matchers: [
+        expect.objectContaining({ name: '__name__', value: 'bad\nmetric' }),
+      ],
+    });
+    expect(parsePromQL('up{"bad\\nlabel"="x"}')).toMatchObject({
+      matchers: expect.arrayContaining([
+        expect.objectContaining({ name: 'bad\nlabel', value: 'x' }),
+      ]),
+    });
   });
 
   test('covers dynamic duration bounds, omitted subquery steps, and malformed selector tokens', () => {
@@ -351,7 +359,9 @@ describe('PromQL validation, formatting and AST translation', () => {
     expect(formatPromQL('-2^2')).toBe('-(2 ^ 2)');
     expect(formatPromQL('metric{service.name="api"}', { allowUnquotedUTF8Names: true }))
       .toContain('service.name');
-    expect(formatPromQL('metric{"service.name"="api"}')).toContain('"service.name"');
+    expect(
+      formatPromQL('metric{service.name="api"}'),
+    ).toContain('"service.name"');
     expect(formatPromQL('left + fill_left(NaN) right')).toContain('fill_left (NaN)');
     expect(formatPromQL('a + (b - c)')).toBe('a + (b - c)');
     expect(formatPromQL('label_replace(up, "dst", "value", "src", ".*")')).toContain('"dst"');

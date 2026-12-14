@@ -6,7 +6,13 @@ import { compilePrometheusRegex } from '../util/prometheus-regex.js';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { log } from '../util/logger.js';
 import { authorizeBasicCredentials, clientCertificateAllowed, defaultPrometheusWebConfig, type PrometheusWebConfigSnapshot, type PrometheusWebServerTlsOptions } from './web-config.js';
-import { parseBasicCredentials, secureContextOptions, tlsOptionsEqual, WebRequestRateLimiter } from './http-secured-helpers.js';
+import {
+  parseBasicCredentials,
+  secureContextOptions,
+  tlsOptionsEqual,
+  WebAuthenticationAttemptLimiter,
+  WebRequestRateLimiter,
+} from './http-secured-helpers.js';
 import type { PrometheusHttpServer, PrometheusHttpServerOptions } from './http.js';
 import { serverGroups } from './http.js';
 import { httpRequestDurationBoundsSeconds, type HttpRequestCounters, type HttpRequestDurationCounters } from './http-runtime-metrics.js';
@@ -99,6 +105,7 @@ class SecuredHttpServerController {
   private readonly webCorsOriginRegex;
   private readonly routePrefix: string;
   private readonly limiter = new WebRequestRateLimiter();
+  private readonly authenticationAttempts = new WebAuthenticationAttemptLimiter();
   private currentSnapshot: PrometheusWebConfigSnapshot;
   private lastWebConfigError: string | undefined;
   private refreshSnapshotOperation: Promise<PrometheusWebConfigSnapshot> | undefined;
@@ -287,8 +294,25 @@ class SecuredHttpServerController {
       sendText(response, 429, 'Too Many Requests\n');
       return true;
     }
+    const users = snapshot.config.basicAuthUsers;
+    const authAddress = request.socket.remoteAddress ?? 'unknown';
+    const attempt = Object.keys(users).length === 0
+      ? undefined
+      : this.authenticationAttempts.begin(authAddress);
+    if (attempt && !attempt.allowed) {
+      request.resume();
+      response.setHeader('retry-after', String(attempt.retryAfterSeconds));
+      sendText(response, 429, 'Too Many Authentication Attempts\n');
+      return true;
+    }
     const credentials = parseBasicCredentials(request.headers.authorization);
-    if (await authorizeBasicCredentials(credentials, snapshot.config.basicAuthUsers)) {return false;}
+    let authorized = false;
+    try {
+      authorized = await authorizeBasicCredentials(credentials, users);
+    } finally {
+      if (attempt) {this.authenticationAttempts.finish(authAddress, authorized);}
+    }
+    if (authorized) {return false;}
     request.resume();
     response.setHeader('www-authenticate', 'Basic realm="Prometheus"');
     sendText(response, 401, 'Unauthorized\n');

@@ -1,22 +1,23 @@
 import {
   CUSTOM_BUCKET_SCHEMA,
   createNativeHistogramSample,
+  createNativeHistogramSampleAsync,
   type HistogramCounterResetHint,
   type HistogramSpan,
   type NativeHistogramInput,
+  type NativeHistogramSample,
 } from '../model/histogram.js';
-import type { Sample } from '../model/sample.js';
 import type { Label } from '../model/labels.js';
 import {
-  RemoteWritePayloadTooLargeError,
   readField,
   readLengthDelimited,
   readSafeInt64,
   readVarint,
   requireWireType,
   skipField,
-  type RemoteWriteCursor,
-} from './write-v1.js';
+  type ProtobufCursor,
+} from '../util/protobuf.js';
+import { RemoteWritePayloadTooLargeError } from './write-v1-snappy.js';
 import type { RawHistogram } from './write-v2-types.js';
 import {
   appendPackedRepeated,
@@ -32,6 +33,8 @@ import {
   readPackedDoubles,
 } from './write-v2-wire-utils.js';
 import { maxBucketsPerHistogramSide, staleNaNBits, uint32Max } from './write-v2-types.js';
+
+type RemoteWriteCursor = ProtobufCursor;
 
 type HistogramDecodeState = {
   bytes: Buffer;
@@ -205,6 +208,7 @@ async function appendCustomBoundsAsync(
 function readHistogramFooterField(
   state: HistogramDecodeState,
   field: Readonly<{ number: number; wireType: number }>,
+  includeStartTimestamp: boolean,
 ): void {
   const { bytes, cursor } = state;
   switch (field.number) {
@@ -220,6 +224,10 @@ function readHistogramFooterField(
       appendCustomBounds(state, field);
       return;
     case 17:
+      if (!includeStartTimestamp) {
+        skipField(bytes, cursor, field.wireType);
+        return;
+      }
       requireWireType(field, 0);
       state.startTimestamp = readSafeInt64(bytes, cursor, 'Histogram start timestamp');
       return;
@@ -336,18 +344,25 @@ function finishHistogram(state: HistogramDecodeState): RawHistogram {
   return Object.freeze({ timestamp: state.timestamp, startTimestamp: state.startTimestamp, input, stale: false });
 }
 
-export function readHistogram(bytes: Buffer): RawHistogram {
+export function readHistogram(
+  bytes: Buffer,
+  includeStartTimestamp = true,
+): RawHistogram {
   const state = createHistogramDecodeState(bytes);
   while (state.cursor.offset < bytes.length) {
     const field = readField(bytes, state.cursor);
     if (readHistogramValueField(state, field)) {continue;}
     if (readHistogramBucketField(state, field)) {continue;}
-    readHistogramFooterField(state, field);
+    readHistogramFooterField(state, field, includeStartTimestamp);
   }
   return finishHistogram(state);
 }
 
-export async function readHistogramAsync(bytes: Buffer, checkTimeout?: () => void): Promise<RawHistogram> {
+export async function readHistogramAsync(
+  bytes: Buffer,
+  checkTimeout?: () => void,
+  includeStartTimestamp = true,
+): Promise<RawHistogram> {
   const state = createHistogramDecodeState(bytes);
   let processedFields = 0;
   while (state.cursor.offset < bytes.length) {
@@ -356,7 +371,7 @@ export async function readHistogramAsync(bytes: Buffer, checkTimeout?: () => voi
       const handledBucket = await readHistogramBucketFieldAsync(state, field, checkTimeout);
       if (!handledBucket) {
         if (field.number === 16) {await appendCustomBoundsAsync(state, field, checkTimeout);}
-        else {readHistogramFooterField(state, field);}
+        else {readHistogramFooterField(state, field, includeStartTimestamp);}
       }
     }
     processedFields += 1;
@@ -365,13 +380,62 @@ export async function readHistogramAsync(bytes: Buffer, checkTimeout?: () => voi
   return finishHistogram(state);
 }
 
-export function decodeRemoteHistogramSample(bytes: Buffer, labels: readonly Label[]): Sample {
-  const histogram = readHistogram(bytes);
-  return createNativeHistogramSample({
+function decodedHistogramSampleInput(
+  histogram: RawHistogram,
+  labels: readonly Label[],
+) {
+  return {
     labels,
     timestamp: histogram.timestamp,
-    ...(histogram.startTimestamp === 0 ? {} : { startTimestamp: histogram.startTimestamp }),
+    ...(histogram.startTimestamp === 0
+      ? {}
+      : { startTimestamp: histogram.startTimestamp }),
     ...(histogram.stale ? { stale: true as const } : {}),
     histogram: histogram.input,
-  });
+  };
+}
+
+export function decodeRemoteHistogramSample(
+  bytes: Buffer,
+  labels: readonly Label[],
+  includeStartTimestamp = true,
+): NativeHistogramSample {
+  return createNativeHistogramSample(
+    decodedHistogramSampleInput(
+      readHistogram(bytes, includeStartTimestamp),
+      labels,
+    ),
+  );
+}
+
+export async function decodeRemoteHistogramSampleAsync(
+  bytes: Buffer,
+  labels: readonly Label[],
+  checkTimeout?: () => void,
+  includeStartTimestamp = true,
+): Promise<NativeHistogramSample> {
+  const histogram = await readHistogramAsync(
+    bytes,
+    checkTimeout,
+    includeStartTimestamp,
+  );
+  return createNativeHistogramSampleAsync(
+    decodedHistogramSampleInput(histogram, labels),
+    checkTimeout,
+  );
+}
+
+export function decodeRemoteHistogramSampleV1(
+  bytes: Buffer,
+  labels: readonly Label[],
+): NativeHistogramSample {
+  return decodeRemoteHistogramSample(bytes, labels, false);
+}
+
+export function decodeRemoteHistogramSampleV1Async(
+  bytes: Buffer,
+  labels: readonly Label[],
+  checkTimeout?: () => void,
+): Promise<NativeHistogramSample> {
+  return decodeRemoteHistogramSampleAsync(bytes, labels, checkTimeout, false);
 }

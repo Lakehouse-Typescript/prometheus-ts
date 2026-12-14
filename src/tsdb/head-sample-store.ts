@@ -6,10 +6,8 @@ const staleFlag = 1;
 const histogramFlag = 2;
 const startTimestampFlag = 4;
 const chunkSampleCount = 256;
-const checkpointInterval = 16;
 const compactHistogramBucketThreshold = 8;
-const floatBitsBuffer = new ArrayBuffer(8);
-const floatBitsView = new DataView(floatBitsBuffer);
+const querySampleCacheLimit = 65_536;
 
 type CompactIntegerHistogram = Omit<IntegerNativeHistogram, 'negativeDeltas' | 'positiveDeltas'> & Readonly<{
   bucketDeltas: BigInt64Array<ArrayBuffer>;
@@ -82,79 +80,13 @@ function loadHistogram(histogram: StoredHistogram): NativeHistogram {
   });
 }
 
-type EncodedChunk = Readonly<{
-  data: Uint8Array<ArrayBuffer>;
+type SampleChunk = Readonly<{
   flags: Uint8Array<ArrayBuffer>;
-  checkpointOffsets: Uint16Array<ArrayBuffer>;
-  checkpointTimestamps: BigInt64Array<ArrayBuffer>;
-  checkpointSeriesIds: Uint32Array<ArrayBuffer>;
-  checkpointValues: BigUint64Array<ArrayBuffer>;
+  timestamps: Float64Array<ArrayBuffer>;
+  values: Float64Array<ArrayBuffer>;
+  startTimestamps?: Float64Array<ArrayBuffer>;
+  seriesIds: Uint32Array<ArrayBuffer>;
 }>;
-
-type DecodedSample = Readonly<{
-  timestamp: number;
-  seriesId: number;
-  flags: number;
-  startTimestamp: number;
-  valueBits: bigint;
-}>;
-
-type DecodeCursor = Readonly<{
-  chunkIndex: number;
-  rowIndex: number;
-  offset: number;
-  timestamp: bigint;
-  seriesId: bigint;
-  valueBits: bigint;
-  decoded: DecodedSample;
-}>;
-
-function writeUnsignedVarint(target: number[], value: bigint): void {
-  let remaining = value;
-  while (remaining >= 0x80n) {
-    target.push(Number(remaining & 0x7fn) | 0x80);
-    remaining >>= 7n;
-  }
-  target.push(Number(remaining));
-}
-
-function writeSignedVarint(target: number[], value: bigint): void {
-  writeUnsignedVarint(target, value >= 0n ? value << 1n : ((-value) << 1n) - 1n);
-}
-
-function readUnsignedVarint(data: Uint8Array<ArrayBuffer>, state: { offset: number }): bigint {
-  let value = 0n;
-  let shift = 0n;
-  for (let byteIndex = 0; byteIndex < 10; byteIndex += 1) {
-    const byte = data[state.offset++];
-    if (byte === undefined) {throw new Error('Truncated compressed TSDB head sample');}
-    value |= BigInt(byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) {return value;}
-    shift += 7n;
-  }
-  throw new Error('Invalid compressed TSDB head varint');
-}
-
-function readSignedVarint(data: Uint8Array<ArrayBuffer>, state: { offset: number }): bigint {
-  const value = readUnsignedVarint(data, state);
-  return (value & 1n) === 0n ? value >> 1n : -((value >> 1n) + 1n);
-}
-
-function readSafeTimestamp(value: bigint): number {
-  const timestamp = Number(value);
-  if (!Number.isSafeInteger(timestamp)) {throw new Error('Invalid timestamp in compressed TSDB head sample');}
-  return timestamp;
-}
-
-function numberToBits(value: number): bigint {
-  floatBitsView.setFloat64(0, value, false);
-  return floatBitsView.getBigUint64(0, false);
-}
-
-function bitsToNumber(value: bigint): number {
-  floatBitsView.setBigUint64(0, value, false);
-  return floatBitsView.getFloat64(0, false);
-}
 
 function packFlags(flags: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const packed = new Uint8Array(Math.ceil(flags.length * 3 / 8));
@@ -178,61 +110,36 @@ function unpackFlags(flags: Uint8Array<ArrayBuffer>, index: number): number {
   return value & 0x07;
 }
 
-function writeXor(target: number[], difference: bigint): void {
-  if (difference === 0n) {
-    target.push(0x80);
-    return;
+function createStoredFloatSample(
+  labels: readonly Label[],
+  timestamp: number,
+  startTimestamp: number,
+  value: number,
+  flags: number,
+): FloatSample {
+  const stale = (flags & staleFlag) !== 0;
+  if (startTimestamp === 0) {
+    if (stale) {return { labels, timestamp, value, stale: true };}
+    return { labels, timestamp, value };
   }
-  let lowZeroBytes = 0;
-  let remaining = difference;
-  while ((remaining & 0xffn) === 0n) {
-    lowZeroBytes += 1;
-    remaining >>= 8n;
-  }
-  let byteCount = 0;
-  for (let value = remaining; value !== 0n; value >>= 8n) {byteCount += 1;}
-  if (lowZeroBytes > 7 || byteCount < 1 || byteCount + lowZeroBytes > 8) {
-    throw new Error('Invalid XOR value in compressed TSDB head sample');
-  }
-  target.push((lowZeroBytes << 4) | byteCount);
-  for (let byteIndex = 0; byteIndex < byteCount; byteIndex += 1) {
-    target.push(Number((remaining >> BigInt(byteIndex * 8)) & 0xffn));
-  }
-}
-
-function readXor(data: Uint8Array<ArrayBuffer>, state: { offset: number }): bigint {
-  const header = data[state.offset++];
-  if (header === undefined) {throw new Error('Truncated compressed TSDB head value');}
-  const lowZeroBytes = header >> 4;
-  const byteCount = header & 0x0f;
-  if (lowZeroBytes === 8 && byteCount === 0) {return 0n;}
-  if (lowZeroBytes > 7 || byteCount < 1 || lowZeroBytes + byteCount > 8) {
-    throw new Error('Invalid compressed TSDB head value');
-  }
-  let difference = 0n;
-  for (let byteIndex = 0; byteIndex < byteCount; byteIndex += 1) {
-    const byte = data[state.offset++];
-    if (byte === undefined) {throw new Error('Truncated compressed TSDB head value');}
-    difference |= BigInt(byte) << BigInt((lowZeroBytes + byteIndex) * 8);
-  }
-  return difference;
+  if (stale) {return { labels, timestamp, startTimestamp, value, stale: true };}
+  return { labels, timestamp, startTimestamp, value };
 }
 
 /**
- * An append-only active-head table. Full pages are encoded with timestamp
- * deltas and XOR-compressed float values; only the current page stays mutable.
+ * An append-only active-head table with fixed-size typed-array sample chunks.
  */
 export class HeadSampleStore implements Iterable<Sample> {
-  private readonly chunks: EncodedChunk[] = [];
+  private readonly chunks: SampleChunk[] = [];
   private timestamps = new Float64Array(chunkSampleCount);
   private values = new Float64Array(chunkSampleCount);
-  private startTimestamps = new Float64Array(chunkSampleCount);
+  private startTimestamps: Float64Array<ArrayBuffer> | undefined;
   private seriesIds = new Uint32Array(chunkSampleCount);
   private flags = new Uint8Array(chunkSampleCount);
   private readonly labelsBySeriesId: (readonly Label[])[] = [];
   private readonly seriesIdsByFingerprint = new Map<string, number>();
   private readonly histogramsByIndex = new Map<number, StoredHistogram>();
-  private decodeCursor: DecodeCursor | undefined;
+  private readonly querySampleCache = new Map<number, FloatSample>();
   private sampleCount = 0;
   private tailLength = 0;
   private sealedBackingBytes = 0;
@@ -243,20 +150,27 @@ export class HeadSampleStore implements Iterable<Sample> {
   }
 
   get backingBytes(): number {
-    return this.sealedBackingBytes
-      + this.timestamps.byteLength
-      + this.values.byteLength
-      + this.startTimestamps.byteLength
-      + this.seriesIds.byteLength
-      + this.flags.byteLength
-      + this.compactHistogramBucketBytes;
+    return (
+      this.sealedBackingBytes +
+      this.timestamps.byteLength +
+      this.values.byteLength +
+      (this.startTimestamps?.byteLength ?? 0) +
+      this.seriesIds.byteLength +
+      this.flags.byteLength +
+      this.compactHistogramBucketBytes
+    );
   }
 
-  append(sample: Sample, fingerprint = labelsFingerprint(sample.labels)): number {
+  append(
+    sample: Sample,
+    fingerprint = labelsFingerprint(sample.labels),
+  ): number {
     let seriesId = this.seriesIdsByFingerprint.get(fingerprint);
     if (seriesId === undefined) {
       seriesId = this.labelsBySeriesId.length;
-      if (seriesId > 0xffff_ffff) {throw new RangeError('TSDB head has too many series');}
+      if (seriesId > 0xffff_ffff) {
+        throw new RangeError('TSDB head has too many series');
+      }
       this.seriesIdsByFingerprint.set(fingerprint, seriesId);
       this.labelsBySeriesId.push(sample.labels);
     }
@@ -265,44 +179,82 @@ export class HeadSampleStore implements Iterable<Sample> {
     this.timestamps[this.tailLength] = sample.timestamp;
     this.seriesIds[this.tailLength] = seriesId;
     if (isNativeHistogramSample(sample)) {
-      this.startTimestamps[this.tailLength] = sample.startTimestamp ?? 0;
-      this.flags[this.tailLength] = histogramFlag
-        | (sample.stale ? staleFlag : 0)
-        | (sample.startTimestamp === undefined ? 0 : startTimestampFlag);
+      if (sample.startTimestamp !== undefined) {
+        this.startTimestamps ??= new Float64Array(chunkSampleCount);
+        this.startTimestamps[this.tailLength] = sample.startTimestamp;
+      }
+      this.flags[this.tailLength] =
+        histogramFlag |
+        (sample.stale ? staleFlag : 0) |
+        (sample.startTimestamp === undefined ? 0 : startTimestampFlag);
       const storedHistogram = storeHistogram(sample.histogram);
       if (isCompactIntegerHistogram(storedHistogram)) {
-        this.compactHistogramBucketBytes += storedHistogram.bucketDeltas.byteLength;
+        this.compactHistogramBucketBytes +=
+          storedHistogram.bucketDeltas.byteLength;
       } else if (isCompactFloatHistogram(storedHistogram)) {
-        this.compactHistogramBucketBytes += storedHistogram.bucketCounts.byteLength;
+        this.compactHistogramBucketBytes +=
+          storedHistogram.bucketCounts.byteLength;
       }
       this.histogramsByIndex.set(index, storedHistogram);
     } else {
       this.values[this.tailLength] = sample.value;
-      this.startTimestamps[this.tailLength] = sample.startTimestamp ?? 0;
-      this.flags[this.tailLength] = (sample.stale ? staleFlag : 0)
-        | (sample.startTimestamp === undefined ? 0 : startTimestampFlag);
+      if (sample.startTimestamp !== undefined) {
+        this.startTimestamps ??= new Float64Array(chunkSampleCount);
+        this.startTimestamps[this.tailLength] = sample.startTimestamp;
+      }
+      this.flags[this.tailLength] =
+        (sample.stale ? staleFlag : 0) |
+        (sample.startTimestamp === undefined ? 0 : startTimestampFlag);
     }
     this.sampleCount += 1;
     this.tailLength += 1;
-    if (this.tailLength === chunkSampleCount) {this.sealTail();}
+    if (this.tailLength === chunkSampleCount) {
+      this.sealTail();
+    }
     return index;
   }
 
   push(...samples: Sample[]): number {
-    for (const sample of samples) {this.append(sample);}
+    for (const sample of samples) {
+      this.append(sample);
+    }
     return this.sampleCount;
   }
 
   timestampAt(index: number): number | undefined {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= this.sampleCount) {return undefined;}
-    if (index >= this.sampleCount - this.tailLength) {return this.timestamps[index - this.chunkStart(index)];}
-    return this.decode(index).timestamp;
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= this.sampleCount
+    ) {
+      return undefined;
+    }
+    if (index >= this.sampleCount - this.tailLength) {
+      return this.timestamps[index - this.chunkStart(index)];
+    }
+    const chunk = this.chunks[Math.floor(index / chunkSampleCount)];
+    if (!chunk) {
+      throw new Error(`Missing TSDB head chunk for sample ${index}`);
+    }
+    return chunk.timestamps[index % chunkSampleCount];
   }
 
   seriesIdAt(index: number): number | undefined {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= this.sampleCount) {return undefined;}
-    if (index >= this.sampleCount - this.tailLength) {return this.seriesIds[index - this.chunkStart(index)];}
-    return this.decode(index).seriesId;
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= this.sampleCount
+    ) {
+      return undefined;
+    }
+    if (index >= this.sampleCount - this.tailLength) {
+      return this.seriesIds[index - this.chunkStart(index)];
+    }
+    const chunk = this.chunks[Math.floor(index / chunkSampleCount)];
+    if (!chunk) {
+      throw new Error(`Missing TSDB head chunk for sample ${index}`);
+    }
+    return chunk.seriesIds[index % chunkSampleCount];
   }
 
   seriesIdForLabels(labels: readonly Label[]): number | undefined {
@@ -314,28 +266,83 @@ export class HeadSampleStore implements Iterable<Sample> {
   }
 
   sampleAt(index: number): Sample | undefined {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= this.sampleCount) {return undefined;}
+    return this.readSampleAt(index, true);
+  }
+
+  /** @internal */
+  sampleAtForQuery(index: number): Sample | undefined {
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= this.sampleCount
+    ) {
+      return undefined;
+    }
+    const cached = this.querySampleCache.get(index);
+    if (cached) {
+      return cached;
+    }
+    const sample = this.readSampleAt(index, false);
+    if (!sample) {
+      return undefined;
+    }
+    if (isNativeHistogramSample(sample)) {
+      return Object.freeze(sample);
+    }
+    const immutableSample = Object.freeze(sample);
+    if (this.querySampleCache.size >= querySampleCacheLimit) {
+      const oldestIndex = this.querySampleCache.keys().next().value;
+      if (oldestIndex !== undefined) {
+        this.querySampleCache.delete(oldestIndex);
+      }
+    }
+    this.querySampleCache.set(index, immutableSample);
+    return immutableSample;
+  }
+
+  private readSampleAt(
+    index: number,
+    freezeSample: boolean,
+  ): Sample | undefined {
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= this.sampleCount
+    ) {
+      return undefined;
+    }
     if (index < this.sampleCount - this.tailLength) {
-      const decoded = this.decode(index);
-      if ((decoded.flags & histogramFlag) !== 0) {
+      const chunk = this.chunks[Math.floor(index / chunkSampleCount)];
+      if (!chunk) {
+        throw new Error(`Missing TSDB head chunk for sample ${index}`);
+      }
+      const rowIndex = index % chunkSampleCount;
+      const flags = unpackFlags(chunk.flags, rowIndex);
+      const seriesId = chunk.seriesIds[rowIndex]!;
+      const timestamp = chunk.timestamps[rowIndex]!;
+      const startTimestamp = chunk.startTimestamps?.[rowIndex] ?? 0;
+      if ((flags & histogramFlag) !== 0) {
         return this.histogramSampleAt(
           index,
-          decoded.seriesId,
-          decoded.timestamp,
-          decoded.startTimestamp,
-          decoded.flags,
+          seriesId,
+          timestamp,
+          startTimestamp,
+          flags,
+          freezeSample,
         );
       }
-      const labels = this.labelsBySeriesId[decoded.seriesId];
-      if (!labels) {throw new Error(`Missing labels for TSDB head sample ${index}`);}
-      const sample: FloatSample = Object.freeze({
+      const labels = this.labelsBySeriesId[seriesId];
+      if (!labels) {
+        throw new Error(`Missing labels for TSDB head sample ${index}`);
+      }
+      const sample = createStoredFloatSample(
         labels,
-        timestamp: decoded.timestamp,
-        ...(decoded.startTimestamp === 0 ? {} : { startTimestamp: decoded.startTimestamp }),
-        value: bitsToNumber(decoded.valueBits),
-        ...((decoded.flags & staleFlag) !== 0 ? { stale: true as const } : {}),
-      });
-      return sample;
+        timestamp,
+        startTimestamp,
+        chunk.values[rowIndex]!,
+        flags,
+      );
+      return freezeSample ? Object.freeze(sample) : sample;
     }
 
     const tailIndex = index - (this.sampleCount - this.tailLength);
@@ -345,30 +352,40 @@ export class HeadSampleStore implements Iterable<Sample> {
         index,
         this.seriesIds[tailIndex]!,
         this.timestamps[tailIndex]!,
-        this.startTimestamps[tailIndex]!,
+        this.startTimestamps?.[tailIndex] ?? 0,
         flags,
+        freezeSample,
       );
     }
     const labels = this.labelsBySeriesId[this.seriesIds[tailIndex]!];
-    if (!labels) {throw new Error(`Missing labels for TSDB head sample ${index}`);}
-    const startTimestamp = this.startTimestamps[tailIndex]!;
-    return Object.freeze({
+    if (!labels) {
+      throw new Error(`Missing labels for TSDB head sample ${index}`);
+    }
+    const startTimestamp = this.startTimestamps?.[tailIndex] ?? 0;
+    const timestamp = this.timestamps[tailIndex]!;
+    const value = this.values[tailIndex]!;
+    const sample = createStoredFloatSample(
       labels,
-      timestamp: this.timestamps[tailIndex]!,
-      ...(startTimestamp === 0 ? {} : { startTimestamp }),
-      value: this.values[tailIndex]!,
-      ...((flags & staleFlag) !== 0 ? { stale: true as const } : {}),
-    });
+      timestamp,
+      startTimestamp,
+      value,
+      flags,
+    );
+    return freezeSample ? Object.freeze(sample) : sample;
   }
 
   toArray(): Sample[] {
     const samples = new Array<Sample>(this.sampleCount);
-    for (let index = 0; index < this.sampleCount; index += 1) {samples[index] = this.sampleAt(index)!;}
+    for (let index = 0; index < this.sampleCount; index += 1) {
+      samples[index] = this.sampleAt(index)!;
+    }
     return samples;
   }
 
   *[Symbol.iterator](): IterableIterator<Sample> {
-    for (let index = 0; index < this.sampleCount; index += 1) {yield this.sampleAt(index)!;}
+    for (let index = 0; index < this.sampleCount; index += 1) {
+      yield this.sampleAt(index)!;
+    }
   }
 
   private chunkStart(index: number): number {
@@ -381,134 +398,48 @@ export class HeadSampleStore implements Iterable<Sample> {
     timestamp: number,
     startTimestamp: number,
     flags: number,
+    freezeSample = true,
   ): Sample {
     const storedHistogram = this.histogramsByIndex.get(index);
-    if (!storedHistogram) {throw new Error(`Missing native histogram for TSDB head sample ${index}`);}
+    if (!storedHistogram) {
+      throw new Error(`Missing native histogram for TSDB head sample ${index}`);
+    }
     const histogram = loadHistogram(storedHistogram);
     const labels = this.labelsBySeriesId[seriesId];
-    if (!labels) {throw new Error(`Missing labels for TSDB head sample ${index}`);}
-    return Object.freeze({
+    if (!labels) {
+      throw new Error(`Missing labels for TSDB head sample ${index}`);
+    }
+    const sample = {
       kind: 'histogram',
       labels,
       timestamp,
       ...((flags & startTimestampFlag) === 0 ? {} : { startTimestamp }),
       ...((flags & staleFlag) === 0 ? {} : { stale: true as const }),
       histogram,
-    });
+    } as const;
+    return freezeSample ? Object.freeze(sample) : sample;
   }
 
   private sealTail(): void {
-    const encoded: number[] = [];
-    const checkpointCount = chunkSampleCount / checkpointInterval;
-    const checkpointOffsets = new Uint16Array(checkpointCount);
-    const checkpointTimestamps = new BigInt64Array(checkpointCount);
-    const checkpointSeriesIds = new Uint32Array(checkpointCount);
-    const checkpointValues = new BigUint64Array(checkpointCount);
-    const packedFlags = packFlags(this.flags);
-    let previousTimestamp = 0n;
-    let previousSeriesId = 0;
-    let previousValueBits = 0n;
-
-    for (let index = 0; index < chunkSampleCount; index += 1) {
-      if (index % checkpointInterval === 0) {
-        const checkpoint = index / checkpointInterval;
-        if (encoded.length > 0xffff) {throw new RangeError('Compressed TSDB head page is too large');}
-        checkpointOffsets[checkpoint] = encoded.length;
-        checkpointTimestamps[checkpoint] = previousTimestamp;
-        checkpointSeriesIds[checkpoint] = previousSeriesId;
-        checkpointValues[checkpoint] = previousValueBits;
-      }
-
-      const timestamp = BigInt(this.timestamps[index]!);
-      writeSignedVarint(encoded, timestamp - previousTimestamp);
-      const seriesId = this.seriesIds[index]!;
-      writeSignedVarint(encoded, BigInt(seriesId) - BigInt(previousSeriesId));
-      previousSeriesId = seriesId;
-      const flags = this.flags[index]!;
-      const startTimestamp = BigInt(this.startTimestamps[index]!);
-      if ((flags & startTimestampFlag) !== 0) {writeSignedVarint(encoded, startTimestamp - timestamp);}
-      if ((flags & histogramFlag) === 0) {
-        const valueBits = numberToBits(this.values[index]!);
-        writeXor(encoded, valueBits ^ previousValueBits);
-        previousValueBits = valueBits;
-      }
-      previousTimestamp = timestamp;
-    }
-
     const chunk = Object.freeze({
-      data: Uint8Array.from(encoded),
-      flags: packedFlags,
-      checkpointOffsets,
-      checkpointTimestamps,
-      checkpointSeriesIds,
-      checkpointValues,
+      flags: packFlags(this.flags),
+      timestamps: this.timestamps,
+      values: this.values,
+      ...(this.startTimestamps === undefined ? {} : { startTimestamps: this.startTimestamps }),
+      seriesIds: this.seriesIds,
     });
-    this.sealedBackingBytes += chunk.data.byteLength
-      + chunk.flags.byteLength
-      + chunk.checkpointOffsets.byteLength
-      + chunk.checkpointTimestamps.byteLength
-      + chunk.checkpointSeriesIds.byteLength
-      + chunk.checkpointValues.byteLength;
+    this.sealedBackingBytes +=
+      chunk.flags.byteLength +
+      chunk.timestamps.byteLength +
+      chunk.values.byteLength +
+      (chunk.startTimestamps?.byteLength ?? 0) +
+      chunk.seriesIds.byteLength;
     this.chunks.push(chunk);
     this.timestamps = new Float64Array(chunkSampleCount);
     this.values = new Float64Array(chunkSampleCount);
-    this.startTimestamps = new Float64Array(chunkSampleCount);
+    this.startTimestamps = undefined;
     this.seriesIds = new Uint32Array(chunkSampleCount);
     this.flags = new Uint8Array(chunkSampleCount);
     this.tailLength = 0;
-  }
-
-  private decode(index: number): DecodedSample {
-    const chunkIndex = Math.floor(index / chunkSampleCount);
-    const chunk = this.chunks[chunkIndex];
-    if (!chunk) {throw new Error(`Missing compressed TSDB head page for sample ${index}`);}
-    const rowIndex = index % chunkSampleCount;
-    const previous = this.decodeCursor;
-    if (previous?.chunkIndex === chunkIndex && previous.rowIndex === rowIndex) {return previous.decoded;}
-    const checkpoint = Math.floor(rowIndex / checkpointInterval);
-    const canContinue = previous?.chunkIndex === chunkIndex && previous.rowIndex < rowIndex;
-    const state = {
-      offset: canContinue ? previous.offset : chunk.checkpointOffsets[checkpoint]!,
-    };
-    let timestamp = canContinue ? previous.timestamp : chunk.checkpointTimestamps[checkpoint]!;
-    let previousSeriesId = canContinue ? previous.seriesId : BigInt(chunk.checkpointSeriesIds[checkpoint]!);
-    let valueBits = canContinue ? previous.valueBits : chunk.checkpointValues[checkpoint]!;
-    const firstIndex = canContinue ? previous.rowIndex + 1 : checkpoint * checkpointInterval;
-
-    for (let currentIndex = firstIndex; currentIndex <= rowIndex; currentIndex += 1) {
-      timestamp += readSignedVarint(chunk.data, state);
-      const seriesIdValue = previousSeriesId + readSignedVarint(chunk.data, state);
-      if (seriesIdValue < 0n || seriesIdValue > 0xffff_ffffn) {
-        throw new Error('Invalid series ID in compressed TSDB head sample');
-      }
-      const seriesId = Number(seriesIdValue);
-      previousSeriesId = seriesIdValue;
-      const flags = unpackFlags(chunk.flags, currentIndex);
-      let startTimestamp = 0;
-      if ((flags & startTimestampFlag) !== 0) {
-        startTimestamp = readSafeTimestamp(timestamp + readSignedVarint(chunk.data, state));
-      }
-      if ((flags & histogramFlag) === 0) {valueBits ^= readXor(chunk.data, state);}
-      if (currentIndex === rowIndex) {
-        const decoded = Object.freeze({
-          timestamp: readSafeTimestamp(timestamp),
-          seriesId,
-          flags,
-          startTimestamp,
-          valueBits,
-        });
-        this.decodeCursor = Object.freeze({
-          chunkIndex,
-          rowIndex,
-          offset: state.offset,
-          timestamp,
-          seriesId: previousSeriesId,
-          valueBits,
-          decoded,
-        });
-        return decoded;
-      }
-    }
-    throw new Error(`Unable to decode compressed TSDB head sample ${index}`);
   }
 }

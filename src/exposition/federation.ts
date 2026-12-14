@@ -34,6 +34,8 @@ const protoContentTypes: Readonly<Record<Exclude<FederationFormat, 'text' | 'ope
 });
 
 const textContentType = 'text/plain; version=0.0.4; charset=utf-8';
+const legacyMetricName = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/u;
+const legacyLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
 
 export function parseFederationMatcherSets(
   parameters: URLSearchParams,
@@ -274,6 +276,7 @@ function protoNumber(value: number): string {
   if (Number.isNaN(value)) {return 'nan';}
   if (value === Number.POSITIVE_INFINITY) {return 'inf';}
   if (value === Number.NEGATIVE_INFINITY) {return '-inf';}
+  if (Object.is(value, -0)) {return '-0';}
   return String(value);
 }
 
@@ -377,12 +380,33 @@ function escapeLabelValue(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
 }
 
+function quotedTextName(name: string): string {
+  return `"${escapeLabelValue(name)}"`;
+}
+
+function encodedMetricName(name: string): string {
+  return legacyMetricName.test(name) ? name : quotedTextName(name);
+}
+
+function encodedLabelName(name: string): string {
+  return legacyLabelName.test(name) ? name : quotedTextName(name);
+}
+
 function textLabels(labels: readonly Label[]): string {
-  return `{${labels.map(({ name, value }) => `${name}="${escapeLabelValue(value)}"`).join(',')}}`;
+  return `{${labels.map(({ name, value }) => (
+    `${encodedLabelName(name)}="${escapeLabelValue(value)}"`
+  )).join(',')}}`;
 }
 
 function textSample(name: string, labels: readonly Label[], value: string, timestamp: number): string {
-  return `${name}${textLabels(labels)} ${value} ${timestamp}`;
+  if (legacyMetricName.test(name)) {
+    return `${name}${textLabels(labels)} ${value} ${timestamp}`;
+  }
+  const labelSet = textLabels(labels).slice(1, -1);
+  const metricAndLabels = labelSet
+    ? `${quotedTextName(name)},${labelSet}`
+    : quotedTextName(name);
+  return `{${metricAndLabels}} ${value} ${timestamp}`;
 }
 
 function customHistogramText(metric: FederationMetric, sample: NativeHistogramSample): readonly string[] {
@@ -415,7 +439,7 @@ function encodeText(families: readonly FederationFamily[]): Buffer {
     } else if (family.type === 'GAUGE_HISTOGRAM') {
       typeName = 'gaugehistogram';
     }
-    lines.push(`# TYPE ${family.name} ${typeName}`);
+    lines.push(`# TYPE ${encodedMetricName(family.name)} ${typeName}`);
     for (const metric of family.metrics) {
       if (isNativeHistogramSample(metric.sample)) {
         if (metric.sample.histogram.schema !== CUSTOM_BUCKET_SCHEMA) {continue;}

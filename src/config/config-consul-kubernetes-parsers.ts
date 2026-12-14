@@ -2,9 +2,24 @@ import { parseDuration } from "../util/duration.js";
 import { type HttpSdConfig, type ConsulSdConfig, type KubernetesSdRole, type KubernetesSdConfig } from './config-discovery-types.js';
 import { type ServiceDiscoveryConfigs } from './config-runtime-types.js';
 import { asRecord, asString, asBoolean, parseLabelMap, rejectUnsupportedKeys, optionalString, optionalNonEmptyString, optionalProperty } from './config-basic-parsers.js';
-import { parseHttpClientConfigFromRecord, parseHttpClientConfig } from './config-http-parsers.js';
+import {
+  httpClientConfigKeys,
+  inlineHttpClientConfigFields,
+  parseHttpClientConfigFromRecord,
+} from './config-http-parsers.js';
 import { parseFileSdConfigs, parseDnsSdConfigs } from './config-static-discovery-parsers.js';
 import { parseGceSdConfigs, parseAzureSdConfigs, parseEc2SdConfigs, parseEcsSdConfigs, parseLightsailSdConfigs, parseElasticacheSdConfigs, parseMskSdConfigs, parseMqSdConfigs, parseRdsSdConfigs, parseDigitalOceanSdConfigs, parseHetznerSdConfigs, parseIonosSdConfigs, parseVultrSdConfigs, parseLinodeSdConfigs, parseScalewaySdConfigs, parseNomadSdConfigs, parseEurekaSdConfigs, parseMarathonSdConfigs, parseOpenStackSdConfigs, parsePuppetDbSdConfigs, parseUyuniSdConfigs, parseOvhCloudSdConfigs, parseOutscaleSdConfigs, parseTritonSdConfigs, parseStackitSdConfigs, parseKumaSdConfigs, parseOciSdConfigs, parseNerveSdConfigs, parseServersetSdConfigs, parseDockerSdConfigs, parseDockerSwarmSdConfigs, parseAwsSdConfigs } from './config-provider-list-parsers.js';
+
+export const serviceDiscoveryConfigKeys = Object.freeze([
+  'aws_sd_configs', 'azure_sd_configs', 'consul_sd_configs', 'digitalocean_sd_configs',
+  'docker_sd_configs', 'dockerswarm_sd_configs', 'dns_sd_configs', 'ec2_sd_configs', 'ecs_sd_configs',
+  'eureka_sd_configs', 'file_sd_configs', 'gce_sd_configs', 'hetzner_sd_configs', 'http_sd_configs',
+  'ionos_sd_configs', 'kubernetes_sd_configs', 'linode_sd_configs', 'lightsail_sd_configs',
+  'marathon_sd_configs', 'msk_sd_configs', 'mq_sd_configs', 'nomad_sd_configs', 'oci_sd_configs',
+  'openstack_sd_configs', 'ovhcloud_sd_configs', 'outscale_sd_configs', 'puppetdb_sd_configs',
+  'rds_sd_configs', 'scaleway_sd_configs', 'serverset_sd_configs', 'stackit_sd_configs', 'triton_sd_configs',
+  'uyuni_sd_configs', 'vultr_sd_configs', 'nerve_sd_configs', 'kuma_sd_configs',
+]);
 
 export function parseHttpSdConfigs(value: unknown, jobName: string, contextPrefix = 'scrape_configs'): readonly HttpSdConfig[] {
   if (value === undefined) {return [];}
@@ -12,7 +27,13 @@ export function parseHttpSdConfigs(value: unknown, jobName: string, contextPrefi
   return Object.freeze(value.map((input, index): HttpSdConfig => {
     const context = `${contextPrefix}.${jobName}.http_sd_configs[${index}]`;
     const record = asRecord(input, context);
-    rejectUnsupportedKeys(record, ['url', 'refresh_interval', 'http_config'], context);
+    const directHttpConfig = inlineHttpClientConfigFields(record);
+    rejectUnsupportedKeys(record, [
+      'url', 'refresh_interval', 'http_config', ...Object.keys(directHttpConfig),
+    ], context);
+    if (record.http_config !== undefined && Object.keys(directHttpConfig).length > 0) {
+      throw new TypeError(`${context} mixes nested and inline HTTP settings`);
+    }
     const urlText = asString(record.url, `${context}.url`);
     let url: URL;
     try {
@@ -30,11 +51,17 @@ export function parseHttpSdConfigs(value: unknown, jobName: string, contextPrefi
       ? 60_000
       : parseDuration(asString(record.refresh_interval, `${context}.refresh_interval`));
     if (refreshIntervalMs <= 0) {throw new RangeError(`${context}.refresh_interval must be positive`);}
-    const httpConfig = record.http_config === undefined
-      ? undefined
-      : parseHttpClientConfig(record.http_config, `${context}.http_config`);
+    const httpConfig = parseHttpClientConfigFromRecord(
+      record,
+      directHttpConfig,
+      `${context}.http_config`,
+      context,
+    );
     if (httpConfig?.tlsConfig && url.protocol !== 'https:') {
-      throw new TypeError(`${context}.http_config.tls_config requires an https URL`);
+      const tlsContext = record.http_config === undefined
+        ? `${context}.tls_config`
+        : `${context}.http_config.tls_config`;
+      throw new TypeError(`${tlsContext} requires an https URL`);
     }
     return Object.freeze({
       url: url.toString(),
@@ -115,14 +142,25 @@ function parseConsulHttpConfig(
   username: string | undefined,
   password: string | undefined,
 ) {
-    let httpConfig = record.http_config === undefined
-      ? undefined
-      : parseHttpClientConfig(record.http_config, context + '.http_config');
-    if (record.http_config !== undefined && (username !== undefined || password !== undefined)
+    const directHttpConfig = inlineHttpClientConfigFields(record);
+    const hasDirectHttpConfig = Object.keys(directHttpConfig).length > 0;
+    if (record.http_config !== undefined && hasDirectHttpConfig) {
+      throw new TypeError(`${context} mixes nested and inline HTTP settings`);
+    }
+    let httpConfig = parseHttpClientConfigFromRecord(
+      record,
+      directHttpConfig,
+      context + '.http_config',
+      context,
+    );
+    if ((record.http_config !== undefined || hasDirectHttpConfig)
+      && (username !== undefined || password !== undefined)
       && (httpConfig?.basicAuth !== undefined || httpConfig?.authorization !== undefined
         || httpConfig?.bearerToken !== undefined || httpConfig?.bearerTokenFile !== undefined
         || httpConfig?.oauth2 !== undefined)) {
-      throw new TypeError(context + '.username and password cannot be combined with authentication in http_config');
+      throw new TypeError(
+        `${context} username/password conflicts with HTTP authentication`,
+      );
     }
     if (username !== undefined || password !== undefined) {
       httpConfig = Object.freeze({
@@ -139,7 +177,10 @@ function parseConsulHttpConfig(
       });
     }
     if (httpConfig?.tlsConfig && scheme !== 'https') {
-      throw new TypeError(context + '.http_config.tls_config requires scheme https');
+      const tlsContext = record.http_config === undefined
+        ? context + '.tls_config'
+        : context + '.http_config.tls_config';
+      throw new TypeError(tlsContext + ' requires scheme https');
     }
     return httpConfig;
 }
@@ -151,12 +192,24 @@ function parseConsulSdConfig(input: unknown, index: number, jobName: string, con
       'server', 'path_prefix', 'token', 'datacenter', 'namespace', 'partition', 'scheme',
       'username', 'password', 'services', 'filter', 'health_filter', 'tags', 'node_meta',
       'tag_separator', 'allow_stale', 'refresh_interval', 'http_config',
+      ...httpClientConfigKeys,
     ], context);
     const { schemeValue, parsedServer } = parseConsulServer(record, context);
     const fields = parseConsulFields(record, context);
     const username = optionalString(record.username, context + '.username');
     const password = optionalString(record.password, context + '.password');
     const httpConfig = parseConsulHttpConfig(record, context, schemeValue, username, password);
+    if (fields.token !== undefined && (
+      httpConfig?.authorization !== undefined
+      || httpConfig?.bearerToken !== undefined
+      || httpConfig?.bearerTokenFile !== undefined
+      || httpConfig?.oauth2 !== undefined
+    )) {
+      throw new TypeError(
+        context + '.token cannot be combined with authorization, '
+        + 'bearer_token, or oauth2 in HTTP client settings',
+      );
+    }
 
     return Object.freeze({
       server: parsedServer.host,

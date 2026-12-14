@@ -1,11 +1,25 @@
 import type { DatabaseCompactWriteContext } from '../runtime.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import type { TimeSeries } from '../../../model/sample.js';
-import { readPrometheusBlockIndex, writeStoredPrometheusBlock, type PrometheusBlock, type PrometheusBlockMeta, type PrometheusBlockParent } from '../../prometheus-block.js';
+import type { Sample, TimeSeries } from '../../../model/sample.js';
+import { compareLabelSets } from '../../../model/labels.js';
+import { readPrometheusBlockIndex, type PrometheusBlock, type PrometheusBlockMeta, type PrometheusBlockParent } from '../../prometheus-block.js';
+import { writeStoredPrometheusBlockFromSeries } from '../../prometheus-block/block-writing.js';
+import { makeUlid } from '../../prometheus-block/xor-encoding.js';
 import { sortByTimestamp, sortCooperatively } from '../../../util/sort.js';
 import { directoryByteSize } from '../options.js';
-import { blockTimeRange, isBlockAlignedToBase, blockHasRewriteWindow, compactionSampleKey, seriesTimestampKey, type CompactionSampleKey } from '../compaction-helpers.js';
-import { addBlockUlid, addReplacedBlockUlids, blockWithoutSeries, type CompactionCandidateSeries } from '../early.js';
+import {
+  blockTimeRange,
+  isBlockAlignedToBase,
+  blockHasRewriteWindow,
+  compactionSampleKey,
+} from '../compaction-helpers.js';
+import {
+  addBlockUlid,
+  addReplacedBlockUlids,
+  blockWithoutSeries,
+  type BlockUlidReferences,
+  type CompactionCandidateSeries,
+} from '../early.js';
 import type { BlockCompactionState } from '../compaction-state.js';
 
 export class DatabaseCompactWriteService {
@@ -35,12 +49,31 @@ export class DatabaseCompactWriteService {
       const parents = this.collectCandidateParents(state, seriesByKey);
       if (parents.length > 0) {state.compactionParentsByMinTime.set(minTime, Object.freeze(parents));}
     }
-    state.sourceBlockUlidsByRewrittenSampleKey.clear();
     const candidateWindowMinTimes = [...state.candidates.keys()];
     await sortCooperatively(candidateWindowMinTimes, (left, right) => left - right);
+    const pendingOutputUlidsByMinTime = new Map<number, string>();
+    const pendingOutputUlids: string[] = [];
+    for (const minTime of candidateWindowMinTimes) {
+      if (state.compactionParentsByMinTime.has(minTime)) {continue;}
+      const range = blockTimeRange(minTime, this.runtime.state.blockDurationMs);
+      if (!range || (state.retentionCutoff !== undefined && range.maxTime <= state.retentionCutoff)) {continue;}
+      const ulid = makeUlid(Date.now());
+      pendingOutputUlidsByMinTime.set(minTime, ulid);
+      pendingOutputUlids.push(ulid);
+    }
+    if (pendingOutputUlids.length > 0) {
+      await this.runtime.storageState.recordPendingCompactionOutputs(pendingOutputUlids);
+    }
     for (const minTime of candidateWindowMinTimes) {
       const seriesByKey = state.candidates.get(minTime);
-      if (seriesByKey) {await this.writeCandidateWindow(state, minTime, seriesByKey);}
+      if (seriesByKey) {
+        await this.writeCandidateWindow(
+          state,
+          minTime,
+          seriesByKey,
+          pendingOutputUlidsByMinTime.get(minTime),
+        );
+      }
     }
   }
 
@@ -49,16 +82,9 @@ export class DatabaseCompactWriteService {
     seriesByKey: Map<string, CompactionCandidateSeries>,
   ): PrometheusBlockParent[] {
     const parentUlids = new Set<string>();
-    for (const { samples, sampleIndexes } of seriesByKey.values()) {
-      for (const sample of samples) {
-        const key = compactionSampleKey(sample, state.walSamplesReference);
-        this.addCandidateParent(state, key, parentUlids);
-      }
-      for (const sampleIndex of sampleIndexes) {
-        const seriesId = state.walSamplesReference.seriesIdAt(sampleIndex);
-        if (seriesId === undefined) {throw new Error(`Missing TSDB head series ID for sample ${sampleIndex}`);}
-        const timestamp = state.walSamplesReference.timestampAt(sampleIndex)!;
-        this.addCandidateParent(state, seriesTimestampKey(seriesId, timestamp), parentUlids);
+    for (const { samplesByTimestamp } of seriesByKey.values()) {
+      for (const candidate of samplesByTimestamp.values()) {
+        this.addCandidateParent(state, candidate.sourceBlockUlids, parentUlids);
       }
     }
     return [...parentUlids].sort().flatMap((ulid) => {
@@ -69,11 +95,11 @@ export class DatabaseCompactWriteService {
 
   addCandidateParent(
     state: BlockCompactionState,
-    sampleKey: CompactionSampleKey,
+    sourceBlockUlids: BlockUlidReferences | undefined,
     parentUlids: Set<string>,
   ): void {
     addReplacedBlockUlids(
-      state.sourceBlockUlidsByRewrittenSampleKey.get(sampleKey),
+      sourceBlockUlids,
       state.replacedBlockUlids,
       parentUlids,
     );
@@ -83,6 +109,7 @@ export class DatabaseCompactWriteService {
     state: BlockCompactionState,
     minTime: number,
     seriesByKey: Map<string, CompactionCandidateSeries>,
+    blockUlid?: string,
   ): Promise<void> {
     const range = blockTimeRange(minTime, this.runtime.state.blockDurationMs)!;
     if (state.retentionCutoff !== undefined && range.maxTime <= state.retentionCutoff) {
@@ -90,26 +117,41 @@ export class DatabaseCompactWriteService {
       seriesByKey.clear();
       return;
     }
-    const series = await this.buildCandidateTimeSeries(state, seriesByKey);
     const parents = state.compactionParentsByMinTime.get(minTime);
     const parentMetadata = parents?.flatMap((parent) => {
       const meta = state.existingBlockMetadataByUlid.get(parent.ulid);
       return meta ? [meta] : [];
     }) ?? [];
     const sourceUlids = this.collectParentSources(state, parents ?? []);
-    const includesHeadSamples = [...seriesByKey.values()].some((candidate) => candidate.sampleIndexes.length > 0);
+    const includesHeadSamples = this.candidatesIncludeHeadSamples(
+      seriesByKey.values(),
+    );
     const hints = this.sharedParentHints(parentMetadata, includesHeadSamples);
-    const block = await writeStoredPrometheusBlock(this.runtime.state.blockDirectory, series, {
-      timeRange: range,
-      ...(parents === undefined ? {} : {
-        parents,
-        compactionLevel: parentMetadata.reduce((level, meta) => Math.max(level, meta.compaction.level), 1) + 1,
-        sources: [...sourceUlids].sort(),
-        includeBlockUlidInSources: includesHeadSamples,
-        ...(hints.length === 0 ? {} : { hints }),
-      }),
-    });
-    await this.recordCreatedBlockSamples(state, block, series);
+    const orderedSeries = [...seriesByKey.values()];
+    await sortCooperatively(orderedSeries, (left, right) => compareLabelSets(left.labels, right.labels));
+    const outputUlid = blockUlid ?? makeUlid(Date.now());
+    const block = await writeStoredPrometheusBlockFromSeries(
+      this.runtime.state.blockDirectory,
+      () => this.iterateCandidateTimeSeries(state, orderedSeries),
+      {
+        timeRange: range,
+        ...(parents === undefined ? {} : {
+          parents,
+          compactionLevel: parentMetadata.reduce((level, meta) => Math.max(level, meta.compaction.level), 1) + 1,
+          sources: [...sourceUlids].sort(),
+          includeBlockUlidInSources: includesHeadSamples,
+          ...(hints.length === 0 ? {} : { hints }),
+        }),
+      },
+      state.includeSeries,
+      outputUlid,
+    );
+    if (!block) {
+      state.candidates.delete(minTime);
+      seriesByKey.clear();
+      return;
+    }
+    await this.recordCreatedBlockSamples(state, block, seriesByKey);
     state.createdBlocks.push(state.includeSeries ? block : blockWithoutSeries(block));
     this.runtime.state.blockIndexes.set(block.meta.ulid, await readPrometheusBlockIndex(block.directory, { lazySeries: true }));
     this.runtime.state.blockSizeBytesByUlid.set(block.meta.ulid, await directoryByteSize(block.directory));
@@ -117,20 +159,31 @@ export class DatabaseCompactWriteService {
     seriesByKey.clear();
   }
 
-  async buildCandidateTimeSeries(
+  async *iterateCandidateTimeSeries(
     state: BlockCompactionState,
-    seriesByKey: Map<string, CompactionCandidateSeries>,
-  ): Promise<TimeSeries[]> {
-    const series: TimeSeries[] = [];
-    for (const candidate of seriesByKey.values()) {
-      for (const sampleIndex of candidate.sampleIndexes) {
-        candidate.samples.push(state.walSamplesReference.sampleAt(sampleIndex)!);
+    candidates: readonly CompactionCandidateSeries[],
+  ): AsyncGenerator<TimeSeries> {
+    for (const candidate of candidates) {
+      const samples: Sample[] = [];
+      for (const candidateSample of candidate.samplesByTimestamp.values()) {
+        const sample = typeof candidateSample.value === 'number'
+          ? state.walSamplesReference.sampleAt(candidateSample.value)!
+          : candidateSample.value;
+        samples.push(sample);
         if (state.shouldYield()) {await yieldToEventLoop();}
       }
-      await sortByTimestamp(candidate.samples);
-      series.push(Object.freeze({ labels: candidate.labels, samples: Object.freeze(candidate.samples) }));
+      await sortByTimestamp(samples);
+      yield Object.freeze({ labels: candidate.labels, samples: Object.freeze(samples) });
     }
-    return series;
+  }
+
+  candidatesIncludeHeadSamples(candidates: Iterable<CompactionCandidateSeries>): boolean {
+    for (const candidate of candidates) {
+      for (const candidateSample of candidate.samplesByTimestamp.values()) {
+        if (typeof candidateSample.value === 'number') {return true;}
+      }
+    }
+    return false;
   }
 
   collectParentSources(
@@ -158,10 +211,13 @@ export class DatabaseCompactWriteService {
   async recordCreatedBlockSamples(
     state: BlockCompactionState,
     block: PrometheusBlock,
-    series: readonly TimeSeries[],
+    seriesByKey: ReadonlyMap<string, CompactionCandidateSeries>,
   ): Promise<void> {
-    for (const item of series) {
-      for (const sample of item.samples) {
+    for (const item of seriesByKey.values()) {
+      for (const candidateSample of item.samplesByTimestamp.values()) {
+        const sample = typeof candidateSample.value === 'number'
+          ? state.walSamplesReference.sampleAt(candidateSample.value)!
+          : candidateSample.value;
         const key = compactionSampleKey(sample, state.walSamplesReference);
         state.blockUlidsBySampleKey.set(key, addBlockUlid(state.blockUlidsBySampleKey.get(key), block.meta.ulid));
         if (state.shouldYield()) {await yieldToEventLoop();}

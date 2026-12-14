@@ -8,7 +8,7 @@ import { type MutableHeadState, type HeadSeries, headSampleIndexAtInline, headSa
 
 export class DatabaseHeadStateService {
   constructor(private readonly runtime: DatabaseHeadStateContext) {}
-async snapshotWalSamples(
+  async snapshotWalSamples(
     store = this.runtime.state.walSamples,
     length = store.length,
     include: (sample: Sample) => boolean = () => true,
@@ -16,23 +16,32 @@ async snapshotWalSamples(
     const samples: Sample[] = [];
     for (let index = 0; index < length; index += 1) {
       const sample = store.sampleAt(index)!;
-      if (include(sample)) {samples.push(sample);}
-      if ((index + 1) % 1_024 === 0) {await yieldToEventLoop();}
+      if (include(sample)) {
+        samples.push(sample);
+      }
+      if ((index + 1) % 1_024 === 0) {
+        await yieldToEventLoop();
+      }
     }
     return samples;
   }
 
-async buildHeadState(
+  async buildHeadState(
     blocks: readonly PrometheusBlock[],
     walSamples: Iterable<Sample>,
     snapshotLength?: number,
   ): Promise<MutableHeadState> {
-    if (this.runtime.state.agentMode) {throw new Error('Agent head state cannot be rebuilt from block storage');}
+    if (this.runtime.state.agentMode) {
+      throw new Error('Agent head state cannot be rebuilt from block storage');
+    }
     const state: MutableHeadState = {
       series: new Map(),
       labelIndex: new Map(),
       walSamples: new HeadSampleStore(),
-      sampleCount: blocks.reduce((total, block) => total + block.meta.stats.numSamples, 0),
+      sampleCount: blocks.reduce(
+        (total, block) => total + block.meta.stats.numSamples,
+        0,
+      ),
       indexPackedBackingBytes: 0,
     };
     let processedSamples = 0;
@@ -41,33 +50,39 @@ async buildHeadState(
       for (let index = 0; index < length; index += 1) {
         this.runtime.headInsert.insert(walSamples.sampleAt(index)!, state);
         processedSamples += 1;
-        if (processedSamples % 1_024 === 0) {await yieldToEventLoop();}
+        if (processedSamples % 1_024 === 0) {
+          await yieldToEventLoop();
+        }
       }
     } else {
       for (const sample of walSamples) {
         this.runtime.headInsert.insert(sample, state);
         processedSamples += 1;
-        if (processedSamples % 1_024 === 0) {await yieldToEventLoop();}
+        if (processedSamples % 1_024 === 0) {
+          await yieldToEventLoop();
+        }
       }
     }
     return state;
   }
 
-installHeadState(state: MutableHeadState): void {
+  installHeadState(state: MutableHeadState): void {
     this.runtime.state.series = state.series;
     this.runtime.state.labelIndex = state.labelIndex;
     this.runtime.state.walSamples = state.walSamples;
     this.runtime.state.sampleCount = state.sampleCount;
-    this.runtime.state.headIndexPackedBackingBytes = state.indexPackedBackingBytes;
+    this.runtime.state.headIndexPackedBackingBytes =
+      state.indexPackedBackingBytes;
     this.runtime.stats.invalidateTsdbStatus();
   }
 
-async rebuildFrom(
+  async rebuildFrom(
     blocks: readonly PrometheusBlock[],
     walSamples: Iterable<Sample>,
     appendGateHeld = false,
   ): Promise<void> {
-    const sourceStore = walSamples instanceof HeadSampleStore ? walSamples : undefined;
+    const sourceStore =
+      walSamples instanceof HeadSampleStore ? walSamples : undefined;
     const sourceLength = sourceStore?.length;
     let state = await this.buildHeadState(blocks, walSamples, sourceLength);
     if (sourceStore && !appendGateHeld) {
@@ -75,7 +90,11 @@ async rebuildFrom(
       try {
         await appendGate.preceding;
         if (this.runtime.state.walSamples !== sourceStore) {
-          state = await this.buildHeadState(blocks, this.runtime.state.walSamples, this.runtime.state.walSamples.length);
+          state = await this.buildHeadState(
+            blocks,
+            this.runtime.state.walSamples,
+            this.runtime.state.walSamples.length,
+          );
         } else {
           await this.appendNewHeadSamples(sourceStore, sourceLength!, state);
         }
@@ -88,26 +107,40 @@ async rebuildFrom(
     this.installHeadState(state);
   }
 
-async appendNewHeadSamples(source: HeadSampleStore, start: number, state: MutableHeadState): Promise<void> {
+  async appendNewHeadSamples(
+    source: HeadSampleStore,
+    start: number,
+    state: MutableHeadState,
+  ): Promise<void> {
     let processed = 0;
     for (let index = start; index < source.length; index += 1) {
       this.runtime.headInsert.insert(source.sampleAt(index)!, state);
       processed += 1;
-      if (processed % 1_024 === 0) {await yieldToEventLoop();}
+      if (processed % 1_024 === 0) {
+        await yieldToEventLoop();
+      }
     }
   }
 
-enqueueBlockOperation<T>(operation: () => Promise<T>): Promise<T> {
+  enqueueBlockOperation<T>(operation: () => Promise<T>): Promise<T> {
     const pending = this.runtime.state.blockQueue.then(operation);
-    this.runtime.state.blockQueue = pending.then(() => undefined, () => undefined);
+    this.runtime.state.blockQueue = pending.then(
+      () => undefined,
+      () => undefined,
+    );
     return pending;
   }
 
-enqueueBlockOperationWithAppendGate<T>(operation: () => Promise<T> | T): Promise<T> {
+  enqueueBlockOperationWithAppendGate<T>(
+    operation: () => Promise<T> | T,
+  ): Promise<T> {
     return this.enqueueBlockOperation(async () => {
       const appendGate = this.runtime.storageState.holdAppendQueue();
       try {
         await appendGate.preceding;
+        if (this.runtime.state.compactionCommitRecoveryRequired) {
+          throw new Error('TSDB compaction recovery is required before changing stored data');
+        }
         return await operation();
       } finally {
         appendGate.release();
@@ -115,11 +148,26 @@ enqueueBlockOperationWithAppendGate<T>(operation: () => Promise<T> | T): Promise
     });
   }
 
-headSeriesSampleAt(series: HeadSeries, index: number): Sample | undefined {
-    if (this.runtime.state.agentMode) {return index === 0 ? series.agentLatestSample : undefined;}
+  headSeriesSampleAt(
+    series: HeadSeries,
+    index: number,
+    freezeSample = true,
+  ): Sample | undefined {
+    if (this.runtime.state.agentMode) {
+      return index === 0 ? series.agentLatestSample : undefined;
+    }
     const indexes = series.sampleIndexes;
-    if (typeof indexes === 'number') {return index === 0 ? series.store.sampleAt(indexes) : undefined;}
-    if (indexes === undefined) {return undefined;}
+    if (typeof indexes === 'number') {
+      if (index !== 0) {
+        return undefined;
+      }
+      return freezeSample
+        ? series.store.sampleAt(indexes)
+        : series.store.sampleAtForQuery(indexes);
+    }
+    if (indexes === undefined) {
+      return undefined;
+    }
     let sampleIndex: number | undefined;
     if (Array.isArray(indexes)) {
       sampleIndex = indexes[index];
@@ -128,31 +176,55 @@ headSeriesSampleAt(series: HeadSeries, index: number): Sample | undefined {
     } else {
       sampleIndex = headSampleIndexAtInline(indexes, index);
     }
-    return sampleIndex === undefined ? undefined : series.store.sampleAt(sampleIndex);
+    if (sampleIndex === undefined) {
+      return undefined;
+    }
+    return freezeSample
+      ? series.store.sampleAt(sampleIndex)
+      : series.store.sampleAtForQuery(sampleIndex);
   }
 
-headSeriesSampleCount(series: HeadSeries): number {
-    if (this.runtime.state.agentMode) {return Number(series.agentLatestSample !== undefined);}
+  headSeriesSampleCount(series: HeadSeries): number {
+    if (this.runtime.state.agentMode) {
+      return Number(series.agentLatestSample !== undefined);
+    }
     const indexes = series.sampleIndexes;
-    if (typeof indexes === 'number') {return 1;}
-    if (indexes === undefined) {return 0;}
-    if (Array.isArray(indexes) || indexes instanceof HeadSampleIndex) {return indexes.length;}
+    if (typeof indexes === 'number') {
+      return 1;
+    }
+    if (indexes === undefined) {
+      return 0;
+    }
+    if (Array.isArray(indexes) || indexes instanceof HeadSampleIndex) {
+      return indexes.length;
+    }
     return headSampleIndexesInlineCount(indexes);
   }
 
-lowerBoundHeadSeries(series: HeadSeries, timestamp: number): number {
+  lowerBoundHeadSeries(series: HeadSeries, timestamp: number): number {
     if (this.runtime.state.agentMode) {
-      return series.agentLatestSample && series.agentLatestSample.timestamp >= timestamp ? 0 : this.headSeriesSampleCount(series);
+      return series.agentLatestSample &&
+        series.agentLatestSample.timestamp >= timestamp
+        ? 0
+        : this.headSeriesSampleCount(series);
     }
     const indexes = series.sampleIndexes;
-    if (indexes === undefined) {return 0;}
-    if (typeof indexes === 'number') {return series.store.timestampAt(indexes)! < timestamp ? 1 : 0;}
-    if (indexes instanceof HeadSampleIndex) {return indexes.lowerBound(timestamp);}
+    if (indexes === undefined) {
+      return 0;
+    }
+    if (typeof indexes === 'number') {
+      return series.store.timestampAt(indexes)! < timestamp ? 1 : 0;
+    }
+    if (indexes instanceof HeadSampleIndex) {
+      return indexes.lowerBound(timestamp);
+    }
     if (!Array.isArray(indexes)) {
       const count = headSampleIndexesInlineCount(indexes);
       for (let index = 0; index < count; index += 1) {
         const sampleIndex = headSampleIndexAtInline(indexes, index)!;
-        if (series.store.timestampAt(sampleIndex)! >= timestamp) {return index;}
+        if (series.store.timestampAt(sampleIndex)! >= timestamp) {
+          return index;
+        }
       }
       return count;
     }
@@ -162,13 +234,19 @@ lowerBoundHeadSeries(series: HeadSeries, timestamp: number): number {
       const middle = Math.floor((low + high) / 2);
       const sampleIndex = indexes[middle]!;
       const sampleTimestamp = series.store.timestampAt(sampleIndex)!;
-      if (sampleTimestamp < timestamp) {low = middle + 1;}
-      else {high = middle;}
+      if (sampleTimestamp < timestamp) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
     }
     return low;
   }
 
-latestHeadSeriesSample(series: HeadSeries): Sample | undefined {
-    return this.headSeriesSampleAt(series, this.headSeriesSampleCount(series) - 1);
+  latestHeadSeriesSample(series: HeadSeries): Sample | undefined {
+    return this.headSeriesSampleAt(
+      series,
+      this.headSeriesSampleCount(series) - 1,
+    );
   }
 }

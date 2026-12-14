@@ -56,7 +56,8 @@ export function bucketPopulationMap(
 }
 
 export function reconcileNativeHistograms(histograms: readonly NativeHistogram[]): NativeHistogram[] | undefined {
-  const first = histograms[0]!;
+  const first = histograms[0];
+  if (!first) {return undefined;}
   const custom = first.schema === CUSTOM_BUCKET_SCHEMA;
   if (histograms.some((histogram) => (histogram.schema === CUSTOM_BUCKET_SCHEMA) !== custom)) {return undefined;}
   if (histograms.some((histogram) => histogram.zeroThreshold !== first.zeroThreshold

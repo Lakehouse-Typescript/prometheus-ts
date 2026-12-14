@@ -1,3 +1,5 @@
+import { isPrometheusUnicodeLetter } from './unicode-names.js';
+
 export type TokenKind = 'identifier' | 'number' | 'duration' | 'string' | 'operator' | 'punctuation' | 'eof';
 
 export type Token = Readonly<{
@@ -161,7 +163,44 @@ function validDurationOrder(value: string): boolean {
   return offset > 0;
 }
 
-export function tokenizePromQL(source: string, options: PromQLLexerOptions = {}): Token[] {
+function isIdentifierCodePoint(
+  codePoint: number,
+  first: boolean,
+  allowUnquotedUTF8Names: boolean,
+): boolean {
+  const isLetter = allowUnquotedUTF8Names
+    ? isPrometheusUnicodeLetter(codePoint)
+    : (codePoint >= 0x41 && codePoint <= 0x5a)
+      || (codePoint >= 0x61 && codePoint <= 0x7a);
+  return isLetter
+    || codePoint === 0x5f
+    || codePoint === 0x3a
+    || (!first && (
+      (codePoint >= 0x30 && codePoint <= 0x39)
+      || codePoint === 0x2e
+    ));
+}
+
+function readIdentifier(
+  source: string,
+  start: number,
+  allowUnquotedUTF8Names: boolean,
+): string | undefined {
+  let index = start;
+  let first = true;
+  while (index < source.length) {
+    const codePoint = source.codePointAt(index)!;
+    if (!isIdentifierCodePoint(codePoint, first, allowUnquotedUTF8Names)) {break;}
+    index += codePoint > 0xffff ? 2 : 1;
+    first = false;
+  }
+  return index === start ? undefined : source.slice(start, index);
+}
+
+export function tokenizePromQL(
+  source: string,
+  options: PromQLLexerOptions = {},
+): Token[] {
   const tokens: Token[] = [];
   let index = 0;
   let bracketDepth = 0;
@@ -210,10 +249,11 @@ export function tokenizePromQL(source: string, options: PromQLLexerOptions = {})
       continue;
     }
 
-    const identifierPattern = options.allowUnquotedUTF8Names
-      ? /^[\p{L}_:][\p{L}0-9_.:]*/u
-      : /^[a-zA-Z_:][a-zA-Z0-9_:]*/u;
-    const identifier = source.slice(index).match(identifierPattern)?.[0];
+    const identifier = readIdentifier(
+      source,
+      index,
+      options.allowUnquotedUTF8Names ?? false,
+    );
     if (identifier) {
       tokens.push({ kind: 'identifier', value: identifier, offset: index });
       index += identifier.length;

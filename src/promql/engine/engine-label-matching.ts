@@ -7,6 +7,10 @@ import { type PromQLQueryContext } from './engine-query-cost.js';
 export const maxSignedInteger = 9_223_372_036_854_775_807n;
 
 const immutableLabelSets = new WeakSet<readonly Label[]>();
+const absentLabelsBySelector = new WeakMap<
+  Expression,
+  Map<boolean, readonly Label[]>
+>();
 const metricNameRemovedLabelCache = new WeakMap<readonly Label[], Map<boolean, readonly Label[]>>();
 const binaryResultLabelsCache = new WeakMap<
   readonly Label[],
@@ -199,11 +203,26 @@ export function removeMetricName(labels: readonly Label[], dropTypeAndUnitLabels
 
 export function labelsForAbsent(expression: Expression | undefined, dropTypeAndUnitLabels = false): readonly Label[] {
   if (expression?.kind !== 'selector') {return [];}
-  return normalizeLabels(expression.matchers
+  const cacheable = Object.isFrozen(expression)
+    && Object.isFrozen(expression.matchers)
+    && expression.matchers.every((matcher) => Object.isFrozen(matcher));
+  const cached = cacheable
+    ? absentLabelsBySelector.get(expression)?.get(dropTypeAndUnitLabels)
+    : undefined;
+  if (cached) {return cached;}
+  const labels = normalizeLabels(expression.matchers
     .filter((matcher) => matcher.name !== '__name__'
       && (!dropTypeAndUnitLabels || (matcher.name !== '__type__' && matcher.name !== '__unit__'))
       && matcher.operator === '=')
     .map(({ name, value }) => ({ name, value })));
+  if (cacheable) {
+    const cachedByFeature =
+      absentLabelsBySelector.get(expression) ??
+      new Map<boolean, readonly Label[]>();
+    cachedByFeature.set(dropTypeAndUnitLabels, labels);
+    absentLabelsBySelector.set(expression, cachedByFeature);
+  }
+  return labels;
 }
 
 export function labelsForMatching(
@@ -270,7 +289,8 @@ export function resultLabels(
   const includeFrom = groupRight ? left.labels : right.labels;
   const includeNames = matching?.include ?? [];
   const comparison = isComparison(operator);
-  const preserveName = comparison && !useBool && matching?.mode !== 'on';
+  const preserveName = comparison && !useBool
+    && (matching?.mode !== 'on' || matching?.cardinality !== undefined);
   const labels = new Map((preserveName || delayedNameRemoval ? base : removeMetricName(base, dropTypeAndUnitLabels))
     .map(({ name, value }) => [name, value]));
   applyVectorMatching(labels, matching);

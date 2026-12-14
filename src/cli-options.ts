@@ -1,7 +1,10 @@
 import { hostname } from 'node:os';
+import { isIP } from 'node:net';
 import { parseCliTokens, type ParsedCliTokens } from './cli-option-tokens.js';
 import { parseByteSize } from './config/index.js';
 import type { ListenAddress } from './server/http.js';
+import { MAX_OTLP_REQUEST_BYTES } from './otlp/receiver.js';
+import { MAX_REMOTE_READ_REQUEST_BYTES } from './remote/read-types.js';
 import { parseDuration } from './util/duration.js';
 import { compilePrometheusRegex } from './util/prometheus-regex.js';
 import { isLogLevel, type LogLevel } from './util/logger.js';
@@ -27,6 +30,8 @@ export type CliOptions = Readonly<{
   rulesMaxConcurrentEvals: number;
   webSearchMaxLimit: number;
   webMaxNotificationSubscribers: number;
+  remoteReadMaxRequestBytes: number;
+  otlpMaxRequestBytes: number;
   webCorsOrigin: string;
   consoleTemplatesPath: string;
   consoleLibrariesPath: string;
@@ -69,9 +74,21 @@ export function parseListenAddress(value: string): ListenAddress {
   if (separator < 1) {throw new TypeError(`Invalid listen address ${JSON.stringify(value)}`);}
   let host = value.slice(0, separator);
   const portText = value.slice(separator + 1);
-  if (host.startsWith('[') && host.endsWith(']')) {host = host.slice(1, -1);}
+  const startsBracket = host.startsWith('[');
+  const endsBracket = host.endsWith(']');
+  if (startsBracket !== endsBracket) {
+    throw new TypeError(`Invalid listen address ${JSON.stringify(value)}`);
+  }
+  const bracketed = startsBracket && endsBracket;
+  if (bracketed) {host = host.slice(1, -1);}
+  const invalidIpHost = (bracketed || host.includes(':')) && isIP(host) !== 6;
+  if (host.length === 0 || invalidIpHost) {
+    throw new TypeError(`Invalid listen address ${JSON.stringify(value)}`);
+  }
   const port = Number(portText);
-  if (!Number.isInteger(port) || port < 0 || port > 65_535) {throw new RangeError(`Invalid port ${JSON.stringify(portText)}`);}
+  if (!/^[0-9]+$/u.test(portText) || !Number.isInteger(port) || port > 65_535) {
+    throw new RangeError(`Invalid port ${JSON.stringify(portText)}`);
+  }
   return { host, port };
 }
 
@@ -209,6 +226,18 @@ function parseCliFeatures(values: Map<string, string>) {
 }
 type CliNumericOptions = ReturnType<typeof parseCliNumericOptions>;
 
+function parsePositiveSafeInteger(
+  values: Map<string, string>,
+  name: string,
+  defaultValue: number,
+): number {
+  const value = Number(values.get(name) ?? defaultValue);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`--${name} must be a positive safe integer`);
+  }
+  return value;
+}
+
 function parseCliNumericOptions(values: Map<string, string>) {
   const queryTimeoutMs = parseDuration(values.get('query.timeout') ?? '2m');
   if (queryTimeoutMs <= 0) {throw new TypeError('--query.timeout must be positive');}
@@ -236,6 +265,12 @@ function parseCliNumericOptions(values: Map<string, string>) {
   if (!Number.isSafeInteger(webMaxNotificationSubscribers) || webMaxNotificationSubscribers < 0) {
     throw new TypeError('--web.max-notifications-subscribers must be a non-negative safe integer');
   }
+  const remoteReadMaxRequestBytes = parsePositiveSafeInteger(
+    values, 'web.remote-read.max-request-bytes', MAX_REMOTE_READ_REQUEST_BYTES,
+  );
+  const otlpMaxRequestBytes = parsePositiveSafeInteger(
+    values, 'web.otlp.max-request-bytes', MAX_OTLP_REQUEST_BYTES,
+  );
   return {
     queryTimeoutMs,
     queryMaxSamples,
@@ -244,6 +279,8 @@ function parseCliNumericOptions(values: Map<string, string>) {
     rulesMaxConcurrentEvals,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
+    remoteReadMaxRequestBytes,
+    otlpMaxRequestBytes,
   };
 }
 type CliWebOptions = ReturnType<typeof parseCliWebOptions>;
@@ -292,6 +329,8 @@ function createStatusFlags(
     rulesMaxConcurrentEvals,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
+    remoteReadMaxRequestBytes,
+    otlpMaxRequestBytes,
   } = numeric;
   const { webCorsOrigin, listenAddresses, externalUrl, routePrefix, agentRetentionMaxMs } = web;
   return Object.freeze({
@@ -319,6 +358,8 @@ function createStatusFlags(
     'web.user-assets': values.get('web.user-assets') ?? '',
     'web.search.max-limit': String(webSearchMaxLimit),
     'web.max-notifications-subscribers': String(webMaxNotificationSubscribers),
+    'web.remote-read.max-request-bytes': String(remoteReadMaxRequestBytes),
+    'web.otlp.max-request-bytes': String(otlpMaxRequestBytes),
     'web.cors.origin': webCorsOrigin,
     'web.enable-remote-write-receiver': String(flags.has('web.enable-remote-write-receiver')),
     'web.enable-admin-api': String(flags.has('web.enable-admin-api')),
@@ -354,6 +395,8 @@ function buildCliOptions(
     rulesMaxConcurrentEvals,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
+    remoteReadMaxRequestBytes,
+    otlpMaxRequestBytes,
   } = numeric;
   const {
     webCorsOrigin,
@@ -385,6 +428,8 @@ function buildCliOptions(
     rulesMaxConcurrentEvals,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
+    remoteReadMaxRequestBytes,
+    otlpMaxRequestBytes,
     webCorsOrigin,
     consoleTemplatesPath: values.get('web.console.templates') ?? 'consoles',
     consoleLibrariesPath: values.get('web.console.libraries') ?? 'console_libraries',
@@ -429,8 +474,8 @@ function buildCliOptions(
     help: flags.has('help'),
   };
 }
-export function parseCliArguments(arguments_: readonly string[]): CliOptions {
-  const raw = parseCliTokens(arguments_);
+export function parseCliArguments(args: readonly string[]): CliOptions {
+  const raw = parseCliTokens(args);
   const features = parseCliFeatures(raw.values);
   const numeric = parseCliNumericOptions(raw.values);
   const web = parseCliWebOptions(raw.values, raw.listenAddressValues);

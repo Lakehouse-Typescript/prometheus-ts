@@ -641,7 +641,16 @@ describe('remote write queue journal and delivery', () => {
       }
       response.end();
     });
-    const config = writeConfig(url, { headers: { 'x-write-source': 'test-suite' } });
+    const config = writeConfig(url, {
+      headers: { 'x-write-source': 'test-suite' },
+      queueConfig: {
+        capacity: 100,
+        maxSamplesPerSend: 100,
+        minBackoffMs: 1,
+        maxBackoffMs: 10,
+        retryOnHttp429: true,
+      },
+    });
     const first = new RemoteWriteQueue(config, {}, path);
     await first.prepare();
     await first.append({ samples: [sample], exemplars: [], metadata: [] });

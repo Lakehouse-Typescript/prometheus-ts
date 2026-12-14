@@ -9,6 +9,7 @@ import {
 } from '@promptctl/go-template-js';
 import type { PromQLQueryEngine, PromQLQueryEvaluationOptions } from '../promql/engine.js';
 import { compileConsoleTemplate } from './console-template-compiler.js';
+import { badRequest } from './http-errors.js';
 import type { ConsoleContext } from './console-template-lexer.js';
 import {
   createPrometheusTemplateFunctions,
@@ -301,11 +302,15 @@ function decodeRelativePath(pathname: string): string {
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
-    throw new TypeError('Request path has invalid URL encoding');
+    throw badRequest('Request path has invalid URL encoding');
   }
-  if (decoded.includes('\\') || decoded.includes('\0')) {throw new TypeError('Request path contains an invalid character');}
+  if (decoded.includes('\\') || decoded.includes('\0')) {
+    throw badRequest('Request path contains an invalid character');
+  }
   const segments = decoded.split('/').filter(Boolean);
-  if (segments.some((segment) => segment === '.' || segment === '..')) {throw new TypeError('Request path cannot contain dot segments');}
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw badRequest('Request path cannot contain dot segments');
+  }
   return segments.join('/');
 }
 
@@ -428,7 +433,9 @@ export async function renderPrometheusConsole(
 type EvaluatedQueryCount = { count: number };
 
 async function evaluateConsoleTemplate(
-  template: ReturnType<typeof createEngine<ConsoleFragment>> extends infer _Engine ? ReturnType<ReturnType<typeof createEngine<ConsoleFragment>>['parse']> : never,
+  template: ReturnType<
+    ReturnType<typeof createEngine<ConsoleFragment>>['parse']
+  >,
   templateData: PrometheusConsoleData,
   queryEngine: PromQLQueryEngine,
   timestamp: number,

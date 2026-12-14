@@ -26,6 +26,8 @@ const SUBSCRIBER_QUEUE_CAPACITY = 64;
 export class StatusNotifications {
   private readonly active = new Map<string, StatusNotification>();
   private readonly subscribers = new Set<NotificationSubscriber>();
+  private closed = false;
+  readonly shutdownController = new AbortController();
   private updatesSentTotal = 0;
   private updatesDroppedTotal = 0;
 
@@ -33,6 +35,19 @@ export class StatusNotifications {
     if (!Number.isSafeInteger(maxSubscribers) || maxSubscribers < 0) {
       throw new RangeError('The maximum notification subscriber count must be a non-negative safe integer');
     }
+  }
+
+  close(): void {
+    if (this.closed) {return;}
+    this.closed = true;
+    this.shutdownController.abort();
+    for (const subscriber of this.subscribers) {
+      subscriber.closed = true;
+      subscriber.queue.length = 0;
+      subscriber.waiter?.(undefined);
+      subscriber.waiter = undefined;
+    }
+    this.subscribers.clear();
   }
 
   add(text: string): void {
@@ -56,7 +71,7 @@ export class StatusNotifications {
     events: AsyncIterable<StatusNotification>;
     unsubscribe: () => void;
   }> | undefined {
-    if (this.subscribers.size >= this.maxSubscribers) {return undefined;}
+    if (this.closed || this.subscribers.size >= this.maxSubscribers) {return undefined;}
     const subscriber: NotificationSubscriber = {
       queue: [...this.active.values()],
       closed: false,

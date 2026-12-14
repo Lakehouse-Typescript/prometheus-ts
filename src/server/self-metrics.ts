@@ -1,6 +1,7 @@
 import { parsePrometheusTextWithMetadata } from '../exposition/prometheus-text.js';
 import type { FloatSample } from '../model/sample.js';
 import { matchesPrometheusRegex } from '../util/prometheus-regex.js';
+import { badRequest } from './http-errors.js';
 
 type MetricLabel = Readonly<{ name: string; value: string }>;
 type ProtoJsonMetricFamily = Readonly<{
@@ -235,7 +236,8 @@ export function parseSelfMetricFamilies(
       try {
         matches = matchesPrometheusRegex(metricNamePattern, metadata.metricFamilyName);
       } catch (error) {
-        throw new TypeError(`Invalid metric_name_pattern: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        throw badRequest(`Invalid metric_name_pattern: ${message}`);
       }
       if (!matches) {continue;}
     }

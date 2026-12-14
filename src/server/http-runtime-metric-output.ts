@@ -1,9 +1,22 @@
 import type { RuntimeMetricData } from './http-runtime-metrics.js';
+import {
+  renderStorageMetrics,
+} from './http-runtime-metric-output-storage.js';
+import {
+  renderQueryAndTargetMetrics,
+} from './http-runtime-metric-output-query.js';
+import {
+  renderOtlpMetrics,
+  renderRemoteReadMetrics,
+  renderRemoteWriteMetrics,
+} from './http-runtime-metric-output-remote.js';
 
 function escapeMetricLabelValue(value: string): string {
-  return value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('"', '\\"');
+  return value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('\n', '\\n')
+    .replaceAll('"', '\\"');
 }
-
 export function renderRuntimeMetricText(data: RuntimeMetricData): string {
   return [
     ...renderBuildAndRequestMetrics(data),
@@ -17,129 +30,53 @@ export function renderRuntimeMetricText(data: RuntimeMetricData): string {
   ].join('\n');
 }
 
-function renderBuildAndRequestMetrics(data: RuntimeMetricData): readonly string[] {
-  const { buildInfo, standardBuildInfoLabelText, httpRequestSamples, httpRequestDurationSamples } = data;
+function renderBuildAndRequestMetrics(
+  data: RuntimeMetricData,
+): readonly string[] {
+  const {
+    buildInfo,
+    standardBuildInfoLabelText,
+    httpRequestSamples,
+    httpRequestDurationSamples,
+  } = data;
   return [
-    "# HELP prometheus_build_info A metric with a constant '1' value labeled by version, revision, branch, goversion from which Prometheus was built, and the goos and goarch for the build.",
+    '# HELP prometheus_build_info A metric with a constant ' +
+    "'1' value labeled by version, revision, branch, " +
+    'goversion from which Prometheus was built, and the ' +
+    'goos and goarch for the build.',
     '# TYPE prometheus_build_info gauge',
     `prometheus_build_info{${standardBuildInfoLabelText}} 1`,
     '# HELP prometheus_ts_build_info Build information for prometheus-ts.',
     '# TYPE prometheus_ts_build_info gauge',
-    `prometheus_ts_build_info{version="${escapeMetricLabelValue(buildInfo.version)}"} 1`,
+    'prometheus_ts_build_info{version="' +
+    `${escapeMetricLabelValue(buildInfo.version)}` +
+    '"} 1',
     '# HELP prometheus_http_requests_total Total number of HTTP requests.',
     '# TYPE prometheus_http_requests_total counter',
     ...httpRequestSamples,
-    '# HELP prometheus_http_request_duration_seconds Histogram of latencies for HTTP requests.',
+    '# HELP prometheus_http_request_duration_seconds ' +
+    'Histogram of latencies for HTTP requests.',
     '# TYPE prometheus_http_request_duration_seconds histogram',
     ...httpRequestDurationSamples,
   ];
 }
 
-function renderStorageMetrics(data: RuntimeMetricData): readonly string[] {
-  const { stats, headStorageBackingBytes, queryPreparationMetrics, walReplayStatus, blockIndexDecodedSeriesCache, blockIndexDecodedSymbolCache, compactionMetrics } = data;
-  return [
-    '# HELP prometheus_tsdb_head_series Current number of series in the TSDB head.',
-    '# TYPE prometheus_tsdb_head_series gauge',
-    `prometheus_tsdb_head_series ${stats.headSeries}`,
-    '# HELP prometheus_tsdb_head_samples Current number of samples in the TSDB head.',
-    '# TYPE prometheus_tsdb_head_samples gauge',
-    `prometheus_tsdb_head_samples ${stats.headSamples}`,
-    ...(headStorageBackingBytes ? [
-      '# HELP prometheus_tsdb_head_sample_store_backing_bytes Allocated bytes for active head sample-store typed arrays, compressed pages, and compact native histogram bucket buffers.',
-      '# TYPE prometheus_tsdb_head_sample_store_backing_bytes gauge',
-      `prometheus_tsdb_head_sample_store_backing_bytes ${headStorageBackingBytes.sampleStore}`,
-      '# HELP prometheus_tsdb_head_packed_index_backing_bytes Allocated bytes for packed active head series-index buffers.',
-      '# TYPE prometheus_tsdb_head_packed_index_backing_bytes gauge',
-      `prometheus_tsdb_head_packed_index_backing_bytes ${headStorageBackingBytes.packedIndexes}`,
-    ] : []),
-    ...(queryPreparationMetrics ? [
-      '# HELP prometheus_tsdb_query_preparation_units_in_flight Estimated units reserved by query preparation, evaluation, HTTP result streaming, and rule or template result processing.',
-      '# TYPE prometheus_tsdb_query_preparation_units_in_flight gauge',
-      `prometheus_tsdb_query_preparation_units_in_flight ${queryPreparationMetrics.inFlightUnits}`,
-      '# HELP prometheus_tsdb_query_preparation_units_limit Shared estimated query resource-unit limit.',
-      '# TYPE prometheus_tsdb_query_preparation_units_limit gauge',
-      `prometheus_tsdb_query_preparation_units_limit ${queryPreparationMetrics.unitsLimit}`,
-      '# HELP prometheus_tsdb_query_preparation_reservation_failures_total Query resource-unit reservations rejected by the shared limit.',
-      '# TYPE prometheus_tsdb_query_preparation_reservation_failures_total counter',
-      `prometheus_tsdb_query_preparation_reservation_failures_total ${queryPreparationMetrics.reservationFailures}`,
-    ] : []),
-    '# HELP prometheus_tsdb_wal_recovery_repairs_total Number of WAL corruption recovery operations completed since process start.',
-    '# TYPE prometheus_tsdb_wal_recovery_repairs_total counter',
-    `prometheus_tsdb_wal_recovery_repairs_total ${walReplayStatus?.corruptionRecoveryCount ?? 0}`,
-    '# HELP prometheus_tsdb_wal_metadata_source_sidecar_recoveries_total Number of WAL metadata source sidecars recovered from WAL metadata after validation failure.',
-    '# TYPE prometheus_tsdb_wal_metadata_source_sidecar_recoveries_total counter',
-    `prometheus_tsdb_wal_metadata_source_sidecar_recoveries_total ${walReplayStatus?.metadataSourceSidecarRecoveryCount ?? 0}`,
-    '# HELP prometheus_tsdb_wal_metadata_source_sidecar_write_failures_total Number of metadata source sidecar updates that failed after WAL metadata was synced.',
-    '# TYPE prometheus_tsdb_wal_metadata_source_sidecar_write_failures_total counter',
-    `prometheus_tsdb_wal_metadata_source_sidecar_write_failures_total ${walReplayStatus?.metadataSourceSidecarWriteFailureCount ?? 0}`,
-    '# HELP prometheus_tsdb_exemplars Current number of exemplars in the in-memory buffer.',
-    '# TYPE prometheus_tsdb_exemplars gauge',
-    `prometheus_tsdb_exemplars ${stats.exemplarCount}`,
-    '# HELP prometheus_tsdb_blocks Number of persisted TSDB blocks.',
-    '# TYPE prometheus_tsdb_blocks gauge',
-    `prometheus_tsdb_blocks ${stats.blockCount}`,
-    '# HELP prometheus_tsdb_block_samples Number of samples in persisted TSDB blocks.',
-    '# TYPE prometheus_tsdb_block_samples gauge',
-    `prometheus_tsdb_block_samples ${stats.blockSamples}`,
-    '# HELP prometheus_tsdb_storage_blocks_bytes Number of bytes used by persisted TSDB blocks.',
-    '# TYPE prometheus_tsdb_storage_blocks_bytes gauge',
-    `prometheus_tsdb_storage_blocks_bytes ${stats.blockBytes}`,
-    '# HELP prometheus_tsdb_block_index_packed_chunk_metadata_bytes Typed-array backing bytes for packed chunk metadata pages in persisted block indexes.',
-    '# TYPE prometheus_tsdb_block_index_packed_chunk_metadata_bytes gauge',
-    `prometheus_tsdb_block_index_packed_chunk_metadata_bytes ${stats.blockIndexPackedChunkMetadataBytes}`,
-    '# HELP prometheus_tsdb_block_index_symbol_table_bytes Retained UTF-8 bytes and typed-array offsets for compact persisted block symbol tables.',
-    '# TYPE prometheus_tsdb_block_index_symbol_table_bytes gauge',
-    `prometheus_tsdb_block_index_symbol_table_bytes ${stats.blockIndexSymbolTableBytes}`,
-    '# HELP prometheus_tsdb_block_series_fingerprint_backing_bytes Allocated byte-array backing for persisted block series SHA-256 fingerprints and occurrence counts.',
-    '# TYPE prometheus_tsdb_block_series_fingerprint_backing_bytes gauge',
-    `prometheus_tsdb_block_series_fingerprint_backing_bytes ${stats.blockSeriesFingerprintBackingBytes}`,
-    '# HELP prometheus_tsdb_block_index_decoded_series_cache_estimated_bytes Estimated retained bytes for decoded persisted block series metadata.',
-    '# TYPE prometheus_tsdb_block_index_decoded_series_cache_estimated_bytes gauge',
-    `prometheus_tsdb_block_index_decoded_series_cache_estimated_bytes ${blockIndexDecodedSeriesCache.bytes}`,
-    '# HELP prometheus_tsdb_block_index_decoded_series_cache_limit_estimated_bytes Estimated byte limit for the decoded persisted block series metadata cache.',
-    '# TYPE prometheus_tsdb_block_index_decoded_series_cache_limit_estimated_bytes gauge',
-    `prometheus_tsdb_block_index_decoded_series_cache_limit_estimated_bytes ${blockIndexDecodedSeriesCache.limitBytes}`,
-    '# HELP prometheus_tsdb_block_index_decoded_symbol_cache_estimated_bytes Estimated retained bytes for decoded persisted block index symbols.',
-    '# TYPE prometheus_tsdb_block_index_decoded_symbol_cache_estimated_bytes gauge',
-    `prometheus_tsdb_block_index_decoded_symbol_cache_estimated_bytes ${blockIndexDecodedSymbolCache.bytes}`,
-    '# HELP prometheus_tsdb_block_index_decoded_symbol_cache_limit_estimated_bytes Estimated byte limit for the decoded persisted block index symbol cache.',
-    '# TYPE prometheus_tsdb_block_index_decoded_symbol_cache_limit_estimated_bytes gauge',
-    `prometheus_tsdb_block_index_decoded_symbol_cache_limit_estimated_bytes ${blockIndexDecodedSymbolCache.limitBytes}`,
-    '# HELP prometheus_tsdb_retention_limit_seconds Configured time retention for persisted TSDB blocks.',
-    '# TYPE prometheus_tsdb_retention_limit_seconds gauge',
-    `prometheus_tsdb_retention_limit_seconds ${stats.retentionDurationMs / 1_000}`,
-    '# HELP prometheus_tsdb_retention_limit_bytes Maximum bytes retained in TSDB blocks; 0 disables size retention.',
-    '# TYPE prometheus_tsdb_retention_limit_bytes gauge',
-    `prometheus_tsdb_retention_limit_bytes ${stats.retentionSizeBytes}`,
-    '# HELP prometheus_tsdb_size_retentions_total Number of compactions that removed blocks due to size retention.',
-    '# TYPE prometheus_tsdb_size_retentions_total counter',
-    `prometheus_tsdb_size_retentions_total ${stats.sizeRetentionsTotal}`,
-    '# HELP prometheus_tsdb_compactions_triggered_total Total number of triggered TSDB compaction operations.',
-    '# TYPE prometheus_tsdb_compactions_triggered_total counter',
-    `prometheus_tsdb_compactions_triggered_total ${compactionMetrics.triggered}`,
-    '# HELP prometheus_tsdb_compactions_failed_total Total number of TSDB compaction operations that failed.',
-    '# TYPE prometheus_tsdb_compactions_failed_total counter',
-    `prometheus_tsdb_compactions_failed_total ${compactionMetrics.failed}`,
-    '# HELP prometheus_tsdb_compaction_in_progress Number of TSDB compaction operations currently in progress.',
-    '# TYPE prometheus_tsdb_compaction_in_progress gauge',
-    `prometheus_tsdb_compaction_in_progress ${compactionMetrics.inProgress}`,
-    '# HELP prometheus_tsdb_compaction_duration_seconds Duration of completed and failed TSDB compaction runs.',
-    '# TYPE prometheus_tsdb_compaction_duration_seconds histogram',
-    ...compactionMetrics.durationBuckets.map(({ upperBoundSeconds, count }) =>
-      `prometheus_tsdb_compaction_duration_seconds_bucket{le="${upperBoundSeconds}"} ${count}`),
-    `prometheus_tsdb_compaction_duration_seconds_bucket{le="+Inf"} ${compactionMetrics.durationCount}`,
-    `prometheus_tsdb_compaction_duration_seconds_sum ${compactionMetrics.durationSecondsSum}`,
-    `prometheus_tsdb_compaction_duration_seconds_count ${compactionMetrics.durationCount}`,
-  ];
-}
-
 function renderProcessMetrics(data: RuntimeMetricData): readonly string[] {
-  const { processStartSeconds, processCpuSeconds, processResidentMemoryBytes, uptimeSeconds, platformProcessMetrics, eventLoopMetrics } = data;
+  const {
+    processStartSeconds,
+    processCpuSeconds,
+    processResidentMemoryBytes,
+    uptimeSeconds,
+    platformProcessMetrics,
+    eventLoopMetrics,
+  } = data;
   return [
-    '# HELP process_start_time_seconds Start time of the process since unix epoch in seconds.',
+    '# HELP process_start_time_seconds Start time of the ' +
+    'process since unix epoch in seconds.',
     '# TYPE process_start_time_seconds gauge',
     `process_start_time_seconds ${processStartSeconds}`,
-    '# HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.',
+    '# HELP process_cpu_seconds_total Total user and system ' +
+    'CPU time spent in seconds.',
     '# TYPE process_cpu_seconds_total counter',
     `process_cpu_seconds_total ${processCpuSeconds}`,
     '# HELP process_resident_memory_bytes Resident memory size in bytes.',
@@ -150,257 +87,5 @@ function renderProcessMetrics(data: RuntimeMetricData): readonly string[] {
     `process_uptime_seconds ${uptimeSeconds}`,
     ...platformProcessMetrics,
     ...eventLoopMetrics.exposition(),
-  ];
-}
-
-function renderQueryAndTargetMetrics(data: RuntimeMetricData): readonly string[] {
-  const { queryLog, templateMetrics, queryCostMetrics, querySamplesMetrics, scrapeMetrics, notificationMetrics, statusNotificationMetrics } = data;
-  return [
-    ...(queryLog ? [
-      '# HELP prometheus_engine_query_log_enabled Whether the query log is enabled.',
-      '# TYPE prometheus_engine_query_log_enabled gauge',
-      `prometheus_engine_query_log_enabled ${queryLog.enabled ? 1 : 0}`,
-      '# HELP prometheus_engine_query_log_failures_total Number of queries that could not be written to the query log.',
-      '# TYPE prometheus_engine_query_log_failures_total counter',
-      `prometheus_engine_query_log_failures_total ${queryLog.failures}`,
-    ] : []),
-    '# HELP prometheus_template_text_expansions_total The total number of template text expansions.',
-    '# TYPE prometheus_template_text_expansions_total counter',
-    `prometheus_template_text_expansions_total ${templateMetrics.expansions}`,
-    '# HELP prometheus_template_text_expansion_failures_total The total number of template text expansion failures.',
-    '# TYPE prometheus_template_text_expansion_failures_total counter',
-    `prometheus_template_text_expansion_failures_total ${templateMetrics.failures}`,
-    ...(queryCostMetrics ? [
-      '# HELP prometheus_engine_query_rejected_total Number of queries rejected by query cost limits.',
-      '# TYPE prometheus_engine_query_rejected_total counter',
-      ...Object.entries(queryCostMetrics.rejected).map(([reason, count]) =>
-        `prometheus_engine_query_rejected_total{reason=${JSON.stringify(reason)}} ${count}`),
-      ...renderQueryCostHistogram(
-        'prometheus_engine_query_series_touched',
-        'Per-query number of unique series touched across selectors.',
-        queryCostMetrics.seriesTouched,
-      ),
-      ...renderQueryCostHistogram(
-        'prometheus_engine_query_samples_read',
-        'Per-query number of samples read in engine sample units.',
-        queryCostMetrics.samplesRead,
-      ),
-    ] : []),
-    ...(querySamplesMetrics ? [
-      '# HELP prometheus_engine_query_samples_total Total number of samples loaded by all PromQL queries, counting full range-vector windows at every evaluation step.',
-      '# TYPE prometheus_engine_query_samples_total counter',
-      `prometheus_engine_query_samples_total ${querySamplesMetrics.total}`,
-      '# HELP prometheus_engine_query_samples_read_total Total number of distinct sample points read by all PromQL queries.',
-      '# TYPE prometheus_engine_query_samples_read_total counter',
-      `prometheus_engine_query_samples_read_total ${querySamplesMetrics.samplesRead}`,
-    ] : []),
-      '# HELP prometheus_target_scrape_pool_target_limit Maximum number of targets allowed in each scrape pool.',
-      '# TYPE prometheus_target_scrape_pool_target_limit gauge',
-      ...scrapeMetrics.pools.map((pool) => 'prometheus_target_scrape_pool_target_limit{scrape_job='
-        + JSON.stringify(pool.jobName) + '} ' + pool.targetLimit),
-      '# HELP prometheus_target_scrape_pool_targets Current number of targets in each scrape pool.',
-      '# TYPE prometheus_target_scrape_pool_targets gauge',
-      ...scrapeMetrics.pools.map((pool) => 'prometheus_target_scrape_pool_targets{scrape_job='
-        + JSON.stringify(pool.jobName) + '} ' + pool.targets),
-      '# HELP prometheus_target_scrape_pool_exceeded_target_limit_total Number of target limit exceedances during target synchronization.',
-      '# TYPE prometheus_target_scrape_pool_exceeded_target_limit_total counter',
-      'prometheus_target_scrape_pool_exceeded_target_limit_total ' + scrapeMetrics.exceededTargetLimitTotal,
-      '# HELP prometheus_target_scrapes_exceeded_native_histogram_bucket_limit_total Number of scrapes rejected because native histogram bucket limits could not be satisfied.',
-      '# TYPE prometheus_target_scrapes_exceeded_native_histogram_bucket_limit_total counter',
-      'prometheus_target_scrapes_exceeded_native_histogram_bucket_limit_total '
-        + scrapeMetrics.exceededNativeHistogramBucketLimitTotal,
-      '# HELP prometheus_target_scrape_start_timestamp_synthesis_out_of_order_total Number of cumulative scraped samples skipped because synthesis requires ordered samples.',
-      '# TYPE prometheus_target_scrape_start_timestamp_synthesis_out_of_order_total counter',
-      'prometheus_target_scrape_start_timestamp_synthesis_out_of_order_total '
-        + scrapeMetrics.startTimestampSynthesisOutOfOrderTotal,
-      '# HELP prometheus_target_scrape_failure_log_enabled Whether scrape failure logging is enabled.',
-      '# TYPE prometheus_target_scrape_failure_log_enabled gauge',
-      `prometheus_target_scrape_failure_log_enabled ${scrapeMetrics.scrapeFailureLogEnabled ? 1 : 0}`,
-      '# HELP prometheus_target_scrape_failure_log_failures_total Number of scrape failures that could not be written to the scrape failure log.',
-      '# TYPE prometheus_target_scrape_failure_log_failures_total counter',
-      `prometheus_target_scrape_failure_log_failures_total ${scrapeMetrics.scrapeFailureLogFailuresTotal}`,
-    ...(notificationMetrics ? [
-      '# HELP prometheus_notifications_alertmanagers_discovered Number of configured Alertmanager endpoints.',
-      '# TYPE prometheus_notifications_alertmanagers_discovered gauge',
-      `prometheus_notifications_alertmanagers_discovered ${notificationMetrics.alertmanagers}`,
-      '# HELP prometheus_notifications_sent_total Number of successful Alertmanager requests.',
-      '# TYPE prometheus_notifications_sent_total counter',
-      `prometheus_notifications_sent_total ${notificationMetrics.sent}`,
-      '# HELP prometheus_notifications_errors_total Number of failed Alertmanager requests.',
-      '# TYPE prometheus_notifications_errors_total counter',
-      `prometheus_notifications_errors_total ${notificationMetrics.errors}`,
-      '# HELP prometheus_notifications_alerts Current firing alerts queued for delivery.',
-      '# TYPE prometheus_notifications_alerts gauge',
-      `prometheus_notifications_alerts ${notificationMetrics.activeAlerts}`,
-      '# HELP prometheus_notifications_resolved_alerts Resolved alerts retained for delivery.',
-      '# TYPE prometheus_notifications_resolved_alerts gauge',
-      `prometheus_notifications_resolved_alerts ${notificationMetrics.resolvedAlerts}`,
-    ] : []),
-      '# HELP prometheus_api_notification_active_subscribers Current number of live notification subscribers.',
-      '# TYPE prometheus_api_notification_active_subscribers gauge',
-      `prometheus_api_notification_active_subscribers ${statusNotificationMetrics.activeSubscribers}`,
-      '# HELP prometheus_api_notification_updates_sent_total Number of notification updates offered to live subscribers.',
-      '# TYPE prometheus_api_notification_updates_sent_total counter',
-      `prometheus_api_notification_updates_sent_total ${statusNotificationMetrics.updatesSentTotal}`,
-      '# HELP prometheus_api_notification_updates_dropped_total Number of notification updates dropped for full subscriber queues.',
-      '# TYPE prometheus_api_notification_updates_dropped_total counter',
-      `prometheus_api_notification_updates_dropped_total ${statusNotificationMetrics.updatesDroppedTotal}`,
-  ];
-}
-
-function renderRemoteWriteMetrics(data: RuntimeMetricData): readonly string[] {
-  const { remoteWriteMetrics } = data;
-  if (!remoteWriteMetrics) {return [];}
-  return [
-      '# HELP prometheus_remote_storage_samples_failed_total Number of samples which failed on send to remote storage, non-recoverable errors.',
-      '# TYPE prometheus_remote_storage_samples_failed_total counter',
-      `prometheus_remote_storage_samples_failed_total ${remoteWriteMetrics.failedSamples}`,
-      '# HELP prometheus_remote_storage_samples_dropped_total Number of samples intentionally dropped because a remote write queue reached its disk limit.',
-      '# TYPE prometheus_remote_storage_samples_dropped_total counter',
-      `prometheus_remote_storage_samples_dropped_total ${remoteWriteMetrics.droppedSamples}`,
-      '# HELP prometheus_remote_storage_exemplars_dropped_total Number of exemplars intentionally dropped because a remote write queue reached its disk limit.',
-      '# TYPE prometheus_remote_storage_exemplars_dropped_total counter',
-      `prometheus_remote_storage_exemplars_dropped_total ${remoteWriteMetrics.droppedExemplars}`,
-      '# HELP prometheus_remote_storage_requests_dropped_total Number of requests intentionally dropped because a remote write queue reached its disk limit.',
-      '# TYPE prometheus_remote_storage_requests_dropped_total counter',
-      `prometheus_remote_storage_requests_dropped_total ${remoteWriteMetrics.droppedRequests}`,
-      '# HELP prometheus_remote_storage_queue_enqueue_failures_total Number of remote write batches that could not be persisted to the queue journal.',
-      '# TYPE prometheus_remote_storage_queue_enqueue_failures_total counter',
-      `prometheus_remote_storage_queue_enqueue_failures_total ${remoteWriteMetrics.enqueueFailures}`,
-      '# HELP prometheus_remote_storage_queue_enqueue_batches_total Number of remote write enqueue batches written to destination journals.',
-      '# TYPE prometheus_remote_storage_queue_enqueue_batches_total counter',
-      `prometheus_remote_storage_queue_enqueue_batches_total ${remoteWriteMetrics.enqueueBatches}`,
-      '# HELP prometheus_remote_storage_queue_enqueue_requests_total Number of remote write requests durably queued.',
-      '# TYPE prometheus_remote_storage_queue_enqueue_requests_total counter',
-      `prometheus_remote_storage_queue_enqueue_requests_total ${remoteWriteMetrics.enqueuedRequests}`,
-      '# HELP prometheus_remote_storage_queue_enqueue_write_duration_seconds Time spent writing and syncing remote write enqueue batches.',
-      '# TYPE prometheus_remote_storage_queue_enqueue_write_duration_seconds summary',
-      `prometheus_remote_storage_queue_enqueue_write_duration_seconds_sum ${remoteWriteMetrics.enqueueWriteDurationSecondsSum}`,
-      `prometheus_remote_storage_queue_enqueue_write_duration_seconds_count ${remoteWriteMetrics.enqueueWriteDurationCount}`,
-      '# HELP prometheus_remote_storage_queue_journal_recoveries_total Number of remote write queue journals recovered since process start.',
-      '# TYPE prometheus_remote_storage_queue_journal_recoveries_total counter',
-      `prometheus_remote_storage_queue_journal_recoveries_total ${remoteWriteMetrics.journalRecoveries}`,
-      '# HELP prometheus_remote_storage_queue_journal_recovered_records_total Number of valid remote write journal records restored during recovery.',
-      '# TYPE prometheus_remote_storage_queue_journal_recovered_records_total counter',
-      `prometheus_remote_storage_queue_journal_recovered_records_total ${remoteWriteMetrics.journalRecoveredRecords}`,
-      '# HELP prometheus_remote_storage_queue_journal_corrupt_records_total Number of invalid remote write journal records found during recovery.',
-      '# TYPE prometheus_remote_storage_queue_journal_corrupt_records_total counter',
-      `prometheus_remote_storage_queue_journal_corrupt_records_total ${remoteWriteMetrics.journalCorruptRecords}`,
-      '# HELP prometheus_remote_storage_remotestorage_number_of_failed_samples_total Number of samples dropped by remote write endpoints.',
-      '# TYPE prometheus_remote_storage_remotestorage_number_of_failed_samples_total counter',
-      `prometheus_remote_storage_remotestorage_number_of_failed_samples_total ${remoteWriteMetrics.failedSamples}`,
-      '# HELP prometheus_remote_storage_samples_total Number of samples successfully sent to remote write endpoints.',
-      '# TYPE prometheus_remote_storage_samples_total counter',
-      `prometheus_remote_storage_samples_total ${remoteWriteMetrics.sentSamples}`,
-      '# HELP prometheus_remote_storage_samples_pending Number of samples waiting for remote write delivery.',
-      '# TYPE prometheus_remote_storage_samples_pending gauge',
-      `prometheus_remote_storage_samples_pending ${remoteWriteMetrics.pendingSamples}`,
-      '# HELP prometheus_remote_storage_pending_requests Number of remote write requests waiting for delivery.',
-      '# TYPE prometheus_remote_storage_pending_requests gauge',
-      `prometheus_remote_storage_pending_requests ${remoteWriteMetrics.pendingRequests}`,
-      '# HELP prometheus_remote_storage_queue_memory_items Number of samples, histograms, exemplars, and metadata-only requests whose bodies are held in queue memory.',
-      '# TYPE prometheus_remote_storage_queue_memory_items gauge',
-      `prometheus_remote_storage_queue_memory_items ${remoteWriteMetrics.pendingMemoryItems}`,
-      '# HELP prometheus_remote_storage_queue_memory_samples Samples and histograms currently resident in remote write queue request bodies.',
-      '# TYPE prometheus_remote_storage_queue_memory_samples gauge',
-      `prometheus_remote_storage_queue_memory_samples ${remoteWriteMetrics.pendingMemorySamples}`,
-      '# HELP prometheus_remote_storage_queue_capacity Combined sample capacity for configured remote write queues.',
-      '# TYPE prometheus_remote_storage_queue_capacity gauge',
-      `prometheus_remote_storage_queue_capacity ${remoteWriteMetrics.queueCapacity}`,
-      '# HELP prometheus_remote_storage_queue_memory_bytes Serialized bytes held in pending remote write queue request buffers.',
-      '# TYPE prometheus_remote_storage_queue_memory_bytes gauge',
-      `prometheus_remote_storage_queue_memory_bytes ${remoteWriteMetrics.pendingMemoryBytes}`,
-      '# HELP prometheus_remote_storage_queue_in_flight_request_bytes Serialized payload bytes in remote write requests currently being sent; this includes bodies already counted in queue memory.',
-      '# TYPE prometheus_remote_storage_queue_in_flight_request_bytes gauge',
-      `prometheus_remote_storage_queue_in_flight_request_bytes ${remoteWriteMetrics.inFlightRequestBytes}`,
-      '# HELP prometheus_remote_storage_queue_memory_bytes_limit Combined pending request buffer byte budget for configured remote write queues.',
-      '# TYPE prometheus_remote_storage_queue_memory_bytes_limit gauge',
-      `prometheus_remote_storage_queue_memory_bytes_limit ${remoteWriteMetrics.memoryBytesLimit}`,
-      '# HELP prometheus_remote_storage_queue_metadata_catalog_families Metric families retained in stateless Remote Write 2.0 metadata caches across configured endpoints.',
-      '# TYPE prometheus_remote_storage_queue_metadata_catalog_families gauge',
-      `prometheus_remote_storage_queue_metadata_catalog_families ${remoteWriteMetrics.metadataCatalogFamilies}`,
-      '# HELP prometheus_remote_storage_queue_metadata_catalog_entries Metric metadata variants retained in stateless Remote Write 2.0 caches across configured endpoints.',
-      '# TYPE prometheus_remote_storage_queue_metadata_catalog_entries gauge',
-      `prometheus_remote_storage_queue_metadata_catalog_entries ${remoteWriteMetrics.metadataCatalogEntries}`,
-      '# HELP prometheus_remote_storage_queue_pending_bytes Serialized bytes for remote write requests waiting for delivery.',
-      '# TYPE prometheus_remote_storage_queue_pending_bytes gauge',
-      `prometheus_remote_storage_queue_pending_bytes ${remoteWriteMetrics.pendingJournalBytes}`,
-      '# HELP prometheus_remote_storage_queue_disk_bytes Bytes currently used by remote write queue journals.',
-      '# TYPE prometheus_remote_storage_queue_disk_bytes gauge',
-      `prometheus_remote_storage_queue_disk_bytes ${remoteWriteMetrics.journalBytes}`,
-      '# HELP prometheus_remote_storage_queue_disk_bytes_limit Configured maximum size, in bytes, of remote write queue journals.',
-      '# TYPE prometheus_remote_storage_queue_disk_bytes_limit gauge',
-      `prometheus_remote_storage_queue_disk_bytes_limit ${remoteWriteMetrics.journalBytesLimit}`,
-      '# HELP prometheus_remote_storage_retried_requests_total Number of remote write request retries.',
-      '# TYPE prometheus_remote_storage_retried_requests_total counter',
-      `prometheus_remote_storage_retried_requests_total ${remoteWriteMetrics.retriedRequests}`,
-      '# HELP prometheus_remote_storage_remotestorage_total Number of configured remote write endpoints.',
-      '# TYPE prometheus_remote_storage_remotestorage_total gauge',
-      `prometheus_remote_storage_remotestorage_total ${remoteWriteMetrics.endpoints}`,
-  ];
-}
-
-function renderRemoteReadMetrics(data: RuntimeMetricData): readonly string[] {
-  const { remoteReadMetrics } = data;
-  if (!remoteReadMetrics) {return [];}
-  return [
-      '# HELP prometheus_remote_storage_read_endpoints Number of configured remote read endpoints.',
-      '# TYPE prometheus_remote_storage_read_endpoints gauge',
-      `prometheus_remote_storage_read_endpoints ${remoteReadMetrics.endpoints}`,
-      '# HELP prometheus_remote_storage_read_queries_total Number of queries sent to remote read endpoints.',
-      '# TYPE prometheus_remote_storage_read_queries_total counter',
-      `prometheus_remote_storage_read_queries_total ${remoteReadMetrics.queries}`,
-      '# HELP prometheus_remote_storage_read_errors_total Number of remote read query failures.',
-      '# TYPE prometheus_remote_storage_read_errors_total counter',
-      `prometheus_remote_storage_read_errors_total ${remoteReadMetrics.errors}`,
-      '# HELP prometheus_remote_storage_read_series_total Number of time series returned by remote read endpoints.',
-      '# TYPE prometheus_remote_storage_read_series_total counter',
-      `prometheus_remote_storage_read_series_total ${remoteReadMetrics.series}`,
-      '# HELP prometheus_remote_storage_read_samples_total Number of samples returned by remote read endpoints.',
-      '# TYPE prometheus_remote_storage_read_samples_total counter',
-      `prometheus_remote_storage_read_samples_total ${remoteReadMetrics.samples}`,
-      '# HELP prometheus_remote_storage_read_request_duration_seconds_sum Cumulative duration of remote read requests.',
-      '# TYPE prometheus_remote_storage_read_request_duration_seconds_sum counter',
-      `prometheus_remote_storage_read_request_duration_seconds_sum ${remoteReadMetrics.requestDurationSeconds}`,
-  ];
-}
-
-function renderOtlpMetrics(data: RuntimeMetricData): readonly string[] {
-  const { otlpMetrics } = data;
-  return [
-    ...(otlpMetrics ? [
-      '# HELP prometheus_otlp_receiver_requests_total Number of OTLP metrics requests received.',
-      '# TYPE prometheus_otlp_receiver_requests_total counter',
-      `prometheus_otlp_receiver_requests_total ${otlpMetrics.requests}`,
-      '# HELP prometheus_otlp_receiver_errors_total Number of OTLP metrics requests that failed.',
-      '# TYPE prometheus_otlp_receiver_errors_total counter',
-      `prometheus_otlp_receiver_errors_total ${otlpMetrics.errors}`,
-      '# HELP prometheus_otlp_receiver_accepted_data_points_total Number of OTLP data points accepted into the TSDB.',
-      '# TYPE prometheus_otlp_receiver_accepted_data_points_total counter',
-      `prometheus_otlp_receiver_accepted_data_points_total ${otlpMetrics.acceptedDataPoints}`,
-      '# HELP prometheus_otlp_receiver_rejected_data_points_total Number of OTLP data points rejected during translation.',
-      '# TYPE prometheus_otlp_receiver_rejected_data_points_total counter',
-      `prometheus_otlp_receiver_rejected_data_points_total ${otlpMetrics.rejectedDataPoints}`,
-      '# HELP prometheus_otlp_receiver_request_duration_seconds_sum Cumulative duration of OTLP metrics requests.',
-      '# TYPE prometheus_otlp_receiver_request_duration_seconds_sum counter',
-      `prometheus_otlp_receiver_request_duration_seconds_sum ${otlpMetrics.requestDurationSeconds}`,
-    ] : []),
-    '',
-  ];
-}
-
-function renderQueryCostHistogram(
-  name: string,
-  help: string,
-  histogram: Readonly<{ count: number; sum: number; buckets: readonly number[] }>,
-): readonly string[] {
-  const bounds = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000];
-  return [
-    `# HELP ${name} ${help}`,
-    `# TYPE ${name} histogram`,
-    ...bounds.map((bound, index) => `${name}_bucket{le="${bound}"} ${histogram.buckets[index] ?? 0}`),
-    `${name}_bucket{le="+Inf"} ${histogram.count}`,
-    `${name}_sum ${histogram.sum}`,
-    `${name}_count ${histogram.count}`,
   ];
 }

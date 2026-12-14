@@ -41,9 +41,23 @@ describe('scrape start timestamp synthesis', () => {
     expect(second.sample).toMatchObject({ timestamp: 2_000, startTimestamp: 1_000, value: 6 });
     const reset = synthesizeStartTimestamp(counter(2, 3_000), counterMetadata, second.state);
     expect(reset.sample).toMatchObject({ startTimestamp: 2_999, value: 2 });
-    expect(synthesizeStartTimestamp(counter(3, 3_000), counterMetadata, reset.state)).toMatchObject({
-      sample: undefined, state: undefined, outOfOrder: true,
+    const outOfOrder = synthesizeStartTimestamp(
+      counter(3, 3_000),
+      counterMetadata,
+      reset.state,
+    );
+    expect(outOfOrder).toMatchObject({
+      sample: undefined,
+      state: reset.state,
+      outOfOrder: true,
     });
+    expect(
+      synthesizeStartTimestamp(
+        counter(4, 4_000),
+        counterMetadata,
+        outOfOrder.state,
+      ).sample,
+    ).toMatchObject({ startTimestamp: 2_999, value: 4 });
     expect(synthesizeStartTimestamp(createSample({ ...counter(4, 4_000), value: NaN, stale: true }), counterMetadata, reset.state))
       .toMatchObject({ outOfOrder: false, state: undefined, sample: { stale: true } });
     expect(synthesizeStartTimestamp(counter(1, 4_000, 'gauge'), counterMetadata, reset.state))
@@ -395,7 +409,25 @@ describe('scrape start timestamp synthesis', () => {
     expect(synthesizeStartTimestamp(gauge, metadata, undefined, cumulativeClassification))
       .toMatchObject({ sample: gauge, state: undefined, outOfOrder: false });
     const first = synthesizeStartTimestamp(histogram(3n, 4, 16_000), metadata, undefined);
-    expect(synthesizeStartTimestamp(histogram(4n, 6, 16_000), metadata, first.state))
-      .toMatchObject({ sample: undefined, state: undefined, outOfOrder: true });
+    const outOfOrder = synthesizeStartTimestamp(
+      histogram(4n, 6, 16_000),
+      metadata,
+      first.state,
+    );
+    expect(outOfOrder).toMatchObject({
+      sample: undefined,
+      state: first.state,
+      outOfOrder: true,
+    });
+    expect(
+      synthesizeStartTimestamp(
+        histogram(5n, 7, 17_000),
+        metadata,
+        outOfOrder.state,
+      ).sample,
+    ).toMatchObject({
+      startTimestamp: 16_000,
+      histogram: { count: 2n, sum: 3 },
+    });
   });
 });

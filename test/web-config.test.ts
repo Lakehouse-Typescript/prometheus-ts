@@ -322,8 +322,21 @@ describe('basic web authentication', () => {
   test('bounds the cache of successful basic-auth checks', async () => {
     const passwordHash = await hash('secret', 4);
     const users = Object.fromEntries(Array.from({ length: 2_052 }, (_, index) => ['user-' + index, passwordHash]));
-    for (let index = 0; index < 2_052; index += 1) {
-      expect(await authorizeBasicCredentials({ username: 'user-' + index, password: 'secret' }, users)).toBe(true);
+    const compare = webConfigMocks.compare.getMockImplementation();
+    webConfigMocks.compare.mockResolvedValue(true);
+    const authenticate = (username: string) => authorizeBasicCredentials(
+      { username, password: 'secret' },
+      users,
+    );
+    try {
+      for (let index = 0; index < 2_052; index += 1) {
+        expect(await authenticate('user-' + index)).toBe(true);
+      }
+      expect(webConfigMocks.compare).toHaveBeenCalledTimes(2_052);
+      await expect(authenticate('user-0')).resolves.toBe(true);
+      expect(webConfigMocks.compare).toHaveBeenCalledTimes(2_053);
+    } finally {
+      if (compare) {webConfigMocks.compare.mockImplementation(compare);}
     }
   }, 30_000);
 });

@@ -1,9 +1,25 @@
-import { normalizeLabels, type Label } from "../model/labels.js";
+import {
+  labelsFingerprint,
+  normalizeLabels,
+  type Label,
+} from "../model/labels.js";
 import { createSample, type Sample, type TimeSeries } from "../model/sample.js";
 import { decodeRemoteHistogramSample } from "./write-v2.js";
 import { decodePrometheusChunk } from "../tsdb/prometheus-block.js";
 import { decompressSnappyBlock, readField, readLengthDelimited, readSafeInt64, readString, readVarint, requireWireType, skipField, snappyBlockDecompressedLength, type RemoteWriteCursor } from "./write-v1.js";
-import { maxQueriesPerRequest, maxRemoteReadSamples, maxRemoteReadSeries, maxRemoteReadFrameBytes, maxRemoteReadFrames, staleNaNBits, type RemoteReadQueryResults } from './read-types.js';
+import {
+  MAX_REMOTE_READ_RESPONSE_BYTES,
+  maxQueriesPerRequest,
+  maxRemoteReadLabelsPerSeries,
+  maxRemoteReadSamples,
+  maxRemoteReadSeries,
+  maxRemoteReadFrameBytes,
+  maxRemoteReadFrames,
+  staleNaNBits,
+  createRemoteReadResponseBudget,
+  type RemoteReadResponseBudget,
+  type RemoteReadQueryResults,
+} from './read-types.js';
 import { crc32c } from './read-wire.js';
 
 export function readLabel(bytes: Buffer): Label {
@@ -50,34 +66,53 @@ export function readSample(bytes: Buffer, labels: readonly Label[], onSampleDeco
   return sample;
 }
 
-export function readTimeSeries(bytes: Buffer, onSampleDecoded?: (sample: Sample) => void): TimeSeries {
+export function readTimeSeries(
+  bytes: Buffer,
+  onSampleDecoded?: (sample: Sample) => void,
+  remainingLabelLimit = maxRemoteReadLabelsPerSeries,
+  remainingSampleLimit = maxRemoteReadSamples,
+): TimeSeries {
   const cursor: RemoteWriteCursor = { offset: 0 };
   const labels: Label[] = [];
   const encodedSamples: Buffer[] = [];
   const encodedHistograms: Buffer[] = [];
+  const sampleLimit = Math.min(maxRemoteReadSamples, remainingSampleLimit);
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
+      if (
+        labels.length >= maxRemoteReadLabelsPerSeries
+        || labels.length >= remainingLabelLimit
+      ) {
+        throw new RangeError('Remote read series exceeds its label limit');
+      }
       labels.push(readLabel(readLengthDelimited(bytes, cursor, 'Remote read series label')));
     } else if (field.number === 2) {
       requireWireType(field, 2);
+      if (encodedSamples.length + encodedHistograms.length >= sampleLimit) {
+        throw new RangeError('Remote read series exceeds its sample limit');
+      }
       encodedSamples.push(readLengthDelimited(bytes, cursor, 'Remote read sample'));
     } else if (field.number === 4) {
       requireWireType(field, 2);
+      if (encodedSamples.length + encodedHistograms.length >= sampleLimit) {
+        throw new RangeError('Remote read series exceeds its sample limit');
+      }
       encodedHistograms.push(readLengthDelimited(bytes, cursor, 'Remote read histogram'));
     } else {
       skipField(bytes, cursor, field.wireType);
-    }
-    if (labels.length > 10_000 || encodedSamples.length + encodedHistograms.length > maxRemoteReadSamples) {
-      throw new RangeError('Remote read series exceeds its sample or label limit');
     }
   }
   const normalizedLabels = normalizeLabels(labels);
   const samples = [
     ...encodedSamples.map((sample) => readSample(sample, normalizedLabels, onSampleDecoded)),
     ...encodedHistograms.map((histogram) => {
-      const sample = decodeRemoteHistogramSample(histogram, normalizedLabels);
+      const sample = decodeRemoteHistogramSample(
+        histogram,
+        normalizedLabels,
+        false,
+      );
       onSampleDecoded?.(sample);
       return sample;
     }),
@@ -85,7 +120,11 @@ export function readTimeSeries(bytes: Buffer, onSampleDecoded?: (sample: Sample)
   return Object.freeze({ labels: normalizedLabels, samples: Object.freeze(samples) });
 }
 
-export function readQueryResult(bytes: Buffer, onSampleDecoded?: (sample: Sample) => void): readonly TimeSeries[] {
+export function readQueryResult(
+  bytes: Buffer,
+  onSampleDecoded?: (sample: Sample) => void,
+  budget: RemoteReadResponseBudget = createRemoteReadResponseBudget(),
+): readonly TimeSeries[] {
   const cursor: RemoteWriteCursor = { offset: 0 };
   const series: TimeSeries[] = [];
   let sampleCount = 0;
@@ -93,7 +132,18 @@ export function readQueryResult(bytes: Buffer, onSampleDecoded?: (sample: Sample
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
-      const item = readTimeSeries(readLengthDelimited(bytes, cursor, 'Remote read time series'), onSampleDecoded);
+      if (budget.remainingSeries <= 0) {
+        throw new RangeError('Remote read response exceeds its series limit');
+      }
+      const item = readTimeSeries(
+        readLengthDelimited(bytes, cursor, 'Remote read time series'),
+        onSampleDecoded,
+        budget.remainingLabels,
+        budget.remainingSamples,
+      );
+      budget.remainingSeries -= 1;
+      budget.remainingLabels -= item.labels.length;
+      budget.remainingSamples -= item.samples.length;
       series.push(item);
       sampleCount += item.samples.length;
       if (series.length > maxRemoteReadSeries || sampleCount > maxRemoteReadSamples) {
@@ -113,12 +163,17 @@ export function decodeSamplesResponse(
 ): RemoteReadQueryResults {
   const cursor: RemoteWriteCursor = { offset: 0 };
   const results: (readonly TimeSeries[])[] = [];
+  const budget = createRemoteReadResponseBudget();
   let sampleCount = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
-      const result = readQueryResult(readLengthDelimited(bytes, cursor, 'Remote read query result'), onSampleDecoded);
+      const result = readQueryResult(
+        readLengthDelimited(bytes, cursor, 'Remote read query result'),
+        onSampleDecoded,
+        budget,
+      );
       results.push(result);
       sampleCount += result.reduce((total, series) => total + series.samples.length, 0);
       if (results.length > queryCount || sampleCount > maxRemoteReadSamples) {
@@ -162,36 +217,67 @@ export function readRemoteChunk(bytes: Buffer): EncodedRemoteChunk {
   return Object.freeze({ minTime, maxTime, encoding, data });
 }
 
-export function readChunkedSeries(bytes: Buffer, onSampleDecoded?: (sample: Sample) => void): TimeSeries {
+export function readChunkedSeries(
+  bytes: Buffer,
+  onSampleDecoded?: (sample: Sample) => void,
+  remainingLabelLimit = maxRemoteReadLabelsPerSeries,
+  remainingSampleLimit = maxRemoteReadSamples,
+  onLabelsDecoded?: (labels: readonly Label[]) => void,
+): TimeSeries {
   const cursor: RemoteWriteCursor = { offset: 0 };
   const labels: Label[] = [];
   const chunks: EncodedRemoteChunk[] = [];
+  const sampleLimit = Math.min(maxRemoteReadSamples, remainingSampleLimit);
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
+      if (
+        labels.length >= maxRemoteReadLabelsPerSeries
+        || labels.length >= remainingLabelLimit
+      ) {
+        throw new RangeError(
+          'Remote read chunked series exceeds its label limit',
+        );
+      }
       labels.push(readLabel(readLengthDelimited(bytes, cursor, 'Remote read chunked series label')));
     } else if (field.number === 2) {
       requireWireType(field, 2);
+      if (chunks.length >= sampleLimit) {
+        throw new RangeError(
+          'Remote read chunked series exceeds its label or chunk limit',
+        );
+      }
       chunks.push(readRemoteChunk(readLengthDelimited(bytes, cursor, 'Remote read chunk')));
     } else {
       skipField(bytes, cursor, field.wireType);
     }
-    if (labels.length > 10_000 || chunks.length > maxRemoteReadSamples) {
-      throw new RangeError('Remote read chunked series exceeds its label or chunk limit');
-    }
   }
   const normalizedLabels = normalizeLabels(labels);
+  onLabelsDecoded?.(normalizedLabels);
   const samples: Sample[] = [];
   for (const chunk of chunks) {
-    const decoded = decodePrometheusChunk(chunk.encoding, chunk.data, normalizedLabels);
+    const remainingSampleLimit = sampleLimit - samples.length;
+    const decoded = decodePrometheusChunk(
+      chunk.encoding,
+      chunk.data,
+      normalizedLabels,
+      remainingSampleLimit,
+    );
+    if (samples.length + decoded.length > sampleLimit) {
+      throw new RangeError('Remote read response exceeds its sample limit');
+    }
     const first = decoded[0];
     const last = decoded.at(-1);
     if (!first || !last || first.timestamp !== chunk.minTime || last.timestamp !== chunk.maxTime) {
       throw new TypeError('Remote read chunk timestamps do not match the encoded samples');
     }
-    for (const sample of decoded) {onSampleDecoded?.(sample);}
-    samples.push(...decoded);
+    for (const sample of decoded) {
+      onSampleDecoded?.(sample);
+    }
+    for (const sample of decoded) {
+      samples.push(sample);
+    }
   }
   return Object.freeze({
     labels: normalizedLabels,
@@ -199,19 +285,23 @@ export function readChunkedSeries(bytes: Buffer, onSampleDecoded?: (sample: Samp
   });
 }
 
-export function readChunkedResponse(
+export function readEncodedChunkedResponse(
   bytes: Buffer,
   queryCount: number,
-  onSampleDecoded?: (sample: Sample) => void,
-): Readonly<{ queryIndex: number; series: readonly TimeSeries[] }> {
+): Readonly<{ queryIndex: number; series: readonly Buffer[] }> {
   const cursor: RemoteWriteCursor = { offset: 0 };
   let queryIndex = 0;
-  const series: TimeSeries[] = [];
+  const series: Buffer[] = [];
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
-      series.push(readChunkedSeries(readLengthDelimited(bytes, cursor, 'Remote read chunked series'), onSampleDecoded));
+      if (series.length >= maxRemoteReadSeries) {
+        throw new RangeError('Remote read frame exceeds its series limit');
+      }
+      series.push(readLengthDelimited(
+        bytes, cursor, 'Remote read chunked series',
+      ));
     } else if (field.number === 2) {
       requireWireType(field, 0);
       const value = readVarint(bytes, cursor, 'Remote read query index');
@@ -220,7 +310,6 @@ export function readChunkedResponse(
     } else {
       skipField(bytes, cursor, field.wireType);
     }
-    if (series.length > maxRemoteReadSeries) {throw new RangeError('Remote read frame exceeds its series limit');}
   }
   if (queryIndex < 0 || queryIndex >= queryCount) {throw new RangeError('Remote read frame query index is out of range');}
   return Object.freeze({ queryIndex, series: Object.freeze(series) });
@@ -231,7 +320,16 @@ export function decodeChunkedResponse(
   queryCount: number,
   onSampleDecoded?: (sample: Sample) => void,
 ): RemoteReadQueryResults {
-  const results: TimeSeries[][] = Array.from({ length: queryCount }, () => []);
+  if (bytes.length > MAX_REMOTE_READ_RESPONSE_BYTES) {
+    throw new RangeError(
+      `Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} bytes`,
+    );
+  }
+  const seriesByQuery: Map<
+    string,
+    { labels: TimeSeries['labels']; samples: Sample[] }
+  >[] = Array.from({ length: queryCount }, () => new Map());
+  const budget = createRemoteReadResponseBudget();
   const seriesCounts = new Array<number>(queryCount).fill(0);
   const cursor: RemoteWriteCursor = { offset: 0 };
   let frameCount = 0;
@@ -246,18 +344,75 @@ export function decodeChunkedResponse(
     const frame = bytes.subarray(cursor.offset, cursor.offset + frameLength);
     cursor.offset += frameLength;
     if (crc32c(frame) !== expectedChecksum) {throw new TypeError('Remote read frame checksum does not match');}
-    const decoded = readChunkedResponse(frame, queryCount, onSampleDecoded);
-    const target = results[decoded.queryIndex];
-    for (const series of decoded.series) {target!.push(series);}
-    seriesCounts[decoded.queryIndex] = seriesCounts[decoded.queryIndex]! + decoded.series.length;
-    sampleCount += decoded.series.reduce((total, series) => total + series.samples.length, 0);
+    const decoded = readEncodedChunkedResponse(frame, queryCount);
+    const seriesMap = seriesByQuery[decoded.queryIndex]!;
+    for (const encodedSeries of decoded.series) {
+      seriesCounts[decoded.queryIndex] =
+        seriesCounts[decoded.queryIndex]! + 1;
+      if (seriesCounts[decoded.queryIndex]! > maxRemoteReadSeries) {
+        throw new RangeError(
+          'Remote read streamed response exceeds its frame, '
+          + 'series, or sample limit',
+        );
+      }
+      let accumulated:
+        | { labels: TimeSeries['labels']; samples: Sample[] }
+        | undefined;
+      const series = readChunkedSeries(
+        encodedSeries,
+        onSampleDecoded,
+        maxRemoteReadLabelsPerSeries,
+        budget.remainingSamples,
+        (labels) => {
+          const key = labelsFingerprint(labels);
+          accumulated = seriesMap.get(key);
+          if (accumulated) {return;}
+          if (budget.remainingSeries <= 0) {
+            throw new RangeError(
+              'Remote read response exceeds its series limit',
+            );
+          }
+          if (labels.length > budget.remainingLabels) {
+            throw new RangeError(
+              'Remote read response exceeds its label limit',
+            );
+          }
+          budget.remainingSeries -= 1;
+          budget.remainingLabels -= labels.length;
+          accumulated = { labels, samples: [] };
+          seriesMap.set(key, accumulated);
+        },
+      );
+      budget.remainingSamples -= series.samples.length;
+      if (!accumulated) {
+        throw new TypeError(
+          'Remote read chunked series did not include labels',
+        );
+      }
+      for (const sample of series.samples) {
+        accumulated.samples.push(sample);
+        sampleCount += 1;
+      }
+    }
     frameCount += 1;
-    if (frameCount > maxRemoteReadFrames || seriesCounts[decoded.queryIndex]! > maxRemoteReadSeries
-      || sampleCount > maxRemoteReadSamples) {
-      throw new RangeError('Remote read streamed response exceeds its frame, series, or sample limit');
+    if (
+      frameCount > maxRemoteReadFrames
+      || sampleCount > maxRemoteReadSamples
+    ) {
+      throw new RangeError(
+        'Remote read streamed response exceeds its frame, '
+        + 'series, or sample limit',
+      );
     }
   }
-  return Object.freeze(results.map((series) => Object.freeze(series)));
+  return Object.freeze(seriesByQuery.map((seriesMap) => Object.freeze(
+    [...seriesMap.values()].map((series) => Object.freeze({
+      labels: series.labels,
+      samples: Object.freeze(
+        series.samples.sort((left, right) => left.timestamp - right.timestamp),
+      ),
+    })),
+  )));
 }
 
 export function decodeRemoteReadResponse(
@@ -267,6 +422,11 @@ export function decodeRemoteReadResponse(
   reservePreparedQueryBytes?: (byteLength: number) => () => void,
   onSampleDecoded?: (sample: Sample) => void,
 ): RemoteReadQueryResults {
+  if (body.length > MAX_REMOTE_READ_RESPONSE_BYTES) {
+    throw new RangeError(
+      `Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} bytes`,
+    );
+  }
   if (!Number.isSafeInteger(queryCount) || queryCount < 0 || queryCount > maxQueriesPerRequest) {
     throw new RangeError('Remote read response query count is invalid');
   }

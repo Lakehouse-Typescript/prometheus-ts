@@ -57,63 +57,143 @@ export function durationExpressionToMilliseconds(
   return milliseconds;
 }
 
+function resolveSelectorDurations(
+  expression: SelectorExpression,
+  window: DurationEvaluationWindow,
+): SelectorExpression {
+  if (
+    expression.rangeExpression === undefined &&
+    expression.offsetExpression === undefined
+  ) {
+    return expression;
+  }
+  const rangeMs =
+    expression.rangeExpression === undefined
+      ? expression.rangeMs
+      : durationExpressionToMilliseconds(
+          expression.rangeExpression,
+          window,
+          'Range selector duration',
+          true,
+        );
+  const offsetMs =
+    expression.offsetExpression === undefined
+      ? expression.offsetMs
+      : durationExpressionToMilliseconds(
+          expression.offsetExpression,
+          window,
+          'Offset duration',
+          false,
+        );
+  return {
+    kind: 'selector',
+    matchers: expression.matchers,
+    ...(rangeMs === undefined ? {} : { rangeMs }),
+    ...(expression.rangeModifier === undefined
+      ? {}
+      : { rangeModifier: expression.rangeModifier }),
+    offsetMs,
+    ...(expression.at === undefined ? {} : { at: expression.at }),
+  };
+}
+
+function resolveSubqueryDurations(
+  expression: Extract<Expression, { kind: 'subquery' }>,
+  window: DurationEvaluationWindow,
+): Extract<Expression, { kind: 'subquery' }> {
+  const rangeMs =
+    expression.rangeExpression === undefined
+      ? expression.rangeMs
+      : durationExpressionToMilliseconds(
+          expression.rangeExpression,
+          window,
+          'Subquery range',
+          true,
+        );
+  const stepMs =
+    expression.stepExpression === undefined
+      ? expression.stepMs
+      : durationExpressionToMilliseconds(
+          expression.stepExpression,
+          window,
+          'Subquery resolution',
+          true,
+        );
+  const offsetMs =
+    expression.offsetExpression === undefined
+      ? expression.offsetMs
+      : durationExpressionToMilliseconds(
+          expression.offsetExpression,
+          window,
+          'Offset duration',
+          false,
+        );
+  const resolvedExpression = resolveExpressionDurations(
+    expression.expression,
+    window,
+  );
+  if (
+    expression.rangeExpression === undefined &&
+    expression.stepExpression === undefined &&
+    expression.offsetExpression === undefined &&
+    resolvedExpression === expression.expression
+  ) {
+    return expression;
+  }
+  return {
+    kind: 'subquery',
+    expression: resolvedExpression,
+    rangeMs,
+    ...(stepMs === undefined ? {} : { stepMs }),
+    offsetMs,
+    ...(expression.at === undefined ? {} : { at: expression.at }),
+  };
+}
+
 export function resolveExpressionDurations(
   expression: Expression,
   window: DurationEvaluationWindow,
 ): Expression {
   switch (expression.kind) {
-    case 'selector': {
-      const rangeMs = expression.rangeExpression === undefined
-        ? expression.rangeMs
-        : durationExpressionToMilliseconds(expression.rangeExpression, window, 'Range selector duration', true);
-      const offsetMs = expression.offsetExpression === undefined
-        ? expression.offsetMs
-        : durationExpressionToMilliseconds(expression.offsetExpression, window, 'Offset duration', false);
-      return {
-        kind: 'selector',
-        matchers: expression.matchers,
-        ...(rangeMs === undefined ? {} : { rangeMs }),
-        ...(expression.rangeModifier === undefined ? {} : { rangeModifier: expression.rangeModifier }),
-        offsetMs,
-        ...(expression.at === undefined ? {} : { at: expression.at }),
-      };
+    case 'selector': return resolveSelectorDurations(expression, window);
+    case 'subquery': return resolveSubqueryDurations(expression, window);
+    case 'unary': {
+      const inner = resolveExpressionDurations(expression.expression, window);
+      return inner === expression.expression
+        ? expression
+        : { ...expression, expression: inner };
     }
-    case 'subquery': {
-      const rangeMs = expression.rangeExpression === undefined
-        ? expression.rangeMs
-        : durationExpressionToMilliseconds(expression.rangeExpression, window, 'Subquery range', true);
-      const stepMs = expression.stepExpression === undefined
-        ? expression.stepMs
-        : durationExpressionToMilliseconds(expression.stepExpression, window, 'Subquery resolution', true);
-      const offsetMs = expression.offsetExpression === undefined
-        ? expression.offsetMs
-        : durationExpressionToMilliseconds(expression.offsetExpression, window, 'Offset duration', false);
-      return {
-        kind: 'subquery',
-        expression: resolveExpressionDurations(expression.expression, window),
-        rangeMs,
-        ...(stepMs === undefined ? {} : { stepMs }),
-        offsetMs,
-        ...(expression.at === undefined ? {} : { at: expression.at }),
-      };
+    case 'binary': {
+      const left = resolveExpressionDurations(expression.left, window);
+      const right = resolveExpressionDurations(expression.right, window);
+      return left === expression.left && right === expression.right
+        ? expression
+        : { ...expression, left, right };
     }
-    case 'unary': return { ...expression, expression: resolveExpressionDurations(expression.expression, window) };
-    case 'binary': return {
-      ...expression,
-      left: resolveExpressionDurations(expression.left, window),
-      right: resolveExpressionDurations(expression.right, window),
-    };
-    case 'aggregate': return {
-      ...expression,
-      expression: resolveExpressionDurations(expression.expression, window),
-      ...(expression.parameter === undefined
-        ? {}
-        : { parameter: resolveExpressionDurations(expression.parameter, window) }),
-    };
-    case 'call': return {
-      ...expression,
-      arguments: expression.arguments.map((argument) => resolveExpressionDurations(argument, window)),
-    };
+    case 'aggregate': {
+      const inner = resolveExpressionDurations(expression.expression, window);
+      const parameter = expression.parameter === undefined
+        ? undefined
+        : resolveExpressionDurations(expression.parameter, window);
+      return inner === expression.expression &&
+        parameter === expression.parameter
+        ? expression
+        : {
+            ...expression,
+            expression: inner,
+            ...(parameter === undefined ? {} : { parameter }),
+          };
+    }
+    case 'call': {
+      const args = expression.arguments.map((argument) =>
+        resolveExpressionDurations(argument, window),
+      );
+      return args.every(
+        (argument, index) => argument === expression.arguments[index],
+      )
+        ? expression
+        : { ...expression, arguments: args };
+    }
     case 'number':
     case 'string': return expression;
   }

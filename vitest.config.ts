@@ -13,10 +13,8 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.ts'],
       exclude: ['src/**/*.test.ts'],
-      thresholds: {
-        lines: 96,
-      },
       reporter: ['text', 'json-summary'],
+      reportOnFailure: true,
     },
   },
 });

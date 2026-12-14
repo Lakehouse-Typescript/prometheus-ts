@@ -10,7 +10,6 @@ import {
 import { sortCooperatively } from '../../../util/sort.js';
 import type { DeletionMatcherGroup, DeletionMatcherRange } from '../options.js';
 import {
-  seriesTimestampKey,
   blockTimeRange,
   type PrometheusBlockIntervalEntry,
   isBlockAlignedToBase,
@@ -19,6 +18,7 @@ import {
 } from '../compaction-helpers.js';
 import { PrometheusBlockIntervalIndex } from '../block-interval.js';
 import type { BlockCompactionState } from '../compaction-state.js';
+import { CompactionSnapshotIndex } from '../compaction-snapshot-index.js';
 
 export class DatabaseCompactPlanningService {
   constructor(private readonly runtime: DatabaseCompactPlanningContext) {}
@@ -44,23 +44,30 @@ export class DatabaseCompactPlanningService {
     } finally {
       snapshotGate.release();
     }
-    const walSampleIndexByKeyAtSnapshot = new Map<bigint, number | undefined>();
+    const walSampleIndexByKeyAtSnapshot = new CompactionSnapshotIndex(
+      walSamplesReference,
+      walSamplesSnapshotLength,
+      (seriesId, timestamp) => {
+        const labels = walSamplesReference.labelsForSeriesId(seriesId);
+        if (!labels) {
+          throw new Error(`Missing TSDB head labels for series ${seriesId}`);
+        }
+        return this.runtime.storageState.isDeletedAt(timestamp, labels);
+      },
+    );
     const compactionSampleIndexes: number[] = [];
     for (let sampleIndex = 0; sampleIndex < walSamplesSnapshotLength; sampleIndex += 1) {
       const seriesId = walSamplesReference.seriesIdAt(sampleIndex);
       if (seriesId === undefined) {throw new Error(`Missing TSDB head series ID for sample ${sampleIndex}`);}
       const timestamp = walSamplesReference.timestampAt(sampleIndex)!;
-      const labels = walSamplesReference.labelsForSeriesId(seriesId);
-      if (!labels) {throw new Error(`Missing TSDB head labels for series ${seriesId}`);}
-      const key = seriesTimestampKey(seriesId, timestamp);
-      const previousIndex = walSampleIndexByKeyAtSnapshot.get(key);
-      if (walSampleIndexByKeyAtSnapshot.has(key)) {
-        if (previousIndex !== undefined) {compactionSampleIndexes[previousIndex] = sampleIndex;}
-      } else if (this.runtime.storageState.isDeletedAt(timestamp, labels)) {
-        walSampleIndexByKeyAtSnapshot.set(key, undefined);
-      } else {
-        walSampleIndexByKeyAtSnapshot.set(key, compactionSampleIndexes.length);
-        compactionSampleIndexes.push(sampleIndex);
+      const previousSlot = walSampleIndexByKeyAtSnapshot.record(
+        seriesId,
+        timestamp,
+        sampleIndex,
+        compactionSampleIndexes,
+      );
+      if (previousSlot !== undefined && previousSlot !== null) {
+        compactionSampleIndexes[previousSlot] = sampleIndex;
       }
       if (shouldYield()) {await yieldToEventLoop();}
     }
@@ -82,7 +89,6 @@ export class DatabaseCompactPlanningService {
       deletionMatcherGroups: [],
       blockUlidsBySampleKey: new Map(),
       blocksBeingRewritten: new Set(),
-      sourceBlockUlidsByRewrittenSampleKey: new Map(),
       candidates: new Map(),
       retentionCutoff: undefined,
       effectiveRetentionCutoff: undefined,

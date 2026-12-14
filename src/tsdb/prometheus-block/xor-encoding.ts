@@ -5,6 +5,9 @@ import { leadingZeros, trailingZeros } from '../xor-bits.js';
 import { crockfordBase32, staleNaNBits, PROMETHEUS_MAX_CHUNK_SAMPLES, maxPrometheusHistogramChunkBytes } from './index-cache.js';
 import { BitWriter, encodeVarint, encodeUvarint } from './binary-format.js';
 
+const floatBitsBuffer = new ArrayBuffer(8);
+const floatBitsView = new DataView(floatBitsBuffer);
+
 export function makeUlid(timestamp: number): string {
   if (!Number.isSafeInteger(timestamp) || timestamp < 0 || timestamp >= 2 ** 48) {
     throw new RangeError('Block creation time must fit the ULID timestamp range');
@@ -22,9 +25,8 @@ export function makeUlid(timestamp: number): string {
 
 export function floatBits(sample: FloatSample): bigint {
   if (sample.stale) {return staleNaNBits;}
-  const bytes = Buffer.allocUnsafe(8);
-  bytes.writeDoubleBE(sample.value);
-  return bytes.readBigUInt64BE();
+  floatBitsView.setFloat64(0, sample.value, false);
+  return floatBitsView.getBigUint64(0, false);
 }
 
 export function inXorDeltaRange(value: bigint, bits: number): boolean {

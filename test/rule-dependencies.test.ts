@@ -52,9 +52,9 @@ describe('rule evaluation dependency batches', () => {
     ]);
   });
 
-  test('allows configured UTF-8 identifiers while preserving the default parser rules', () => {
+  test('accepts unquoted UTF-8 identifiers in rule expressions', () => {
     const rules = [recording('café:rate', 'café_total')];
-    expect(() => planRuleEvaluationBatches(rules)).toThrow('Unexpected character');
+    expect(planRuleEvaluationBatches(rules)).toEqual([[0]]);
     expect(planRuleEvaluationBatches(rules, true)).toEqual([[0]]);
   });
 

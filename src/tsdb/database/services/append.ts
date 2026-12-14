@@ -34,10 +34,16 @@ appendWithData(
     metadataSource: MetricMetadataSource = 'remote_write',
   ): Promise<number> {
     if (this.runtime.state.closed) {return Promise.reject(new Error('TSDB is closed'));}
+    if (this.runtime.state.compactionCommitRecoveryRequired) {
+      return Promise.reject(new Error('TSDB compaction recovery is required before accepting writes'));
+    }
     const sampleInputs = samples.slice();
     const exemplarInputs = exemplars.slice();
     const metadataInputs = metadata.slice();
     const operation = this.runtime.state.appendQueue.then(async () => {
+      if (this.runtime.state.compactionCommitRecoveryRequired) {
+        throw new Error('TSDB compaction recovery is required before accepting writes');
+      }
       const validated = await this.validateAppendInputs(sampleInputs, exemplarInputs, metadataInputs, metadataSource);
       const accepted = await this.runtime.headInsert.validateBatch(validated.samples);
       const acceptedExemplars = await this.filterAcceptedExemplars(validated.exemplars);

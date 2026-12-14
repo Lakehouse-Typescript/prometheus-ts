@@ -624,9 +624,13 @@ describe('Prometheus configuration schema', () => {
   });
 
   test('parses OAuth grants, proxy settings, TLS, and custom HTTP headers', () => {
-    const scrape = (http_config: unknown) => parsePrometheusConfig({ scrape_configs: [{
-      job_name: 'authenticated', static_configs: [{ targets: ['metrics.example:9100'] }], http_config,
-    }] }).scrapeConfigs[0]?.httpConfig;
+    const scrape = (httpConfig: unknown) => parsePrometheusConfig({
+      scrape_configs: [{
+        job_name: 'authenticated',
+        static_configs: [{ targets: ['metrics.example:9100'] }],
+        http_config: httpConfig,
+      }],
+    }).scrapeConfigs[0]?.httpConfig;
     const clientCredentials = scrape({
       oauth2: {
         client_id: 'scraper', client_secret_file: '/run/secrets/oauth-secret',
@@ -705,9 +709,13 @@ describe('Prometheus configuration schema', () => {
   });
 
   test('rejects invalid OAuth, proxy, TLS, and custom header configurations', () => {
-    const scrape = (http_config: unknown) => parsePrometheusConfig({ scrape_configs: [{
-      job_name: 'invalid', static_configs: [{ targets: ['metrics.example:9100'] }], http_config,
-    }] });
+    const scrape = (httpConfig: unknown) => parsePrometheusConfig({
+      scrape_configs: [{
+        job_name: 'invalid',
+        static_configs: [{ targets: ['metrics.example:9100'] }],
+        http_config: httpConfig,
+      }],
+    });
     const validOAuth = { client_id: 'scraper', token_url: 'https://auth.example/token' };
     const invalid: readonly Readonly<{ config: unknown; message: string }>[] = [
       { config: { oauth2: { ...validOAuth, grant_type: 'password' } }, message: 'grant_type must be client_credentials' },

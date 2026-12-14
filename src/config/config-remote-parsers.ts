@@ -4,9 +4,13 @@ import { parseDuration } from "../util/duration.js";
 import { type AlertmanagerConfig, type RemoteWriteQueueConfig, type RemoteWriteConfig, type RemoteReadConfig, type OtlpTranslationStrategy, type OtlpConfig } from './config-runtime-types.js';
 import { defaultConfig } from './config-source-state.js';
 import { asRecord, asString, asBoolean, parseLabelMap, rejectUnsupportedKeys, optionalProperty } from './config-basic-parsers.js';
-import { parseHttpClientConfigFromRecord, parseHttpClientConfig } from './config-http-parsers.js';
+import {
+  httpClientConfigKeys,
+  inlineHttpClientConfigFields,
+  parseHttpClientConfigFromRecord,
+} from './config-http-parsers.js';
 import { parseStaticConfigs } from './config-static-discovery-parsers.js';
-import { parseServiceDiscoveryConfigs } from './config-consul-kubernetes-parsers.js';
+import { parseServiceDiscoveryConfigs, serviceDiscoveryConfigKeys } from './config-consul-kubernetes-parsers.js';
 
 export function parseAlertmanagerConfigs(value: unknown): readonly AlertmanagerConfig[] {
   if (value === undefined) {return [];}
@@ -14,6 +18,10 @@ export function parseAlertmanagerConfigs(value: unknown): readonly AlertmanagerC
   return Object.freeze(value.map((input, index): AlertmanagerConfig => {
     const context = `alerting.alertmanagers[${index}]`;
     const record = asRecord(input, context);
+    rejectUnsupportedKeys(record, [
+      'api_version', 'path_prefix', 'scheme', 'timeout', 'http_config', 'static_configs', 'relabel_configs',
+      ...serviceDiscoveryConfigKeys, ...httpClientConfigKeys,
+    ], context);
     const apiVersion = record.api_version ?? 'v2';
     if (apiVersion !== 'v2') {throw new TypeError(`${context}.api_version must be v2`);}
     const scheme = record.scheme ?? 'http';
@@ -31,12 +39,22 @@ export function parseAlertmanagerConfigs(value: unknown): readonly AlertmanagerC
 
     const configName = `alertmanagers[${index}]`;
     const staticConfigs = parseStaticConfigs(record.static_configs, configName, 'alerting', true);
+    const inlineHttpConfig = inlineHttpClientConfigFields(record);
+    if (record.http_config !== undefined && Object.keys(inlineHttpConfig).length > 0) {
+      throw new TypeError(`${context}.http_config cannot be combined with top-level HTTP client settings`);
+    }
+    const httpConfig = parseHttpClientConfigFromRecord(
+      record,
+      inlineHttpConfig,
+      `${context}.http_config`,
+      context,
+    );
     return Object.freeze({
       apiVersion,
       pathPrefix,
       scheme,
       timeoutMs,
-      ...(record.http_config === undefined ? {} : { httpConfig: parseHttpClientConfig(record.http_config, `${context}.http_config`) }),
+      ...(httpConfig === undefined ? {} : { httpConfig }),
       staticConfigs: Object.freeze(staticConfigs),
       relabelConfigs: parseRelabelConfigs(record.relabel_configs, `${context}.relabel_configs`),
       ...parseServiceDiscoveryConfigs(record, configName, 'alerting'),
@@ -45,12 +63,20 @@ export function parseAlertmanagerConfigs(value: unknown): readonly AlertmanagerC
 }
 
 export const DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES = 16_777_216;
+export const DEFAULT_REMOTE_WRITE_MAX_IN_FLIGHT_BYTES = 67_108_864;
 
 export const defaultRemoteWriteQueueConfig: RemoteWriteQueueConfig = Object.freeze({
+  minShards: 1,
+  maxShards: 50,
+  retryOnHttp429: false,
   capacity: 10_000,
   maxMemoryBytes: DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES,
+  maxInFlightBytes: DEFAULT_REMOTE_WRITE_MAX_IN_FLIGHT_BYTES,
   maxDiskBytes: 1_073_741_824,
   maxSamplesPerSend: 2_000,
+  batchSendDeadlineMs: 5_000,
+  sampleAgeLimitMs: 0,
+  shardByLabels: Object.freeze([]),
   minBackoffMs: 30,
   maxBackoffMs: 5_000,
 });
@@ -106,7 +132,7 @@ export function parseRemoteReadConfigs(value: unknown): readonly RemoteReadConfi
     const record = asRecord(input, context);
     rejectUnsupportedKeys(record, [
       'name', 'url', 'required_matchers', 'remote_timeout', 'headers', 'read_recent',
-      'filter_external_labels', 'http_config',
+      'filter_external_labels', 'http_config', ...httpClientConfigKeys,
     ], context);
     const name = record.name === undefined ? undefined : asString(record.name, `${context}.name`);
     if (name !== undefined && names.has(name)) {throw new TypeError(`Duplicate remote read name ${JSON.stringify(name)}`);}
@@ -131,9 +157,16 @@ export function parseRemoteReadConfigs(value: unknown): readonly RemoteReadConfi
     if (timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
       throw new RangeError(`${context}.remote_timeout must be positive and no more than 2147483647ms`);
     }
-    const httpConfig = record.http_config === undefined
-      ? undefined
-      : parseHttpClientConfig(record.http_config, `${context}.http_config`);
+    const inlineHttpConfig = inlineHttpClientConfigFields(record);
+    if (record.http_config !== undefined && Object.keys(inlineHttpConfig).length > 0) {
+      throw new TypeError(`${context}.http_config cannot be combined with top-level HTTP client settings`);
+    }
+    const httpConfig = parseHttpClientConfigFromRecord(
+      record,
+      inlineHttpConfig,
+      `${context}.http_config`,
+      context,
+    );
     if (httpConfig?.tlsConfig && parsedUrl.protocol !== 'https:') {
       throw new TypeError(`${context}.http_config.tls_config requires an https URL`);
     }
@@ -226,7 +259,9 @@ export function parseRemoteWriteQueueConfig(value: unknown, context: string): Re
   if (value === undefined) {return defaultRemoteWriteQueueConfig;}
   const record = asRecord(value, context);
   rejectUnsupportedKeys(record, [
-    'capacity', 'max_memory_bytes', 'max_disk_bytes', 'max_samples_per_send', 'min_backoff', 'max_backoff',
+    'min_shards', 'max_shards', 'retry_on_http_429', 'capacity',
+    'max_memory_bytes', 'max_in_flight_bytes', 'max_disk_bytes',
+    'max_samples_per_send', 'batch_send_deadline', 'sample_age_limit', 'shard_by_labels', 'min_backoff', 'max_backoff',
   ], context);
   const integer = (key: string, fallback: number): number => {
     const candidate = record[key] ?? fallback;
@@ -242,17 +277,61 @@ export function parseRemoteWriteQueueConfig(value: unknown, context: string): Re
     if (milliseconds <= 0) {throw new RangeError(`${context}.${key} must be positive`);}
     return milliseconds;
   };
+  const nonNegativeDuration = (key: string, fallback: number): number => {
+    const milliseconds = record[key] === undefined
+      ? fallback
+      : parseDuration(asString(record[key], `${context}.${key}`));
+    if (milliseconds < 0) {throw new RangeError(`${context}.${key} must not be negative`);}
+    return milliseconds;
+  };
   const minBackoffMs = duration('min_backoff', defaultRemoteWriteQueueConfig.minBackoffMs);
   const maxBackoffMs = duration('max_backoff', defaultRemoteWriteQueueConfig.maxBackoffMs);
   if (minBackoffMs > maxBackoffMs) {throw new RangeError(`${context}.min_backoff must not exceed max_backoff`);}
+  const maxShards = integer('max_shards', defaultRemoteWriteQueueConfig.maxShards!);
+  if (maxShards > 256) {throw new RangeError(`${context}.max_shards must not exceed 256`);}
+  const minShards = integer('min_shards', defaultRemoteWriteQueueConfig.minShards!);
+  if (minShards > maxShards) {throw new RangeError(`${context}.min_shards must not exceed max_shards`);}
+  const shardByLabelsValue = record.shard_by_labels;
+  if (shardByLabelsValue !== undefined && !Array.isArray(shardByLabelsValue)) {
+    throw new TypeError(`${context}.shard_by_labels must be a sequence`);
+  }
+  const shardByLabels = (shardByLabelsValue ?? []).map((entry, index) => {
+    const name = asString(entry, `${context}.shard_by_labels[${index}]`);
+    validateLabelName(name);
+    return name;
+  });
+  const seenShardByLabels = new Set<string>();
+  for (const name of shardByLabels) {
+    if (seenShardByLabels.has(name)) {
+      throw new TypeError(`${context}.shard_by_labels contains duplicate label name ${JSON.stringify(name)}`);
+    }
+    seenShardByLabels.add(name);
+  }
+  shardByLabels.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
   return Object.freeze({
+    minShards,
+    maxShards,
+    retryOnHttp429: asBoolean(record.retry_on_http_429, defaultRemoteWriteQueueConfig.retryOnHttp429, `${context}.retry_on_http_429`),
     capacity: integer('capacity', defaultRemoteWriteQueueConfig.capacity),
     maxMemoryBytes: integer(
       'max_memory_bytes',
       defaultRemoteWriteQueueConfig.maxMemoryBytes ?? DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES,
     ),
+    maxInFlightBytes: integer(
+      'max_in_flight_bytes',
+      defaultRemoteWriteQueueConfig.maxInFlightBytes ?? DEFAULT_REMOTE_WRITE_MAX_IN_FLIGHT_BYTES,
+    ),
     maxDiskBytes: integer('max_disk_bytes', defaultRemoteWriteQueueConfig.maxDiskBytes),
     maxSamplesPerSend: integer('max_samples_per_send', defaultRemoteWriteQueueConfig.maxSamplesPerSend),
+    batchSendDeadlineMs: duration(
+      'batch_send_deadline',
+      defaultRemoteWriteQueueConfig.batchSendDeadlineMs!,
+    ),
+    sampleAgeLimitMs: nonNegativeDuration(
+      'sample_age_limit',
+      defaultRemoteWriteQueueConfig.sampleAgeLimitMs!,
+    ),
+    shardByLabels: Object.freeze(shardByLabels),
     minBackoffMs,
     maxBackoffMs,
   });
@@ -316,12 +395,9 @@ function parseRemoteWriteSettings(record: Record<string, unknown>, context: stri
 }
 
 function parseRemoteWriteHttpConfig(record: Record<string, unknown>, context: string, protocol: string) {
-  const httpKeys = ['basic_auth', 'authorization', 'bearer_token', 'bearer_token_file', 'tls_config'];
-  const directHttpConfig = Object.fromEntries(httpKeys
-    .filter((key) => record[key] !== undefined)
-    .map((key) => [key, record[key]]));
+  const directHttpConfig = inlineHttpClientConfigFields(record);
   if (record.http_config !== undefined && Object.keys(directHttpConfig).length > 0) {
-    throw new TypeError(`${context}.http_config cannot be combined with top-level HTTP authentication or TLS settings`);
+    throw new TypeError(`${context}.http_config cannot be combined with top-level HTTP client settings`);
   }
   const httpConfig = parseHttpClientConfigFromRecord(
     record,
@@ -346,7 +422,7 @@ function parseRemoteWriteConfig(
   rejectUnsupportedKeys(record, [
     'name', 'url', 'remote_timeout', 'protobuf_message', 'mode', 'send_exemplars',
     'send_native_histograms', 'convert_nhcb_to_classic', 'write_relabel_configs', 'queue_config', 'headers',
-    'http_config', 'basic_auth', 'authorization', 'bearer_token', 'bearer_token_file', 'tls_config', 'metadata_config',
+    'http_config', 'metadata_config', ...httpClientConfigKeys,
   ], context);
   const identity = parseRemoteWriteIdentity(record, context, names, identities);
   const settings = parseRemoteWriteSettings(record, context);

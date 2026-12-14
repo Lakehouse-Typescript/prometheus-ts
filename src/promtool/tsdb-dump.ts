@@ -26,6 +26,41 @@ export type TsdbDumpData = Readonly<{
   metadata: readonly StoredMetricMetadata[];
 }>;
 
+const legacyLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
+const legacyMetricName = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/u;
+
+function requireOpenMetrics1MetricName(name: string): string {
+  if (!legacyMetricName.test(name)) {
+    throw new TypeError(
+      `OpenMetrics 1.0 cannot represent metric name ${JSON.stringify(name)}; `
+      + 'use --enable-feature=openmetrics2',
+    );
+  }
+  return name;
+}
+
+function requireOpenMetrics1LabelName(name: string): string {
+  if (!legacyLabelName.test(name)) {
+    throw new TypeError(
+      `OpenMetrics 1.0 cannot represent label name ${JSON.stringify(name)}; `
+      + 'use --enable-feature=openmetrics2',
+    );
+  }
+  return name;
+}
+
+function encodeLabelName(name: string): string {
+  return legacyLabelName.test(name) ? name : quoteTextString(name);
+}
+
+function quoteTextString(value: string): string {
+  const escaped = value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\n');
+  return `"${escaped}"`;
+}
+
 function parseSelector(source: string, allowUnquotedUTF8Names: boolean): readonly LabelMatcher[] {
   const expression = parsePromQL(source, { allowUnquotedUTF8Names });
   if (expression.kind !== 'selector' || expression.rangeMs !== undefined || expression.offsetMs !== 0
@@ -107,7 +142,10 @@ export async function readTsdbDumpSeries(options: TsdbDumpOptions = {}): Promise
 }
 
 function formatLabels(labels: TimeSeries['labels']): string {
-  return `{${labels.map(({ name, value }) => `${name}=${JSON.stringify(value)}`).join(',')}}`;
+  const entries = labels.map(({ name, value }) => {
+    return `${encodeLabelName(name)}=${quoteTextString(value)}`;
+  });
+  return `{${entries.join(',')}}`;
 }
 
 function formatHistogram(sample: Extract<Sample, { kind: 'histogram' }>): string {
@@ -149,8 +187,14 @@ function openMetricsTimestamp(timestampMs: number): string {
 function openMetricsLabels(labels: TimeSeries['labels']): string {
   const metricName = labels.find(({ name }) => name === '__name__')?.value;
   if (metricName === undefined) {return '';}
+  requireOpenMetrics1MetricName(metricName);
   const others = labels.filter(({ name }) => name !== '__name__');
-  return `${metricName}${others.length > 0 ? `{${others.map(({ name, value }) => `${name}=${JSON.stringify(value)}`).join(',')}}` : ''}`;
+  if (others.length === 0) {return metricName;}
+  const labelSet = others
+    .map(({ name, value }) =>
+      `${requireOpenMetrics1LabelName(name)}=${quoteTextString(value)}`)
+    .join(',');
+  return `${metricName}{${labelSet}}`;
 }
 
 function openMetricsHelp(help: string): string {
@@ -158,7 +202,9 @@ function openMetricsHelp(help: string): string {
 }
 
 function exemplarText(exemplar: Exemplar): string {
-  const labels = exemplar.labels.map(({ name, value }) => `${name}=${JSON.stringify(value)}`).join(',');
+  const labels = exemplar.labels.map(({ name, value }) =>
+    `${requireOpenMetrics1LabelName(name)}=${quoteTextString(value)}`)
+    .join(',');
   return ` # {${labels}} ${formatPrometheusFloat(exemplar.value)} ${openMetricsTimestamp(exemplar.timestamp)}`;
 }
 
@@ -194,9 +240,14 @@ function assignExemplars(series: TimeSeries, exemplars: readonly Exemplar[]): Re
 export function formatTsdbDumpOpenMetrics(data: TsdbDumpData): string {
   const lines: string[] = [];
   for (const { metadata } of data.metadata) {
-    if (metadata.help.length > 0) {lines.push(`# HELP ${metadata.metricFamilyName} ${openMetricsHelp(metadata.help)}`);}
-    lines.push(`# TYPE ${metadata.metricFamilyName} ${metadata.type}`);
-    if (metadata.unit.length > 0) {lines.push(`# UNIT ${metadata.metricFamilyName} ${metadata.unit}`);}
+    const name = requireOpenMetrics1MetricName(metadata.metricFamilyName);
+    if (metadata.help.length > 0) {
+      lines.push(`# HELP ${name} ${openMetricsHelp(metadata.help)}`);
+    }
+    lines.push(`# TYPE ${name} ${metadata.type}`);
+    if (metadata.unit.length > 0) {
+      lines.push(`# UNIT ${name} ${metadata.unit}`);
+    }
   }
   const exemplarsBySeries = new Map<string, Exemplar[]>();
   for (const exemplar of data.exemplars) {

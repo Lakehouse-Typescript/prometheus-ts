@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { errorResponse, sendJson, sendText, statusResponse } from './http-response.js';
 import { agentEndpoints } from './http.js';
 import { parameters, parseBooleanParameter, parseRequiredMatcherSets } from './http-query-utils.js';
-import { parseTimestamp } from '../util/duration.js';
+import { badRequest, parseHttpTimestamp } from './http-errors.js';
 import type { HttpCoreRequest } from './http-core-types.js';
 
 export async function handleCoreRequestGate(context: HttpCoreRequest): Promise<boolean> {
@@ -97,10 +97,10 @@ async function handleOpenApi(context: HttpCoreRequest): Promise<boolean> {
   if (url.pathname !== '/api/v1/openapi.yaml') {return false;}
   if (request.method !== 'GET') {sendText(response, 405, 'Method not allowed'); return true;}
   const versions = url.searchParams.getAll('openapi_version');
-  if (versions.length > 1) {throw new TypeError('The openapi_version parameter may only be specified once');}
+  if (versions.length > 1) {throw badRequest('The openapi_version parameter may only be specified once');}
   const version = versions[0];
   if (version !== undefined && version !== '3.1' && version !== '3.2') {
-    throw new TypeError('The openapi_version parameter must be 3.1 or 3.2');
+    throw badRequest('The openapi_version parameter must be 3.1 or 3.2');
   }
   const specification = await readFile(new URL('../../docs/openapi.yaml', import.meta.url), 'utf8');
   const document = (version === '3.2'
@@ -119,9 +119,9 @@ async function handleAdminTsdb(context: HttpCoreRequest, adminEndpoint: boolean)
   const params = await parameters(request, url);
   if (url.pathname === '/api/v1/admin/tsdb/snapshot') {
     const values = params.getAll('skip_head');
-    if (values.length > 1) {throw new TypeError('skip_head may only be specified once');}
+    if (values.length > 1) {throw badRequest('skip_head may only be specified once');}
     const value = values[0];
-    if ([...params.keys()].some((name) => name !== 'skip_head')) {throw new TypeError('Unknown snapshot parameter');}
+    if ([...params.keys()].some((name) => name !== 'skip_head')) {throw badRequest('Unknown snapshot parameter');}
     const snapshot = await options.database.snapshot({
       skipHead: value === undefined ? false : parseBooleanParameter(value, 'skip_head'),
     });
@@ -132,7 +132,7 @@ async function handleAdminTsdb(context: HttpCoreRequest, adminEndpoint: boolean)
     await deleteSeries(context, params);
     return true;
   }
-  if (params.size > 0) {throw new TypeError('clean_tombstones does not accept parameters');}
+  if (params.size > 0) {throw badRequest('clean_tombstones does not accept parameters');}
   await options.database.cleanTombstones();
   response.writeHead(204, { 'cache-control': 'no-store' });
   response.end();
@@ -142,10 +142,10 @@ async function handleAdminTsdb(context: HttpCoreRequest, adminEndpoint: boolean)
 async function deleteSeries(context: HttpCoreRequest, params: URLSearchParams): Promise<void> {
   const { options, response } = context;
   const matchers = parseRequiredMatcherSets(params, options.queryEngine.enableUnquotedUTF8Names);
-  const start = params.has('start') ? parseTimestamp(params.get('start')!) : Number.MIN_SAFE_INTEGER;
-  const end = params.has('end') ? parseTimestamp(params.get('end')!) : Number.MAX_SAFE_INTEGER;
+  const start = params.has('start') ? parseHttpTimestamp(params.get('start')!) : Number.MIN_SAFE_INTEGER;
+  const end = params.has('end') ? parseHttpTimestamp(params.get('end')!) : Number.MAX_SAFE_INTEGER;
   if ([...params.keys()].some((name) => name !== 'match[]' && name !== 'start' && name !== 'end')) {
-    throw new TypeError('Unknown delete_series parameter');
+    throw badRequest('Unknown delete_series parameter');
   }
   await options.database.deleteSeries({ matchers, start, end });
   response.writeHead(204, { 'cache-control': 'no-store' });

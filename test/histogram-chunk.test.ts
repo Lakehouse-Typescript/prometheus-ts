@@ -4,6 +4,7 @@ import { createNativeHistogramSample, type NativeHistogramSample } from '../src/
 import {
   decodeNativeHistogramChunk,
   encodeNativeHistogramChunk,
+  encodeNativeHistogramSamplesChunk,
 } from '../src/tsdb/histogram-chunk.js';
 
 const labels = normalizeLabels([{ name: '__name__', value: 'latency' }, { name: 'job', value: 'api' }]);
@@ -51,6 +52,15 @@ function floatSample(startTimestamp?: number, stale = false): NativeHistogramSam
       counterResetHint: 'gauge',
     },
   });
+}
+
+function floatSampleAt(
+  base: NativeHistogramSample,
+  timestamp: number,
+  stale = false,
+): NativeHistogramSample {
+  const sample = stale ? floatSample(undefined, true) : base;
+  return createNativeHistogramSample({ ...sample, timestamp });
 }
 
 function roundTrip(sample: NativeHistogramSample) {
@@ -445,6 +455,282 @@ describe('native histogram chunk codec', () => {
     const floatRoundTrip = roundTrip(float);
     expect(floatRoundTrip.encoded.encoding).toBe(6);
     expect(floatRoundTrip.decoded[0]?.startTimestamp).toBe(float.startTimestamp);
+  });
+
+  test('encodes multi-sample integer, float, stale, and changing start-time sequences', () => {
+    const integerBase = integerSample();
+    const integers = [
+      createNativeHistogramSample({
+        ...integerBase,
+        timestamp: 1_000,
+        startTimestamp: 500,
+        histogram: {
+          ...integerBase.histogram,
+          count: 5n,
+          zeroCount: 1n,
+          positiveDeltas: [2n],
+          negativeDeltas: [1n],
+        },
+      }),
+      createNativeHistogramSample({
+        ...integerBase,
+        timestamp: 2_000,
+        startTimestamp: 1_000,
+        histogram: {
+          ...integerBase.histogram,
+          count: 7n,
+          zeroCount: 2n,
+          positiveDeltas: [3n],
+          negativeDeltas: [2n],
+        },
+      }),
+      createNativeHistogramSample({
+        ...integerBase,
+        timestamp: 3_000,
+        startTimestamp: 1_000,
+        histogram: {
+          ...integerBase.histogram,
+          count: 9n,
+          zeroCount: 3n,
+          positiveDeltas: [4n],
+          negativeDeltas: [2n],
+        },
+      }),
+    ];
+    const encodedIntegers = encodeNativeHistogramSamplesChunk(integers);
+    expect(encodedIntegers.encoding).toBe(5);
+    expect(
+      decodeNativeHistogramChunk(
+        encodedIntegers.encoding,
+        encodedIntegers.data,
+        labels,
+      ).map(({ timestamp, startTimestamp }) => [timestamp, startTimestamp]),
+    ).toEqual([
+      [1_000, 500],
+      [2_000, 1_000],
+      [3_000, 1_000],
+    ]);
+
+    const sameStart = integers.map((sample, index) =>
+      createNativeHistogramSample({
+        ...sample,
+        timestamp: (index + 1) * 1_000,
+        startTimestamp: 500,
+      }),
+    );
+    const encodedSameStart = encodeNativeHistogramSamplesChunk(sameStart);
+    expect(
+      decodeNativeHistogramChunk(
+        encodedSameStart.encoding,
+        encodedSameStart.data,
+        labels,
+      ).map(({ startTimestamp }) => startTimestamp),
+    ).toEqual([500, 500, 500]);
+
+    const longSameStart = Array.from({ length: 128 }, (_, index) =>
+      createNativeHistogramSample({
+        ...integerBase,
+        timestamp: 1_000 + index,
+        startTimestamp: 500,
+      }),
+    );
+    const encodedLongSameStart =
+      encodeNativeHistogramSamplesChunk(longSameStart);
+    expect(
+      decodeNativeHistogramChunk(
+        encodedLongSameStart.encoding,
+        encodedLongSameStart.data,
+        labels,
+      ),
+    ).toHaveLength(128);
+
+    const floatBase = floatSample();
+    const floats = [
+      createNativeHistogramSample({
+        ...floatBase,
+        timestamp: 1_000,
+        histogram: {
+          ...floatBase.histogram,
+          count: 3.5,
+          sum: 9.25,
+          positiveCounts: [2.5],
+        },
+      }),
+      createNativeHistogramSample({
+        ...floatBase,
+        timestamp: 2_000,
+        histogram: {
+          ...floatBase.histogram,
+          count: 4.5,
+          sum: 10.25,
+          positiveCounts: [3.5],
+        },
+      }),
+      createNativeHistogramSample({
+        ...floatBase,
+        timestamp: 3_000,
+        histogram: {
+          ...floatBase.histogram,
+          count: 5.5,
+          sum: 11.25,
+          positiveCounts: [4.5],
+        },
+      }),
+    ];
+    const encodedFloats = encodeNativeHistogramSamplesChunk(floats);
+    expect(encodedFloats.encoding).toBe(3);
+    expect(
+      decodeNativeHistogramChunk(
+        encodedFloats.encoding,
+        encodedFloats.data,
+        labels,
+      ).map(({ histogram }) => [
+        histogram.count,
+        histogram.sum,
+        histogram.positiveCounts,
+      ]),
+    ).toEqual([
+      [3.5, 9.25, [2.5]],
+      [4.5, 10.25, [3.5]],
+      [5.5, 11.25, [4.5]],
+    ]);
+
+    const staleChunk = encodeNativeHistogramSamplesChunk([
+      floatSampleAt(floatBase, 1_000),
+      floatSampleAt(floatBase, 2_000, true),
+    ]);
+    const decodedStale = decodeNativeHistogramChunk(
+      staleChunk.encoding,
+      staleChunk.data,
+      labels,
+    );
+    expect(decodedStale).toHaveLength(2);
+    expect(decodedStale[1]).toMatchObject({ stale: true });
+    expect(Number.isNaN(decodedStale[1]?.histogram.sum)).toBe(true);
+
+    const integerStale = createNativeHistogramSample({
+      ...integerBase,
+      timestamp: 2_000,
+      stale: true,
+      histogram: {
+        ...integerBase.histogram,
+        count: 0n,
+        sum: Number.NaN,
+        zeroCount: 0n,
+        positiveSpans: [],
+        negativeSpans: [],
+        positiveDeltas: [],
+        negativeDeltas: [],
+      },
+    });
+    const encodedIntegerStale = encodeNativeHistogramSamplesChunk([
+      createNativeHistogramSample({ ...integerBase, timestamp: 1_000 }),
+      integerStale,
+    ]);
+    expect(
+      decodeNativeHistogramChunk(
+        encodedIntegerStale.encoding,
+        encodedIntegerStale.data,
+        labels,
+      )[1],
+    ).toMatchObject({ stale: true, histogram: { count: 0n, zeroCount: 0n } });
+  });
+
+  test('rejects invalid sample counts and inconsistent histogram sequences', () => {
+    const base = integerSample();
+    const later = (
+      timestamp: number,
+      changes: Partial<NativeHistogramSample> = {},
+    ) =>
+      createNativeHistogramSample({
+        ...base,
+        timestamp,
+        ...changes,
+      });
+    expect(() => encodeNativeHistogramSamplesChunk([])).toThrow(
+      'at least one sample',
+    );
+    expect(() =>
+      encodeNativeHistogramSamplesChunk(
+        new Array<NativeHistogramSample>(0x4000).fill(base),
+      ),
+    ).toThrow('14-bit limit');
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        floatSampleAt(floatSample(), base.timestamp + 1),
+      ]),
+    ).toThrow('same representation and counter reset hint');
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        later(base.timestamp + 1, {
+          histogram: { ...base.histogram, counterResetHint: 'gauge' },
+        }),
+      ]),
+    ).toThrow('same representation and counter reset hint');
+    expect(() => encodeNativeHistogramSamplesChunk([
+      createNativeHistogramSample({ ...base, startTimestamp: 100 }),
+      later(base.timestamp + 1),
+    ])).toThrow('consistently include start timestamps');
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        createNativeHistogramSample({
+          ...base,
+          timestamp: base.timestamp,
+          histogram: { ...base.histogram, count: 7n },
+        }),
+      ]),
+    ).toThrow('strictly increasing');
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        createNativeHistogramSample({
+          ...base,
+          timestamp: base.timestamp + 1,
+          histogram: {
+            ...base.histogram,
+            count: 10n,
+            positiveSpans: [{ offset: 0, length: 2 }],
+            positiveDeltas: [2n, 1n],
+          },
+        }),
+      ]),
+    ).toThrow('consistent bucket layout');
+    const changedLabels = normalizeLabels([
+      { name: '__name__', value: 'other' },
+      { name: 'job', value: 'api' },
+    ]);
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        createNativeHistogramSample({
+          ...base,
+          labels: changedLabels,
+          timestamp: base.timestamp + 1,
+        }),
+      ]),
+    ).toThrow('identical labels');
+    const fewerLabels = normalizeLabels([
+      { name: '__name__', value: 'latency' },
+    ]);
+    expect(() =>
+      encodeNativeHistogramSamplesChunk([
+        base,
+        createNativeHistogramSample({
+          ...base,
+          labels: fewerLabels,
+          timestamp: base.timestamp + 1,
+        }),
+      ]),
+    ).toThrow('identical labels');
+    const firstFloat = floatSampleAt(floatSample(), 1_000);
+    expect(() => encodeNativeHistogramSamplesChunk([
+      firstFloat,
+      floatSampleAt(floatSample(), 2_000, true),
+      floatSampleAt(floatSample(), 3_000),
+    ])).toThrow('cannot follow a stale sample');
   });
 
   test('supports custom bucket boundaries, wide varbits, and stale markers', () => {

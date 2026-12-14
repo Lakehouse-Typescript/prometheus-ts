@@ -341,8 +341,14 @@ function applyCachedRollingSumSample(
   sample: Sample,
   direction: 1 | -1,
 ): boolean {
-  if (isNativeHistogramSample(sample) || !Number.isFinite(sample.value) || sample.value <= 0) {return false;}
-  if (direction > 0) {
+  if (
+    isNativeHistogramSample(sample) ||
+    !Number.isFinite(sample.value) ||
+    sample.value < 0
+  ) {
+    return false;
+  }
+  if (direction > 0 && sample.value > 0) {
     state.minValue = Math.min(state.minValue, sample.value);
     state.maxValue = Math.max(state.maxValue, sample.value);
     if (state.maxValue / state.minValue > 1_000_000) {return false;}

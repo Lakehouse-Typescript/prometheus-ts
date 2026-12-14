@@ -812,8 +812,11 @@ describe('PromQL query execution', () => {
     const parsed = parsePromQL('requests_total');
     if (parsed.kind !== 'selector') {throw new TypeError('Expected a selector expression');}
     const duration = (seconds: number) => ({ kind: 'literal' as const, seconds });
-    const durationFunction = (name: 'min_of' | 'max_of', arguments_: readonly ReturnType<typeof duration>[]) => ({
-      kind: 'function' as const, name, arguments: arguments_,
+    const durationFunction = (
+      name: 'min_of' | 'max_of',
+      args: readonly ReturnType<typeof duration>[],
+    ) => ({
+      kind: 'function' as const, name, arguments: args,
     });
 
     await expect(experimental.evaluateAsync('requests_total @ 2', 3_000)).resolves.toMatchObject({
@@ -1818,6 +1821,209 @@ describe('PromQL query execution', () => {
     expect(() => new PromQLQueryEngine(database, { queryTimeoutMs: 0 })).toThrow('Query timeout');
     expect(new PromQLQueryCostLimitError('max_series', 2).message).toContain('limit of 2');
     expect(new PromQLQueryTimeoutError(10).name).toBe('PromQLQueryTimeoutError');
+  });
+
+  test('exercises cooperative aggregations over large selections', async () => {
+    const samples = Array.from({ length: 1_100 }, (_, index) => floatSample(
+      'cooperative_metric',
+      4_000,
+      index,
+      { job: index % 2 === 0 ? 'api' : 'worker', instance: String(index) },
+    ));
+    await database.append(samples);
+    const firstSample = async (query: string) => {
+      const result = await engine.evaluateAsync(query, 4_000);
+      if (result.kind !== 'vector') {
+        throw new TypeError('Expected an instant vector');
+      }
+      return result.samples[0];
+    };
+
+    const grouped = await engine.evaluateAsync(
+      'sum by (job) (cooperative_metric)',
+      4_000,
+    );
+    expect(grouped).toMatchObject({
+      kind: 'vector',
+      samples: [
+        expect.objectContaining({ value: 301_950 }),
+        expect.objectContaining({ value: 302_500 }),
+      ],
+    });
+    for (const query of [
+      'sum(cooperative_metric)',
+      'avg by (job) (cooperative_metric)',
+      'min by (job) (cooperative_metric)',
+      'max by (job) (cooperative_metric)',
+      'count by (job) (cooperative_metric)',
+      'group by (job) (cooperative_metric)',
+      'stdvar by (job) (cooperative_metric)',
+      'stddev by (job) (cooperative_metric)',
+    ]) {
+      expect(await firstSample(query), query).toBeDefined();
+    }
+    const top = await engine.evaluateAsync(
+      'topk(2, cooperative_metric)',
+      4_000,
+    );
+    expect(top).toMatchObject({
+      kind: 'vector',
+      samples: [{ value: 1_099 }, { value: 1_098 }],
+    });
+    expect((await firstSample('bottomk(2, cooperative_metric)'))?.value).toBe(
+      0,
+    );
+    const sortedTop = await engine.evaluateAsync(
+      'topk(300, cooperative_metric)',
+      4_000,
+    );
+    expect(sortedTop).toMatchObject({
+      kind: 'vector',
+      samples: expect.any(Array),
+    });
+    if (sortedTop.kind !== 'vector') {
+      throw new TypeError('Expected an instant vector');
+    }
+    expect(sortedTop.samples).toHaveLength(300);
+    const groupedTop = await engine.evaluateAsync(
+      'topk(2, cooperative_metric) by (job)',
+      4_000,
+    );
+    expect(groupedTop).toMatchObject({
+      kind: 'vector',
+      samples: expect.any(Array),
+    });
+    if (groupedTop.kind !== 'vector') {
+      throw new TypeError('Expected an instant vector');
+    }
+    expect(groupedTop.samples).toHaveLength(4);
+    const sortedRangeTop = await engine.evaluateRangeAsync(
+      'topk(300, cooperative_metric)',
+      4_000,
+      5_000,
+      1_000,
+    );
+    expect(sortedRangeTop.series).toHaveLength(300);
+    const median = await engine.evaluateAsync(
+      'quantile(0.5, cooperative_metric)',
+      4_000,
+    );
+    expect(median).toMatchObject({
+      kind: 'vector',
+      samples: [{ value: 549.5 }],
+    });
+    expect((await firstSample('quantile(-1, cooperative_metric)'))?.value).toBe(
+      -Infinity,
+    );
+    expect((await firstSample('quantile(2, cooperative_metric)'))?.value).toBe(
+      Infinity,
+    );
+    const counts = await engine.evaluateAsync(
+      'count_values("sample_value", cooperative_metric)',
+      4_000,
+    );
+    expect(counts).toMatchObject({
+      kind: 'vector',
+      samples: expect.arrayContaining([
+        expect.objectContaining({
+          labels: expect.arrayContaining([
+            { name: 'sample_value', value: '0' },
+          ]),
+        }),
+      ]),
+    });
+    expect((await firstSample('sort(cooperative_metric)'))?.value)
+      .toBe(0);
+    expect((await firstSample('sort_desc(cooperative_metric)'))?.value)
+      .toBe(1_099);
+    expect((await firstSample('clamp_min(cooperative_metric, 5)'))?.value)
+      .toBe(5);
+    const labelReplace = [
+      'label_replace(cooperative_metric, "source", "$1",',
+      '"instance", "(.*)")',
+    ].join(' ');
+    expect((await firstSample(labelReplace))?.labels)
+      .toContainEqual({ name: 'source', value: '0' });
+    expect((await firstSample('timestamp(cooperative_metric)'))?.value)
+      .toBe(4);
+    const countOverTime = await firstSample(
+      'count_over_time(cooperative_metric[1m])',
+    );
+    expect(countOverTime?.value).toBe(1);
+
+    const experimental = new PromQLQueryEngine(database, {
+      enableExperimentalFunctions: true,
+    });
+    const limited = await experimental.evaluateAsync(
+      'limitk(5, cooperative_metric)',
+      4_000,
+    );
+    expect(limited.kind).toBe('vector');
+    if (limited.kind !== 'vector') {
+      throw new TypeError('Expected an instant vector');
+    }
+    expect(limited.samples).toHaveLength(5);
+    const limitedByGroup = await experimental.evaluateAsync(
+      'limitk(2, cooperative_metric) by (job)',
+      4_000,
+    );
+    expect(limitedByGroup.kind).toBe('vector');
+    if (limitedByGroup.kind !== 'vector') {
+      throw new TypeError('Expected an instant vector');
+    }
+    expect(limitedByGroup.samples).toHaveLength(4);
+    expect(
+      await experimental.evaluateAsync('limitk(0, cooperative_metric)', 4_000),
+    ).toMatchObject({ kind: 'vector', samples: [] });
+    expect(
+      await experimental.evaluateAsync(
+        'limit_ratio(0, cooperative_metric)',
+        4_000,
+      ),
+    ).toMatchObject({ kind: 'vector', samples: [] });
+    await expect(
+      experimental.evaluateAsync(
+        'limit_ratio(0 / 0, cooperative_metric)',
+        4_000,
+      ),
+    ).rejects.toThrow('Ratio value is NaN');
+    for (const query of [
+      'limit_ratio(0.25, cooperative_metric)',
+      'limit_ratio(-0.25, cooperative_metric)',
+    ]) {
+      const result = await experimental.evaluateAsync(query, 4_000);
+      expect(result.kind, query).toBe('vector');
+      if (result.kind !== 'vector') {
+        throw new TypeError('Expected an instant vector');
+      }
+      expect(result.samples.length, query).toBeGreaterThan(0);
+      expect(result.samples.length, query).toBeLessThan(1_100);
+    }
+    const histogramTop = await engine.evaluateAsync(
+      'topk(1, native_latency)',
+      3_000,
+    );
+    expect(histogramTop).toMatchObject({ kind: 'vector', samples: [] });
+    expect(await engine.evaluateAsync('quantile(0.5, native_latency)', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [] });
+    const histogramCounts = await engine.evaluateAsync(
+      'count_values("histogram", native_latency)',
+      3_000,
+    );
+    expect(histogramCounts).toMatchObject({
+      kind: 'vector',
+      samples: [expect.any(Object)],
+    });
+    expect(await engine.evaluateAsync('sum(native_latency)', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [{ kind: 'histogram' }] });
+    expect(await engine.evaluateAsync('avg(native_latency)', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [{ kind: 'histogram' }] });
+    expect(await engine.evaluateAsync('min(native_latency)', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [] });
+    expect(await engine.evaluateAsync('stddev(native_latency)', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [] });
+    expect(await engine.evaluateAsync('sum by (job) ({job="api"})', 3_000))
+      .toMatchObject({ kind: 'vector', samples: [] });
   });
 
   test('enforces actual query read budgets and preserves group-right comparison labels', async () => {

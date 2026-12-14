@@ -3,7 +3,7 @@ import { open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { matchesLabels, type Label } from '../../../model/labels.js';
 import { type Exemplar } from '../../../model/exemplar.js';
 import { type Sample } from '../../../model/sample.js';
@@ -14,9 +14,188 @@ import { releaseStorageLocks, syncDirectory } from '../locking.js';
 import { type DeletionRecord, directoryByteSize } from '../options.js';
 import { blockTimeRange } from '../compaction-helpers.js';
 import { isInterruptedBlockDirectory, emptyBlockSeries, type PreparedBlockState } from '../early.js';
+import { recoverCommittedPrometheusWalReplacement } from '../../prometheus-wal-repair.js';
+
+type CompactionCommitJournal = Readonly<{
+  version: 1 | 2 | 3;
+  outputs: readonly string[];
+  parents: readonly string[];
+  superseded: readonly string[];
+  walReplacementStage?: string;
+}>;
+
+type PendingCompactionOutputs = Readonly<{
+  version: 1;
+  outputs: readonly string[];
+}>;
+
+async function readPendingCompactionOutputsFile(
+  blockDirectory: string,
+): Promise<PendingCompactionOutputs | undefined> {
+  let contents: Buffer;
+  try {
+    contents = await readFile(join(blockDirectory, 'compaction-pending-outputs.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {return undefined;}
+    throw error;
+  }
+  const parsed = JSON.parse(contents.toString('utf8')) as unknown;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new TypeError('The TSDB pending compaction outputs journal must contain an object');
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record.version !== 1 || !Array.isArray(record.outputs) || record.outputs.length === 0
+    || record.outputs.some((value) => typeof value !== 'string'
+      || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(value))) {
+    throw new TypeError('The TSDB pending compaction outputs journal has an invalid format');
+  }
+  const outputs = record.outputs as string[];
+  if (new Set(outputs).size !== outputs.length) {
+    throw new TypeError('The TSDB pending compaction outputs journal contains duplicate block ULIDs');
+  }
+  return Object.freeze({ version: 1, outputs: Object.freeze([...outputs]) });
+}
+
+async function writeAtomicJsonFile(
+  directory: string,
+  filename: string,
+  value: unknown,
+): Promise<void> {
+  const path = join(directory, filename);
+  const temporaryPath = `${path}.tmp-${randomBytes(8).toString('hex')}`;
+  const handle = await open(temporaryPath, 'wx');
+  try {
+    await handle.writeFile(`${JSON.stringify(value)}\n`);
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename(temporaryPath, path);
+    await syncDirectory(directory);
+  } catch (error) {
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
+export async function readCompactionCommitJournalFile(
+  blockDirectory: string,
+): Promise<CompactionCommitJournal | undefined> {
+  let contents: Buffer;
+  try {
+    contents = await readFile(join(blockDirectory, 'compaction-commit.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {return undefined;}
+    throw error;
+  }
+  const parsed = JSON.parse(contents.toString('utf8')) as unknown;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new TypeError('The TSDB compaction commit journal must contain an object');
+  }
+  const record = parsed as Record<string, unknown>;
+  const readUlids = (key: 'outputs' | 'parents' | 'superseded'): readonly string[] => {
+    const values = record[key];
+    if (!Array.isArray(values) || values.some((value) => typeof value !== 'string'
+      || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(value))) {
+      throw new TypeError(`The TSDB compaction commit journal contains invalid ${key}`);
+    }
+    const unique = new Set(values);
+    if (unique.size !== values.length) {throw new TypeError(`The TSDB compaction commit journal contains duplicate ${key}`);}
+    return Object.freeze([...values] as string[]);
+  };
+  if (record.version !== 1 && record.version !== 2 && record.version !== 3) {
+    throw new TypeError('The TSDB compaction commit journal has an unsupported format');
+  }
+  const outputs = readUlids('outputs');
+  const parents = readUlids('parents');
+  const superseded = record.version === 1 ? parents : readUlids('superseded');
+  const walReplacementStage = record.version === 3 ? record.walReplacementStage : undefined;
+  if (walReplacementStage !== undefined
+    && (typeof walReplacementStage !== 'string'
+      || !/^wal\.stage-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(walReplacementStage))) {
+    throw new TypeError('The TSDB compaction commit journal contains an invalid WAL replacement stage');
+  }
+  if (
+    (record.version === 1 && (outputs.length === 0 || parents.length === 0))
+    || (record.version === 2 && superseded.length === 0)
+    || (record.version === 3 && superseded.length === 0
+      && outputs.length === 0
+      && walReplacementStage === undefined)
+    || outputs.some((ulid) => superseded.includes(ulid))
+    || parents.some((ulid) => !superseded.includes(ulid))
+  ) {
+    throw new TypeError('The TSDB compaction commit journal contains an invalid block set');
+  }
+  return Object.freeze({
+    version: record.version,
+    outputs,
+    parents,
+    superseded,
+    ...(walReplacementStage === undefined ? {} : { walReplacementStage }),
+  });
+}
+
+export async function recoverPendingCompactionWalReplacement(
+  blockDirectory: string,
+  walDirectory: string,
+): Promise<void> {
+  const journal = await readCompactionCommitJournalFile(blockDirectory);
+  if (!journal?.walReplacementStage) {return;}
+  const linkedParents = new Set<string>();
+  for (const ulid of journal.outputs) {
+    const directory = join(blockDirectory, ulid);
+    const metadata = await readPrometheusBlockMeta(directory);
+    const index = await readPrometheusBlockIndex(directory, { lazySeries: true });
+    if (metadata.ulid !== ulid || index.meta.ulid !== ulid) {
+      throw new Error(`Committed TSDB compaction output ${ulid} does not match its directory`);
+    }
+    for (const parent of metadata.compaction.parents ?? []) {linkedParents.add(parent.ulid);}
+  }
+  const expectedParents = new Set(journal.parents);
+  if (linkedParents.size !== expectedParents.size
+    || [...linkedParents].some((ulid) => !expectedParents.has(ulid))) {
+    throw new TypeError('The TSDB compaction commit journal does not match its output block parents');
+  }
+  await recoverCommittedPrometheusWalReplacement(walDirectory, journal.walReplacementStage);
+}
 
 export class DatabaseStorageStateService {
   constructor(private readonly runtime: DatabaseStorageStateContext) {}
+async recordPendingCompactionOutputs(ulids: readonly string[]): Promise<void> {
+    if (ulids.length === 0 || ulids.some((ulid) =>
+      !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(ulid))) {
+      throw new TypeError('Pending TSDB compaction outputs require valid block ULIDs');
+    }
+    const pending = await readPendingCompactionOutputsFile(this.runtime.state.blockDirectory);
+    const outputs = [...new Set([...(pending?.outputs ?? []), ...ulids])].sort();
+    await writeAtomicJsonFile(
+      this.runtime.state.blockDirectory,
+      'compaction-pending-outputs.json',
+      { version: 1, outputs },
+    );
+  }
+
+async clearPendingCompactionOutputs(): Promise<void> {
+    await rm(join(this.runtime.state.blockDirectory, 'compaction-pending-outputs.json'), { force: true });
+    await syncDirectory(this.runtime.state.blockDirectory);
+  }
+
+async cleanPendingCompactionOutputs(): Promise<void> {
+    const pending = await readPendingCompactionOutputsFile(this.runtime.state.blockDirectory);
+    if (!pending) {return;}
+    const commit = await this.readCompactionCommitJournal();
+    const committedOutputs = new Set(commit?.outputs ?? []);
+    for (const ulid of pending.outputs) {
+      if (committedOutputs.has(ulid)) {continue;}
+      await this.removeObsoleteBlockPath(join(this.runtime.state.blockDirectory, ulid));
+    }
+    await this.clearPendingCompactionOutputs();
+  }
+
 async close(): Promise<void> {
     if (this.runtime.state.closed) {return;}
     this.runtime.state.closed = true;
@@ -40,7 +219,9 @@ async close(): Promise<void> {
       }
     }
     try {
-      await this.runtime.state.wal.close();
+      await this.runtime.state.wal.close({
+        preservePreparedReplacements: this.runtime.state.compactionCommitRecoveryRequired,
+      });
     } catch (error) {
       errors.push(error);
     }
@@ -136,6 +317,78 @@ async writeDeletionJournal(deletions: readonly DeletionRecord[]): Promise<void> 
     }
   }
 
+async readCompactionCommitJournal(): Promise<Readonly<{
+    version: 1 | 2 | 3;
+    outputs: readonly string[];
+    parents: readonly string[];
+    superseded: readonly string[];
+    walReplacementStage?: string;
+  }> | undefined> {
+    return readCompactionCommitJournalFile(this.runtime.state.blockDirectory);
+}
+
+async writeCompactionCommitJournal(
+    outputs: readonly string[],
+    parents: readonly string[],
+    superseded: readonly string[],
+    walReplacementStage?: string,
+  ): Promise<void> {
+    const uniqueOutputs = [...new Set(outputs)].sort();
+    const uniqueParents = [...new Set(parents)].sort();
+    const uniqueSuperseded = [...new Set(superseded)].sort();
+    const hasNoCommitItems = uniqueSuperseded.length === 0
+      && uniqueOutputs.length === 0
+      && walReplacementStage === undefined;
+    if (hasNoCommitItems
+      || uniqueOutputs.some((ulid) => !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(ulid))
+      || uniqueParents.some((ulid) => !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(ulid))
+      || uniqueSuperseded.some((ulid) => !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(ulid))
+      || uniqueOutputs.some((ulid) => uniqueSuperseded.includes(ulid))
+      || uniqueParents.some((ulid) => !uniqueSuperseded.includes(ulid))) {
+      throw new TypeError('The TSDB compaction commit journal requires valid output and superseded block ULIDs');
+    }
+    const walStageName = walReplacementStage === undefined ? undefined : basename(walReplacementStage);
+    if (walReplacementStage !== undefined
+      && (dirname(walReplacementStage) !== dirname(join(this.runtime.state.storageDirectory, 'wal'))
+        || !walStageName
+        || !/^wal\.stage-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(walStageName))) {
+      throw new TypeError('The TSDB compaction commit journal requires a WAL stage beside the active WAL');
+    }
+    if (await this.readCompactionCommitJournal()) {
+      throw new Error('A previous TSDB compaction commit still needs recovery');
+    }
+    const path = join(this.runtime.state.blockDirectory, 'compaction-commit.json');
+    const temporaryPath = `${path}.tmp-${randomBytes(8).toString('hex')}`;
+    const handle = await open(temporaryPath, 'wx');
+    try {
+      await handle.writeFile(`${JSON.stringify({
+        version: 3,
+        outputs: uniqueOutputs,
+        parents: uniqueParents,
+        superseded: uniqueSuperseded,
+        ...(walStageName === undefined ? {} : { walReplacementStage: walStageName }),
+      })}\n`);
+      await handle.sync();
+    } catch (error) {
+      await handle.close();
+      await rm(temporaryPath, { force: true });
+      throw error;
+    }
+    await handle.close();
+    try {
+      await rename(temporaryPath, path);
+      await syncDirectory(this.runtime.state.blockDirectory);
+    } catch (error) {
+      await rm(temporaryPath, { force: true });
+      throw error;
+    }
+}
+
+async clearCompactionCommitJournal(): Promise<void> {
+    await rm(join(this.runtime.state.blockDirectory, 'compaction-commit.json'), { force: true });
+    await syncDirectory(this.runtime.state.blockDirectory);
+}
+
 isDeleted(sample: Sample): boolean {
     return this.isDeletedAt(sample.timestamp, sample.labels);
   }
@@ -223,6 +476,7 @@ async loadBlocks(): Promise<void> {
   }
 
 async cleanInterruptedBlockDirectories(): Promise<void> {
+    await this.cleanPendingCompactionOutputs();
     let entries: Dirent[];
     try {
       entries = await readdir(this.runtime.state.blockDirectory, { withFileTypes: true });
@@ -240,6 +494,7 @@ async cleanInterruptedBlockDirectories(): Promise<void> {
   }
 
 async readBlocks(): Promise<PrometheusBlock[]> {
+    const pendingCommit = await this.readCompactionCommitJournal();
     let entries;
     try {
       entries = await readdir(this.runtime.state.blockDirectory, { withFileTypes: true });
@@ -290,28 +545,59 @@ async readBlocks(): Promise<PrometheusBlock[]> {
         unreadableBlocks.push(Object.freeze({ directory, ulid: basename(directory), error }));
       }
     }
-    const parentUlids = new Set(blocks.flatMap((block) => block.meta.compaction.parents?.map((parent) => parent.ulid) ?? []));
-    const unrecoverableBlocks = unreadableBlocks.filter((block) => !parentUlids.has(block.ulid));
+    const blockByUlid = new Map(blocks.map((block) => [block.meta.ulid, block]));
+    const pendingOutputUlids = new Set(pendingCommit?.outputs ?? []);
+    const missingOutputs = [...pendingOutputUlids].filter((ulid) => !blockByUlid.has(ulid));
+    if (missingOutputs.length > 0) {
+      const causes = unreadableBlocks
+        .filter((block) => pendingOutputUlids.has(block.ulid))
+        .map(({ directory, error }) => new Error(`Unable to read committed TSDB compaction output ${directory}`, { cause: error }));
+      throw causes.length > 0
+        ? new AggregateError(causes, `Committed TSDB compaction output is missing: ${missingOutputs.join(', ')}`)
+        : new Error(`Committed TSDB compaction output is missing: ${missingOutputs.join(', ')}`);
+    }
+    const committedParentUlids = new Set(pendingCommit?.parents ?? []);
+    const supersededBlockUlids = new Set(pendingCommit?.superseded ?? []);
+    if (pendingCommit) {
+      const linkedParentUlids = new Set([...pendingOutputUlids].flatMap((ulid) =>
+        blockByUlid.get(ulid)!.meta.compaction.parents?.map((parent) => parent.ulid) ?? []));
+      if (linkedParentUlids.size !== committedParentUlids.size
+        || [...linkedParentUlids].some((ulid) => !committedParentUlids.has(ulid))) {
+        throw new TypeError('The TSDB compaction commit journal does not match its output block parents');
+      }
+    }
+    const unrecoverableBlocks = unreadableBlocks.filter((block) => !supersededBlockUlids.has(block.ulid));
     if (unrecoverableBlocks.length > 0) {
       const errors = unrecoverableBlocks.map(({ directory, error }) =>
         new Error(`Unable to read TSDB block ${directory}`, { cause: error }));
       if (errors.length === 1) {throw errors[0];}
       throw new AggregateError(errors, 'Unable to read TSDB blocks');
     }
-    const supersededBlocks = blocks.filter((block) => parentUlids.has(block.meta.ulid));
-    const supersededDirectories = [
+    const supersededBlocks = blocks.filter((block) => supersededBlockUlids.has(block.meta.ulid));
+    const activeBlockUlids = new Set(blocks.map((block) => block.meta.ulid));
+    const uncommittedBlocks = pendingCommit
+      ? []
+      : blocks.filter((block) => block.meta.compaction.parents?.some((parent) =>
+        activeBlockUlids.has(parent.ulid)) ?? false);
+    const uncommittedBlockUlids = new Set(uncommittedBlocks.map((block) => block.meta.ulid));
+    const supersededBlockDirectories = [...supersededBlockUlids]
+      .map((ulid) => join(this.runtime.state.blockDirectory, ulid));
+    const supersededDirectories = [...new Set([
       ...deletableBlockDirectories,
-      ...supersededBlocks.map((block) => block.directory),
-      ...unreadableBlocks.filter((block) => parentUlids.has(block.ulid)).map((block) => block.directory),
-    ];
+      ...supersededBlockDirectories,
+      ...uncommittedBlocks.map((block) => block.directory),
+    ])];
     if (supersededDirectories.length > 0) {
       await Promise.all(supersededDirectories.map((directory) => this.removeObsoleteBlockPath(directory)));
-      for (const block of supersededBlocks) {
-        this.runtime.state.blockIndexes.delete(block.meta.ulid);
-        this.runtime.state.blockSizeBytesByUlid.delete(block.meta.ulid);
-      }
+      await syncDirectory(this.runtime.state.blockDirectory);
     }
-    const activeBlocks = blocks.filter((block) => !parentUlids.has(block.meta.ulid));
+    for (const block of [...supersededBlocks, ...uncommittedBlocks]) {
+      this.runtime.state.blockIndexes.delete(block.meta.ulid);
+      this.runtime.state.blockSizeBytesByUlid.delete(block.meta.ulid);
+    }
+    if (pendingCommit) {await this.clearCompactionCommitJournal();}
+    const activeBlocks = blocks.filter((block) => !supersededBlockUlids.has(block.meta.ulid)
+      && !uncommittedBlockUlids.has(block.meta.ulid));
     activeBlocks.sort((left, right) => left.meta.minTime - right.meta.minTime || left.meta.ulid.localeCompare(right.meta.ulid));
     return activeBlocks;
   }

@@ -1,26 +1,140 @@
-import { getScrapeConfigSource, type PrometheusConfig, type ScrapeConfig } from '../config/index.js';
-import { createTargetLists, type DroppedTarget } from './targets.js';
+import {
+  getScrapeConfigBaseDirectory,
+  getScrapeConfigSource,
+  type PrometheusConfig,
+  type ScrapeConfig,
+} from '../config/index.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { FileTargetGroup } from '../discovery/file.js';
+import { getLabel } from '../model/labels.js';
+import {
+  createTargetLists,
+  targetUrl as scrapeUrl,
+  type DroppedTarget,
+} from './targets.js';
 import type { ScrapeManagerMetrics, TargetMetricMetadataSet, TargetStatus } from './manager-types.js';
+import {
+  providerDiscoveryDefinitions,
+  type ProviderDiscoveryKey,
+} from './manager-provider-registry.js';
 import { sortCooperatively } from '../util/sort.js';
 import { ScrapeManagerReconcileTargets } from './manager-reconcile.js';
 
+function retainUnchangedDiscoveryGroups<TGroup, TConfig>(
+  groups: Map<string, TGroup>,
+  previous: PrometheusConfig,
+  next: PrometheusConfig,
+  configsForJob: (job: ScrapeConfig) => readonly TConfig[],
+): void {
+  const previousJobs = new Map(
+    previous.scrapeConfigs.map((job) => [job.jobName, job]),
+  );
+  const nextJobs = new Map(
+    next.scrapeConfigs.map((job) => [job.jobName, job]),
+  );
+  for (const key of groups.keys()) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(key);
+    } catch {
+      groups.delete(key);
+      continue;
+    }
+    if (
+      !Array.isArray(entry)
+      || typeof entry[0] !== 'string'
+      || !Number.isSafeInteger(entry[1])
+    ) {
+      groups.delete(key);
+      continue;
+    }
+    const index = entry[1] as number;
+    const jobName = entry[0];
+    if (
+      getScrapeConfigBaseDirectory(previous, jobName)
+      !== getScrapeConfigBaseDirectory(next, jobName)
+    ) {
+      groups.delete(key);
+      continue;
+    }
+    const previousJob = previousJobs.get(jobName);
+    const nextJob = nextJobs.get(jobName);
+    const previousSource = previousJob && configsForJob(previousJob)[index];
+    const nextSource = nextJob && configsForJob(nextJob)[index];
+    if (
+      previousSource === undefined
+      || nextSource === undefined
+      || !isDeepStrictEqual(previousSource, nextSource)
+    ) {
+      groups.delete(key);
+    }
+  }
+}
+
+interface DiscoveryGroupsSnapshot {
+  file: Map<string, Map<string, readonly FileTargetGroup[]>>;
+  providers: Map<ProviderDiscoveryKey, Map<string, readonly FileTargetGroup[]>>;
+}
+
 export abstract class ScrapeManagerLifecycle extends ScrapeManagerReconcileTargets {
-  async reload(config: PrometheusConfig): Promise<void> {
+  private lifecycleQueue: Promise<void> = Promise.resolve();
+
+  private serializeLifecycle<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.discoveredGroupsCallbackContext.getStore()?.active) {
+      return Promise.reject(new TypeError(
+        'Cannot call scrape manager lifecycle methods from onDiscoveredGroups',
+      ));
+    }
+    const result = this.lifecycleQueue.then(operation);
+    this.lifecycleQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  reload(config: PrometheusConfig): Promise<void> {
+    return this.serializeLifecycle(() => this.reloadInternal(config));
+  }
+
+  private async reloadInternal(config: PrometheusConfig): Promise<void> {
     const previous = this.config;
+    if (isDeepStrictEqual(previous, config)
+      && previous.scrapeConfigs.every((job) => getScrapeConfigBaseDirectory(previous, job.jobName)
+        === getScrapeConfigBaseDirectory(config, job.jobName))) {
+      if (this.controller && !this.controller.signal.aborted) {
+        await this.enqueueRefresh(async () => {
+          await this.refreshAllFileConfigs();
+          await this.reconcileTargets();
+        });
+      }
+      return;
+    }
     const wasRunning = this.controller !== undefined;
-    await this.stop();
+    await this.stopInternal();
+    const previousGroups = this.snapshotDiscoveryGroups();
     try {
       await this.replaceConfig(config);
-      if (wasRunning) {await this.start();}
+      if (wasRunning) {
+        await this.startInternal();
+      } else {
+        await this.reconcileTargets();
+      }
     } catch (error) {
-      await this.stop();
+      await this.stopInternal();
       await this.replaceConfig(previous);
-      if (wasRunning) {await this.start();}
+      this.restoreDiscoveryGroups(previousGroups);
+      if (wasRunning) {
+        await this.startInternal();
+      } else {
+        await this.reconcileTargets();
+      }
       throw error;
     }
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    return this.serializeLifecycle(() => this.startInternal());
+  }
+
+  private async startInternal(): Promise<void> {
     if (this.controller) {return;}
     await this.scrapeFailureLog.configure(this.scrapeFailureLogPaths(this.config));
     this.controller = new AbortController();
@@ -30,7 +144,7 @@ export abstract class ScrapeManagerLifecycle extends ScrapeManagerReconcileTarge
         await this.reconcileTargets();
       });
     } catch (error) {
-      await this.stop();
+      await this.stopInternal();
       throw error;
     }
     if (this.controller.signal.aborted) {return;}
@@ -103,7 +217,11 @@ export abstract class ScrapeManagerLifecycle extends ScrapeManagerReconcileTarge
     ]);
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return this.serializeLifecycle(() => this.stopInternal());
+  }
+
+  private async stopInternal(): Promise<void> {
     const controller = this.controller;
     if (!controller) {
       await this.scrapeFailureLog.close();
@@ -183,47 +301,97 @@ export abstract class ScrapeManagerLifecycle extends ScrapeManagerReconcileTarge
     return getScrapeConfigSource(this.config, jobName);
   }
 
-  protected async replaceConfig(config: PrometheusConfig): Promise<void> {
-    for (const id of Array.from(this.targets.keys())) {await this.removeTarget(id);}
+  private unchangedDiscoveryGroups(): readonly (readonly [
+    Map<string, readonly FileTargetGroup[]>,
+    (job: ScrapeConfig) => readonly unknown[],
+  ])[] {
+    return providerDiscoveryDefinitions.map(({ key, configsForJob }) => [
+      this.providerGroupsFor(key),
+      configsForJob,
+    ] as const);
+  }
+
+  private snapshotDiscoveryGroups(): DiscoveryGroupsSnapshot {
+    return {
+      file: new Map([...this.fileGroups].map(([key, groups]) => [
+        key,
+        new Map(groups),
+      ])),
+      providers: new Map(providerDiscoveryDefinitions.map(({ key }) => [
+        key,
+        new Map(this.providerGroupsFor(key)),
+      ] as const)),
+    };
+  }
+
+  private restoreDiscoveryGroups(snapshot: DiscoveryGroupsSnapshot): void {
     this.fileGroups.clear();
-    this.dnsGroups.clear();
-    this.httpGroups.clear();
-    this.consulGroups.clear();
-    this.kubernetesGroups.clear();
-    this.ec2Groups.clear();
-    this.ecsGroups.clear();
-    this.lightsailGroups.clear();
-    this.elasticacheGroups.clear();
-    this.mskGroups.clear();
-    this.mqGroups.clear();
-    this.rdsGroups.clear();
-    this.digitalOceanGroups.clear();
-    this.gceGroups.clear();
-    this.azureGroups.clear();
-    this.hetznerGroups.clear();
-    this.ionosGroups.clear();
-    this.vultrGroups.clear();
-    this.linodeGroups.clear();
-    this.scalewayGroups.clear();
-    this.nomadGroups.clear();
-    this.eurekaGroups.clear();
-    this.marathonGroups.clear();
-    this.openstackGroups.clear();
-    this.puppetDbGroups.clear();
-    this.uyuniGroups.clear();
-    this.ovhCloudGroups.clear();
-    this.outscaleGroups.clear();
-    this.tritonGroups.clear();
-    this.stackitGroups.clear();
-    this.kumaGroups.clear();
-    this.ociGroups.clear();
-    this.nerveGroups.clear();
-    this.serversetGroups.clear();
-    this.dockerGroups.clear();
-    this.dockerSwarmGroups.clear();
-    this.config = config;
+    for (const [key, groups] of snapshot.file) {
+      this.fileGroups.set(key, new Map(groups));
+    }
+    for (const { key: provider } of providerDiscoveryDefinitions) {
+      const groups = this.providerGroupsFor(provider);
+      groups.clear();
+      for (const [groupKey, value] of snapshot.providers.get(provider) ?? []) {
+        groups.set(groupKey, value);
+      }
+    }
+  }
+
+  protected async replaceConfig(config: PrometheusConfig): Promise<void> {
+    const previousConfig = this.config;
+    const previousStaticTargetIds = new Set(
+      createTargetLists(this.config).activeTargets.map(({ id }) => id),
+    );
     const targetLists = createTargetLists(config);
-    for (const target of targetLists.activeTargets) {this.addTarget(target);}
+    const staticTargetIds = new Set(
+      targetLists.activeTargets.map(({ id }) => id),
+    );
+    const configuredJobs = new Set(
+      config.scrapeConfigs.map(({ jobName }) => jobName),
+    );
+    for (const [id, target] of this.targets) {
+      if (staticTargetIds.has(id)) {continue;}
+      if (
+        previousStaticTargetIds.has(id)
+        || !configuredJobs.has(target.job.jobName)
+      ) {
+        await this.removeTarget(id);
+      }
+    }
+    const unchangedGroups = this.unchangedDiscoveryGroups();
+    retainUnchangedDiscoveryGroups(
+      this.fileGroups,
+      previousConfig,
+      config,
+      (job) => job.fileSdConfigs,
+    );
+    for (const [groups, configsForJob] of unchangedGroups) {
+      retainUnchangedDiscoveryGroups(
+        groups, previousConfig, config, configsForJob,
+      );
+    }
+    this.config = config;
+    for (const target of targetLists.activeTargets) {
+      if (!this.targets.has(target.id)) {
+        this.addTarget(target);
+        continue;
+      }
+      this.targets.set(target.id, target);
+      const currentStatus = this.status.get(target.id);
+      if (currentStatus) {
+        this.status.set(target.id, {
+          ...currentStatus,
+          job: target.job.jobName,
+          instance: getLabel(target.labels, 'instance') ?? target.address,
+          discoveredLabels: target.discoveredLabels,
+          labels: target.labels,
+          scrapeUrl: scrapeUrl(target).toString(),
+          scrapeTimeoutMs: target.job.scrapeTimeoutMs,
+          scrapeIntervalMs: target.job.scrapeIntervalMs,
+        });
+      }
+    }
     this.retainDroppedTargets(targetLists.droppedTargets);
   }
 

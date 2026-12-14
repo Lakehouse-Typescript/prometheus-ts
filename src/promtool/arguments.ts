@@ -2,16 +2,16 @@ import type { TsdbDumpFormat } from './tsdb-dump.js';
 import { parseDuration } from '../util/duration.js';
 
 export function openMetrics2FeatureArguments(
-  arguments_: readonly string[],
+  args: readonly string[],
   context: string,
 ): Readonly<{ arguments: readonly string[]; enabled: boolean }> {
   const remaining: string[] = [];
   let enabled = false;
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
     let value: string | undefined;
     if (argument === '--enable-feature') {
-      value = arguments_[index + 1];
+      value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError(context + ' --enable-feature requires a value');}
       index += 1;
     } else if (argument.startsWith('--enable-feature=')) {
@@ -32,16 +32,16 @@ export function openMetrics2FeatureArguments(
 }
 
 export function unquotedUtf8FeatureArguments(
-  arguments_: readonly string[],
+  args: readonly string[],
   context: string,
 ): Readonly<{ arguments: readonly string[]; enabled: boolean }> {
   const remaining: string[] = [];
   let enabled = false;
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
     let value: string | undefined;
     if (argument === '--enable-feature') {
-      value = arguments_[index + 1];
+      value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError(context + ' --enable-feature requires a value');}
       index += 1;
     } else if (argument.startsWith('--enable-feature=')) {
@@ -62,7 +62,7 @@ export function unquotedUtf8FeatureArguments(
 }
 
 export function ruleTestFeatureArguments(
-  arguments_: readonly string[],
+  args: readonly string[],
   context: string,
 ): Readonly<{
   arguments: readonly string[];
@@ -76,11 +76,11 @@ export function ruleTestFeatureArguments(
   let enableDelayedNameRemoval = false;
   let enableNativeHistogramsAsClassic = false;
   let enableConcurrentRuleEval = false;
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
     let value: string | undefined;
     if (argument === '--enable-feature') {
-      value = arguments_[index + 1];
+      value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError(context + ' --enable-feature requires a value');}
       index += 1;
     } else if (argument.startsWith('--enable-feature=')) {
@@ -116,7 +116,7 @@ export function ruleTestFeatureArguments(
   });
 }
 
-export function openMetricsImportArguments(arguments_: readonly string[]): Readonly<{
+export function openMetricsImportArguments(args: readonly string[]): Readonly<{
   input: string;
   outputDirectory: string;
   labels: readonly { name: string; value: string }[];
@@ -132,14 +132,14 @@ export function openMetricsImportArguments(arguments_: readonly string[]): Reado
     if (separator <= 0) {throw new TypeError('--label must use NAME=VALUE');}
     labels.set(value.slice(0, separator), value.slice(separator + 1));
   };
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index]!;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
     if (argument === '--human-readable' || argument === '-r') {
       humanReadable = true;
     } else if (argument === '--quiet' || argument === '-q') {
       quiet = true;
     } else if (argument === '--label') {
-      const value = arguments_[index + 1];
+      const value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError('--label requires NAME=VALUE');}
       addLabel(value);
       index += 1;
@@ -162,7 +162,7 @@ export function openMetricsImportArguments(arguments_: readonly string[]): Reado
   });
 }
 
-export function tsdbAnalyzeArguments(arguments_: readonly string[]): Readonly<{
+export function tsdbAnalyzeArguments(args: readonly string[]): Readonly<{
   path: string;
   blockId: string | undefined;
   limit: number;
@@ -171,7 +171,7 @@ export function tsdbAnalyzeArguments(arguments_: readonly string[]): Readonly<{
   json: boolean;
   allowUnquotedUTF8Names: boolean;
 }> {
-  const featureOptions = unquotedUtf8FeatureArguments(arguments_, 'TSDB analyze');
+  const featureOptions = unquotedUtf8FeatureArguments(args, 'TSDB analyze');
   const positional: string[] = [];
   let limit = 20;
   let matcher: string | undefined;
@@ -184,7 +184,7 @@ export function tsdbAnalyzeArguments(arguments_: readonly string[]): Readonly<{
     } else if (argument === '--json') {
       json = true;
     } else if (argument === '--limit' || argument === '--match') {
-      const value = arguments_[index + 1];
+      const value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError(`${argument} requires a value`);}
       if (argument === '--limit') {
         if (!/^\d+$/u.test(value)) {throw new TypeError('--limit must be a non-negative integer');}
@@ -223,18 +223,18 @@ export function tsdbAnalyzeArguments(arguments_: readonly string[]): Readonly<{
 }
 
 export function tsdbDumpFeatureArguments(
-  arguments_: readonly string[],
+  args: readonly string[],
   allowOpenMetrics2: boolean,
 ): Readonly<{ arguments: readonly string[]; allowUnquotedUTF8Names: boolean; enableOpenMetrics2: boolean }> {
   const remaining: string[] = [];
   let allowUnquotedUTF8Names = false;
   let enableOpenMetrics2 = false;
   const supported = new Set(['promql-unquoted-utf8-names', ...(allowOpenMetrics2 ? ['openmetrics2'] : [])]);
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
     let value: string | undefined;
     if (argument === '--enable-feature') {
-      value = arguments_[index + 1];
+      value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError('TSDB dump --enable-feature requires a value');}
       index += 1;
     } else if (argument.startsWith('--enable-feature=')) {
@@ -320,11 +320,14 @@ function applyEqualsDumpOption(argument: string, state: TsdbDumpArgumentState): 
   return true;
 }
 
-function collectDumpArguments(arguments_: readonly string[], state: TsdbDumpArgumentState): string[] {
+function collectDumpArguments(
+  args: readonly string[],
+  state: TsdbDumpArgumentState,
+): string[] {
   const positional: string[] = [];
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index]!;
-    if (applyLongDumpOption(argument, arguments_[index + 1], state)) {
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (applyLongDumpOption(argument, args[index + 1], state)) {
       index += 1;
       continue;
     }
@@ -335,7 +338,10 @@ function collectDumpArguments(arguments_: readonly string[], state: TsdbDumpArgu
   return positional;
 }
 
-export function tsdbDumpArguments(arguments_: readonly string[], allowOpenMetrics2 = false): Readonly<{
+export function tsdbDumpArguments(
+  args: readonly string[],
+  allowOpenMetrics2 = false,
+): Readonly<{
   path: string;
   minTime: number;
   maxTime: number;
@@ -344,7 +350,7 @@ export function tsdbDumpArguments(arguments_: readonly string[], allowOpenMetric
   allowUnquotedUTF8Names: boolean;
   enableOpenMetrics2: boolean;
 }> {
-  const featureOptions = tsdbDumpFeatureArguments(arguments_, allowOpenMetrics2);
+  const featureOptions = tsdbDumpFeatureArguments(args, allowOpenMetrics2);
   const remainingArguments = featureOptions.arguments;
   const state: TsdbDumpArgumentState = {
     minTime: Number.MIN_SAFE_INTEGER,
@@ -366,7 +372,7 @@ export function tsdbDumpArguments(arguments_: readonly string[], allowOpenMetric
   });
 }
 
-export function tsdbListArguments(arguments_: readonly string[]): Readonly<{
+export function tsdbListArguments(args: readonly string[]): Readonly<{
   path: string;
   humanReadable: boolean;
   json: boolean;
@@ -374,7 +380,7 @@ export function tsdbListArguments(arguments_: readonly string[]): Readonly<{
   const positional: string[] = [];
   let humanReadable = false;
   let json = false;
-  for (const argument of arguments_) {
+  for (const argument of args) {
     if (argument === '--human-readable') {
       humanReadable = true;
     } else if (argument === '--json') {
@@ -390,10 +396,12 @@ export function tsdbListArguments(arguments_: readonly string[]): Readonly<{
   return Object.freeze({ path: positional[0] ?? 'data', humanReadable, json });
 }
 
-export function positionalArguments(arguments_: readonly string[]): readonly string[] {
+export function positionalArguments(
+  args: readonly string[],
+): readonly string[] {
   const values: string[] = [];
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
     if (argument === '--server') {
       index += 1;
     } else if (!argument.startsWith('--')) {
@@ -403,7 +411,7 @@ export function positionalArguments(arguments_: readonly string[]): readonly str
   return values;
 }
 
-export function ruleTestArguments(arguments_: readonly string[]): Readonly<{
+export function ruleTestArguments(args: readonly string[]): Readonly<{
   files: readonly string[];
   runPatterns: readonly RegExp[];
   debug: boolean;
@@ -413,7 +421,7 @@ export function ruleTestArguments(arguments_: readonly string[]): Readonly<{
   enableNativeHistogramsAsClassic: boolean;
   enableConcurrentRuleEval: boolean;
 }> {
-  const featureOptions = ruleTestFeatureArguments(arguments_, 'Rule test');
+  const featureOptions = ruleTestFeatureArguments(args, 'Rule test');
   const files: string[] = [];
   const runPatterns: RegExp[] = [];
   let debug = false;
@@ -458,17 +466,17 @@ export function ruleTestArguments(arguments_: readonly string[]): Readonly<{
   });
 }
 
-export function serviceDiscoveryArguments(arguments_: readonly string[]): Readonly<{
+export function serviceDiscoveryArguments(args: readonly string[]): Readonly<{
   configPath: string;
   jobName: string;
   timeoutMs: number;
 }> {
   const positional: string[] = [];
   let timeoutMs = 30_000;
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index]!;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
     if (argument === '--timeout') {
-      const value = arguments_[index + 1];
+      const value = args[index + 1];
       if (!value || value.startsWith('--')) {throw new TypeError('--timeout requires a duration');}
       timeoutMs = parseDuration(value);
       index += 1;

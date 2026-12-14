@@ -160,6 +160,18 @@ describe('Prometheus protobuf exposition', () => {
     expect(ignoredTimestamp.samples[0]?.timestamp).toBe(options.timestamp);
   });
 
+  test('preserves negative zero gauge values', () => {
+    const gauge = metric([
+      bytes(2, Buffer.concat([fixed(1, -0), integer(2, 1)])),
+    ]);
+    const parsed = parsePrometheusProto(
+      scrape(metricFamily('negative_zero', 1, [gauge])),
+      options,
+    );
+
+    expect(Object.is(parsed.samples[0]?.value, -0)).toBe(true);
+  });
+
   test('writes le and quantile label values in the Prometheus 3 float format', () => {
     const histogram = metric([bytes(7, Buffer.concat([
       integer(1, 3), fixed(2, 1.5),
@@ -437,8 +449,25 @@ describe('Prometheus protobuf exposition', () => {
       .toThrow('wire type');
     expect(() => parsePrometheusProto(scrape(metricFamily('x', 1, [metric([bytes(2, Buffer.from([0x09, 0, 0, 0]))])])), options))
       .toThrow('Truncated Prometheus protobuf gauge value double');
-    expect(() => parsePrometheusProto(scrape(metricFamily('x', 1, [metric([bytes(1, pair('bad\nname', 'v')), bytes(2, fixed(1, 1))])])), options))
-      .toThrow('Invalid label name');
+    const utf8Label = parsePrometheusProto(
+      scrape(
+        metricFamily('x', 1, [
+          metric([bytes(1, pair('bad\nname', 'v')), bytes(2, fixed(1, 1))]),
+        ]),
+      ),
+      options,
+    );
+    expect(utf8Label.samples[0]?.labels).toContainEqual({
+      name: 'bad\nname',
+      value: 'v',
+    });
+    const invalidUtf8Name = Buffer.concat([
+      bytes(1, Buffer.from([0xc0, 0xaf])),
+      string(2, 'v'),
+    ]);
+    expect(() => parsePrometheusProto(scrape(metricFamily('x', 1, [metric([
+      bytes(1, invalidUtf8Name), bytes(2, fixed(1, 1)),
+    ])])), options)).toThrow();
     expect(() => parsePrometheusProto(scrape(metricFamily('x', 1, [metric([integer(6, Number.MAX_SAFE_INTEGER + 1), bytes(2, fixed(1, 1))])])), options))
       .toThrow('safe integer');
     expect(() => parsePrometheusProto(scrape(metricFamily('x', 1, [metric([bytes(2, fixed(1, 1))])])), { timestamp: Number.MAX_SAFE_INTEGER + 1 }))

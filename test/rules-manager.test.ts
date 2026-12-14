@@ -35,6 +35,64 @@ const alertRule: Rule = {
 };
 
 describe('rule manager alert state and templates', () => {
+  test('provides asynchronous status snapshots with optional alert details and cancellation', async () => {
+    const rules: Rule[] = [
+      {
+        kind: 'alerting',
+        alert: 'ApiDown',
+        expression: 'api',
+        forMs: 0,
+        keepFiringForMs: 0,
+        labels: {},
+        annotations: {},
+      },
+      {
+        kind: 'alerting',
+        alert: 'WorkerDown',
+        expression: 'worker',
+        forMs: 0,
+        keepFiringForMs: 0,
+        labels: {},
+        annotations: {},
+      },
+    ];
+    const manager = new RuleManager(
+      [group(rules)],
+      engine(async (expression, timestamp) => ({
+        kind: 'vector',
+        samples: [sample(expression, timestamp, 1, { instance: expression })],
+      })),
+      { append: async (_samples: readonly Sample[]) => undefined },
+    );
+    await manager.evaluateAt(1_000);
+
+    expect(await manager.getAlertsAsync()).toEqual(manager.getAlerts());
+    expect(await manager.getGroupsAsync()).toEqual(manager.getGroups());
+    const withoutAlertDetails = [];
+    for await (const status of manager.iterateGroupsAsync(undefined, {
+      includeAlerts: false,
+    })) {
+      withoutAlertDetails.push(status);
+    }
+    expect(
+      withoutAlertDetails[0]?.rules.map(({ state, alerts }) => [state, alerts]),
+    ).toEqual([
+      ['firing', []],
+      ['firing', []],
+    ]);
+
+    const aborted = new AbortController();
+    aborted.abort(new Error('status request cancelled'));
+    await expect(manager.getAlertsAsync(aborted.signal)).rejects.toThrow(
+      'status request cancelled',
+    );
+    await expect((async () => {
+      for await (const status of manager.iterateGroupsAsync(aborted.signal)) {
+        void status;
+      }
+    })()).rejects.toThrow('status request cancelled');
+  });
+
   test('moves pending alerts to firing, honors keep_firing_for and resets it on reappearance', async () => {
     const writes: Sample[][] = [];
     const storage = { append: async (samples: readonly Sample[]) => { writes.push([...samples]); } };

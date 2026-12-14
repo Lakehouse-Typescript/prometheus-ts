@@ -24,7 +24,16 @@ export class DatabaseCompactBlocksService {
     } finally {
       state.releaseCommitGate?.();
       if (state.preparedWalReplacement !== undefined) {
-        await this.runtime.state.wal.discardPreparedReplacement(state.preparedWalReplacement).catch(() => undefined);
+        let preservePreparedReplacement = false;
+        try {
+          preservePreparedReplacement = (await this.runtime.storageState.readCompactionCommitJournal())
+            ?.walReplacementStage !== undefined;
+        } catch {
+          preservePreparedReplacement = true;
+        }
+        if (!preservePreparedReplacement) {
+          await this.runtime.state.wal.discardPreparedReplacement(state.preparedWalReplacement).catch(() => undefined);
+        }
       }
     }
   }

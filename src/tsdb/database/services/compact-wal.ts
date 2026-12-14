@@ -32,7 +32,6 @@ export class DatabaseCompactWalService {
       this.retainWalSample(state, state.walSamplesReference.sampleAt(sampleIndex)!, range);
     }
     state.blockUlidsBySampleKey.clear();
-    state.compactionSampleIndexes.length = 0;
   }
 
   isInRetainedBlock(state: BlockCompactionState, key: CompactionSampleKey): boolean {
@@ -72,8 +71,9 @@ export class DatabaseCompactWalService {
     let needed = state.walSamplesSnapshotLength !== state.retainedWalSamples.length
       || state.walSampleIndexByKeyAtSnapshot.size !== state.retainedSnapshotSampleCount;
     if (needed) {return true;}
-    for (const slot of state.walSampleIndexByKeyAtSnapshot.values()) {
+    for (const slot of state.walSampleIndexByKeyAtSnapshot.scanValues()) {
       if (state.shouldYield()) {await yieldToEventLoop();}
+      if (slot === null) {continue;}
       if (slot !== undefined && state.retainedSnapshotSlots[slot] === 1) {continue;}
       needed = true;
       break;
@@ -94,11 +94,20 @@ export class DatabaseCompactWalService {
 
   async findDirectoriesToRemove(state: BlockCompactionState): Promise<void> {
     const entries = await readdir(this.runtime.state.blockDirectory, { withFileTypes: true });
-    state.directoriesToRemove = entries
-      .filter((entry) => entry.isDirectory()
-        && (isInterruptedBlockDirectory(entry.name)
-          || (/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(entry.name) && !state.retainedBlockUlids.has(entry.name))))
+    const knownObsoleteBlocks = state.existingBlocks
+      .filter((block) => !state.retainedBlockUlids.has(block.meta.ulid))
+      .map((block) => block.directory);
+    const unretainedCreatedBlocks = state.createdBlocks
+      .filter((block) => !state.retainedBlockUlids.has(block.meta.ulid))
+      .map((block) => block.directory);
+    const interruptedDirectories = entries
+      .filter((entry) => entry.isDirectory() && isInterruptedBlockDirectory(entry.name))
       .map((entry) => join(this.runtime.state.blockDirectory, entry.name));
+    state.directoriesToRemove = [...new Set([
+      ...knownObsoleteBlocks,
+      ...unretainedCreatedBlocks,
+      ...interruptedDirectories,
+    ])];
   }
 
   async prepareWalReplacement(state: BlockCompactionState): Promise<void> {
@@ -136,8 +145,13 @@ export class DatabaseCompactWalService {
 
   retainNewWalSample(state: BlockCompactionState, sample: Sample, stagedSamples?: Sample[]): void {
     const key = compactionSampleKey(sample, state.walSamplesReference);
-    if ((typeof key === 'bigint' && state.walSampleIndexByKeyAtSnapshot.has(key))
-      || state.retainedCatchupKeys.has(key)) {return;}
+    if (
+      (typeof key === 'bigint'
+        && state.walSampleIndexByKeyAtSnapshot.has(
+          key, state.compactionSampleIndexes,
+        ))
+      || state.retainedCatchupKeys.has(key)
+    ) {return;}
     const range = blockTimeRange(sample.timestamp, this.runtime.state.blockDurationMs);
     if (this.isBeforeRetentionCutoff(state, range)) {return;}
     state.retainedCatchupKeys.add(key);

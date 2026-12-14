@@ -17,6 +17,10 @@ import type {
   TargetStatus,
   TargetWorker,
 } from './manager-types.js';
+import {
+  providerDiscoveryDefinitions,
+  type ProviderDiscoveryKey,
+} from './manager-provider-registry.js';
 
 export abstract class ScrapeManagerState {
   protected readonly parseStartTimestamps: boolean;
@@ -34,43 +38,15 @@ export abstract class ScrapeManagerState {
   protected readonly metadataByTarget = new Map<string, readonly MetricMetadata[]>();
   protected readonly targetWorkers = new Map<string, TargetWorker>();
   protected readonly fileGroups = new Map<string, Map<string, readonly FileTargetGroup[]>>();
-  protected readonly dnsGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly httpGroups = new Map<string, readonly FileTargetGroup[]>();
+  protected readonly providerGroups = new Map<
+    ProviderDiscoveryKey,
+    Map<string, readonly FileTargetGroup[]>
+  >(providerDiscoveryDefinitions.map(({ key }) => [
+    key,
+    new Map<string, readonly FileTargetGroup[]>(),
+  ] as const));
   protected readonly httpDiscoveryClients = new Map<string, HttpClient>();
-  protected readonly consulGroups = new Map<string, readonly FileTargetGroup[]>();
   protected readonly consulDiscoveryClients = new Map<string, HttpClient>();
-  protected readonly kubernetesGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly ec2Groups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly ecsGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly lightsailGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly elasticacheGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly mskGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly mqGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly rdsGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly digitalOceanGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly gceGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly azureGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly hetznerGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly ionosGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly vultrGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly linodeGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly scalewayGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly nomadGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly eurekaGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly marathonGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly openstackGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly puppetDbGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly uyuniGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly ovhCloudGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly outscaleGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly tritonGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly stackitGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly kumaGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly ociGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly nerveGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly serversetGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly dockerGroups = new Map<string, readonly FileTargetGroup[]>();
-  protected readonly dockerSwarmGroups = new Map<string, readonly FileTargetGroup[]>();
   protected readonly targetLimitErrors = new Map<string, string>();
   protected readonly scrapeHttpClients = new Map<string, HttpClient>();
   protected readonly fileWatchers = new Map<string, FSWatcher>();
@@ -103,6 +79,16 @@ export abstract class ScrapeManagerState {
     const targetLists = createTargetLists(config);
     for (const target of targetLists.activeTargets) {this.addTarget(target);}
     this.retainDroppedTargets(targetLists.droppedTargets);
+  }
+
+  protected providerGroupsFor(
+    provider: ProviderDiscoveryKey,
+  ): Map<string, readonly FileTargetGroup[]> {
+    const groups = this.providerGroups.get(provider);
+    if (!groups) {
+      throw new Error(`Missing discovery group state for ${provider}`);
+    }
+    return groups;
   }
 
   protected baseDirectoryForJob(job: ScrapeConfig): string {

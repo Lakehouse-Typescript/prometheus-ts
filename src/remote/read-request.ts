@@ -1,7 +1,33 @@
-import { validateLabelName, type LabelMatcher } from "../model/labels.js";
-import { decompressSnappyBlock, readField, readLengthDelimited, readSafeInt64, readString, readVarint, requireWireType, skipField, type RemoteWriteCursor } from "./write-v1.js";
-import { maxQueriesPerRequest, maxMatchersPerQuery, selectResponseType, type RemoteReadQuery, type RemoteReadRequest, type RemoteReadResponseType } from './read-types.js';
-import { encodeVarint, encodeBytesField, encodeVarintField, encodeStringField, encodeSnappyLiteralBlock } from './read-wire.js';
+import { validateLabelName, type LabelMatcher } from '../model/labels.js';
+import {
+  decompressSnappyBlock,
+  readField,
+  readLengthDelimited,
+  readSafeInt64,
+  readString,
+  readVarint,
+  requireWireType,
+  skipField,
+  type RemoteWriteCursor,
+} from './write-v1.js';
+import {
+  MAX_REMOTE_READ_REQUEST_BYTES,
+  maxAcceptedResponseTypesPerRequest,
+  maxMatchersPerQuery,
+  maxMatchersPerRequest,
+  maxQueriesPerRequest,
+  selectResponseType,
+  type RemoteReadQuery,
+  type RemoteReadRequest,
+  type RemoteReadResponseType,
+} from './read-types.js';
+import {
+  encodeVarint,
+  encodeBytesField,
+  encodeVarintField,
+  encodeStringField,
+  encodeSnappyLiteralBlock,
+} from './read-wire.js';
 
 export function readMatcher(bytes: Buffer): LabelMatcher {
   const cursor: RemoteWriteCursor = { offset: 0 };
@@ -31,7 +57,10 @@ export function readMatcher(bytes: Buffer): LabelMatcher {
   return Object.freeze({ name, operator, value });
 }
 
-export function readQuery(bytes: Buffer): RemoteReadQuery {
+export function readQuery(
+  bytes: Buffer,
+  matcherLimit = maxMatchersPerQuery,
+): RemoteReadQuery {
   const cursor: RemoteWriteCursor = { offset: 0 };
   const matchers: LabelMatcher[] = [];
   let start = 0;
@@ -47,7 +76,9 @@ export function readQuery(bytes: Buffer): RemoteReadQuery {
     } else if (field.number === 3) {
       requireWireType(field, 2);
       matchers.push(readMatcher(readLengthDelimited(bytes, cursor, 'Remote read matcher')));
-      if (matchers.length > maxMatchersPerQuery) {throw new TypeError('Remote read query exceeds the matcher limit');}
+      if (matchers.length > matcherLimit) {
+        throw new TypeError('Remote read query exceeds the matcher limit');
+      }
     } else {
       skipField(bytes, cursor, field.wireType);
     }
@@ -56,26 +87,48 @@ export function readQuery(bytes: Buffer): RemoteReadQuery {
   return Object.freeze({ start, end, matchers: Object.freeze(matchers) });
 }
 
-export function decodeRemoteReadRequest(compressed: Buffer): RemoteReadRequest {
-  const bytes = decompressSnappyBlock(compressed);
+export function decodeRemoteReadRequest(
+  compressed: Buffer,
+  maxDecompressedBytes = MAX_REMOTE_READ_REQUEST_BYTES,
+): RemoteReadRequest {
+  const bytes = decompressSnappyBlock(compressed, maxDecompressedBytes);
   const cursor: RemoteWriteCursor = { offset: 0 };
   const queries: RemoteReadQuery[] = [];
   const acceptedResponseTypes: number[] = [];
+  let totalMatchers = 0;
+  const appendResponseType = (value: number): void => {
+    if (acceptedResponseTypes.length >= maxAcceptedResponseTypesPerRequest) {
+      throw new TypeError(
+        'Remote read request exceeds the response type limit',
+      );
+    }
+    acceptedResponseTypes.push(value);
+  };
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
     if (field.number === 1) {
       requireWireType(field, 2);
-      queries.push(readQuery(readLengthDelimited(bytes, cursor, 'Remote read query')));
+      const matcherBudget = Math.max(0, maxMatchersPerRequest - totalMatchers);
+      const query = readQuery(
+        readLengthDelimited(bytes, cursor, 'Remote read query'),
+        Math.min(maxMatchersPerQuery, matcherBudget),
+      );
+      totalMatchers += query.matchers.length;
+      queries.push(query);
       if (queries.length > maxQueriesPerRequest) {throw new TypeError('Remote read request exceeds the query limit');}
     } else if (field.number === 2) {
       if (field.wireType === 0) {
-        acceptedResponseTypes.push(Number(readVarint(bytes, cursor, 'Remote read response type')));
+        appendResponseType(Number(readVarint(
+          bytes, cursor, 'Remote read response type',
+        )));
       } else {
         requireWireType(field, 2);
         const packedBytes = readLengthDelimited(bytes, cursor, 'Remote read response types');
         const packedCursor: RemoteWriteCursor = { offset: 0 };
         while (packedCursor.offset < packedBytes.length) {
-          acceptedResponseTypes.push(Number(readVarint(packedBytes, packedCursor, 'Remote read response type')));
+          appendResponseType(Number(readVarint(
+            packedBytes, packedCursor, 'Remote read response type',
+          )));
         }
       }
     } else {
@@ -115,8 +168,27 @@ export function encodeQuery(query: RemoteReadQuery): Buffer {
 export function encodeRemoteReadRequest(
   queries: readonly RemoteReadQuery[],
   acceptedResponseTypes: readonly number[] = [1, 0],
+  maxRequestBytes = MAX_REMOTE_READ_REQUEST_BYTES,
 ): Buffer {
+  if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
+    throw new RangeError(
+      'Remote read request limit must be a positive safe integer',
+    );
+  }
   if (queries.length > maxQueriesPerRequest) {throw new RangeError('Remote read request exceeds the query limit');}
+  const matcherCount = queries.reduce(
+    (total, query) => total + query.matchers.length,
+    0,
+  );
+  if (matcherCount > maxMatchersPerRequest) {
+    throw new RangeError('Remote read request exceeds the matcher limit');
+  }
+  if (queries.some((query) => query.matchers.length > maxMatchersPerQuery)) {
+    throw new RangeError('Remote read query exceeds the matcher limit');
+  }
+  if (acceptedResponseTypes.length > maxAcceptedResponseTypesPerRequest) {
+    throw new RangeError('Remote read request exceeds the response type limit');
+  }
   if (acceptedResponseTypes.some((type) => type !== 0 && type !== 1)) {
     throw new TypeError('Remote read response types must be SAMPLES (0) or STREAMED_XOR_CHUNKS (1)');
   }
@@ -126,7 +198,18 @@ export function encodeRemoteReadRequest(
       ? []
       : [encodeBytesField(2, Buffer.concat(acceptedResponseTypes.map(encodeVarint))) ]),
   ]);
-  return encodeSnappyLiteralBlock(request);
+  if (request.length > maxRequestBytes) {
+    throw new RangeError(
+      `Remote read request exceeds ${maxRequestBytes} bytes`,
+    );
+  }
+  const compressed = encodeSnappyLiteralBlock(request);
+  if (compressed.length > maxRequestBytes) {
+    throw new RangeError(
+      `Remote read request exceeds ${maxRequestBytes} bytes`,
+    );
+  }
+  return compressed;
 }
 
 export function selectRemoteReadResponseType(request: RemoteReadRequest): RemoteReadResponseType {

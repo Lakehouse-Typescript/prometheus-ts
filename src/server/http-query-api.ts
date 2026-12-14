@@ -30,7 +30,7 @@ import {
 import { requestQueryContext } from './http-secured-server.js';
 import { formatPromQL } from '../promql/format.js';
 import { translatePromQLAst, validatePromQLExpression } from '../promql/translate.js';
-import { parseTimestamp } from '../util/duration.js';
+import { badRequest, parseHttpInput, parseHttpTimestamp } from './http-errors.js';
 
 function appendCost<T extends object>(
   result: T,
@@ -92,7 +92,7 @@ async function estimateBeforeQuery(
 
 function queryText(params: URLSearchParams): string {
   const query = params.get('query');
-  if (!query) {throw new TypeError('The query parameter is required');}
+  if (!query) {throw badRequest('The query parameter is required');}
   return query;
 }
 
@@ -133,9 +133,9 @@ function requiredRangeTimestamp(
   target: 'start' | 'end',
 ): number {
   if (!startText || !endText || !stepText) {
-    throw new TypeError('The query, start, end, and step parameters are required');
+    throw badRequest('The query, start, end, and step parameters are required');
   }
-  return parseTimestamp(target === 'start' ? startText : endText);
+  return parseHttpTimestamp(target === 'start' ? startText : endText);
 }
 
 async function handleFormatQueryRoute(
@@ -148,11 +148,11 @@ async function handleFormatQueryRoute(
   const params = await parameters(request, url);
   const query = queryText(params);
   const parserOptions = { allowUnquotedUTF8Names: options.queryEngine.enableUnquotedUTF8Names };
-  const expression = parsePromQL(query, parserOptions);
-  validatePromQLExpression(expression, {
+  const expression = parseHttpInput(() => parsePromQL(query, parserOptions));
+  parseHttpInput(() => validatePromQLExpression(expression, {
     enableExperimentalFunctions: options.queryEngine.enableExperimentalFunctions,
     enableBinopFillModifiers: options.queryEngine.enablePromQLBinopFillModifiers,
-  });
+  }));
   const data = url.pathname === '/api/v1/format_query'
     ? formatPromQL(expression, parserOptions)
     : translatePromQLAst(expression);
@@ -234,10 +234,10 @@ async function handleExemplarsQueryRoute(
   const query = queryText(params);
   const start = parseOptionalTime(params.get('start'), Number.MIN_SAFE_INTEGER);
   const end = parseOptionalTime(params.get('end'), Date.now());
-  if (start > end) {throw new RangeError('The start time must not be later than the end time');}
-  const selectors = collectSelectorMatchers(parsePromQL(query, {
+  if (start > end) {throw badRequest('The start time must not be later than the end time');}
+  const selectors = collectSelectorMatchers(parseHttpInput(() => parsePromQL(query, {
     allowUnquotedUTF8Names: options.queryEngine.enableUnquotedUTF8Names,
-  }));
+  })));
   const context = requestQueryContext(signal);
   const exemplars = await collectQueryExemplars(options, selectors, { start, end }, context);
   const result = await serializeExemplarGroups(exemplars, context);

@@ -2,18 +2,22 @@ import type { DatabaseCompactLargerContext } from '../runtime.js';
 import { open } from 'node:fs/promises';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { join } from 'node:path';
-import { labelsFingerprint } from '../../../model/labels.js';
+import { compareLabelSets } from '../../../model/labels.js';
 import { samplesEqual, type TimeSeries } from '../../../model/sample.js';
 import {
   readPrometheusBlockIndex,
-  readPrometheusBlockSelections,
-  writeStoredPrometheusBlock,
   type PrometheusBlock,
   type PrometheusBlockParent,
 } from '../../prometheus-block.js';
+import {
+  writeStoredPrometheusBlockFromSeries,
+} from '../../prometheus-block/block-writing.js';
+import {
+  iteratePrometheusBlockSeriesInRange,
+} from '../../prometheus-block/selections.js';
 import { sortByTimestamp, sortCooperatively } from '../../../util/sort.js';
 import { prometheusBlockRanges } from '../compaction-helpers.js';
-import { type MutableSeries, blockWithoutSeries } from '../early.js';
+import { blockWithoutSeries } from '../early.js';
 import { DuplicateSampleError, directoryByteSize } from '../options.js';
 
 type LargerCompactionState = {
@@ -44,8 +48,12 @@ export class DatabaseCompactLargerService {
       }
       return await this.finishLargerCompaction(state);
     } catch (error) {
-      await this.recoverLargerCompaction();
       this.runtime.state.maintenanceNeeded = true;
+      try {
+        await this.recoverLargerCompaction();
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'Unable to recover after larger TSDB compaction failed');
+      }
       throw error;
     }
   }
@@ -150,10 +158,13 @@ export class DatabaseCompactLargerService {
     await sortCooperatively(targetBlocks, comparePrometheusBlocks);
     const range = await this.promotionRange(targetMinTime, targetDuration, targetBlocks);
     if (!range || !this.isPromotionEligible(state, range, targetMinTime, targetDuration, targetBlocks, highTime)) {return undefined;}
-    const seriesByFingerprint = await this.readPromotionSeries(state, targetBlocks, range);
-    if (seriesByFingerprint.size === 0) {return undefined;}
-    const series = await this.buildPromotedSeries(state, seriesByFingerprint);
-    const block = await this.writePromotedBlock(targetBlocks, range, series);
+    const block = await this.writePromotedBlock(
+      targetBlocks,
+      range,
+      () => this.iteratePromotedSeries(state, targetBlocks, range),
+      includeSeries,
+    );
+    if (!block) {return undefined;}
     const resultBlock = includeSeries ? block : blockWithoutSeries(block);
     state.createdBlocks.push(resultBlock);
     return resultBlock;
@@ -191,69 +202,95 @@ export class DatabaseCompactLargerService {
       && blocks.length > 1;
   }
 
-  async readPromotionSeries(
+  async *iteratePromotedSeries(
     state: LargerCompactionState,
     blocks: readonly PrometheusBlock[],
     range: PromotionRange,
-  ): Promise<Map<string, MutableSeries>> {
-    const releases = blocks.map((block) => this.runtime.storageState.acquireBlockReadLease(block.meta.ulid));
-    const grouped = new Map<string, MutableSeries>();
+  ): AsyncGenerator<TimeSeries> {
+    const releases: Array<() => void> = [];
+    const iterators: AsyncGenerator<TimeSeries>[] = [];
+    const current: IteratorResult<TimeSeries>[] = [];
     try {
-      for (const block of blocks) {await this.collectPromotionBlockSeries(state, block, range, grouped);}
+      for (const block of blocks) {
+        releases.push(
+          this.runtime.storageState.acquireBlockReadLease(block.meta.ulid),
+        );
+        const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
+        if (!index) {
+          throw new Error(
+            `Missing query index for TSDB block ${block.meta.ulid}`,
+          );
+        }
+        iterators.push(iteratePrometheusBlockSeriesInRange(
+          block.directory,
+          index,
+          { minTime: range.minTime, maxTime: range.maxTime - 1 },
+        ));
+      }
+      for (const iterator of iterators) {current.push(await iterator.next());}
+      while (true) {
+        let firstIndex = -1;
+        for (let index = 0; index < current.length; index += 1) {
+          const candidate = current[index];
+          if (!candidate || candidate.done) {continue;}
+          if (
+            firstIndex < 0
+            || compareLabelSets(
+              candidate.value.labels,
+              current[firstIndex]!.value.labels,
+            ) < 0
+          ) {
+            firstIndex = index;
+          }
+        }
+        if (firstIndex < 0) {return;}
+        const labels = current[firstIndex]!.value.labels;
+        const matchingIndexes: number[] = [];
+        const samples: TimeSeries['samples'][number][] = [];
+        for (let index = 0; index < current.length; index += 1) {
+          const item = current[index];
+          if (
+            !item
+            || item.done
+            || compareLabelSets(item.value.labels, labels) !== 0
+          ) {continue;}
+          matchingIndexes.push(index);
+          for (const sample of item.value.samples) {
+            if (!this.runtime.storageState.isDeleted(sample)) {
+              samples.push(sample);
+            }
+            if (state.shouldYield()) {await yieldToEventLoop();}
+          }
+        }
+        await sortByTimestamp(samples);
+        await this.removeDuplicatePromotedSamples(state, samples);
+        const promoted = samples.length === 0
+          ? undefined
+          : Object.freeze({
+            labels,
+            samples: Object.freeze(samples),
+          });
+        const nextItems = await Promise.all(
+          matchingIndexes.map((index) => iterators[index]!.next()),
+        );
+        for (let offset = 0; offset < matchingIndexes.length; offset += 1) {
+          current[matchingIndexes[offset]!] = nextItems[offset]!;
+        }
+        if (promoted) {yield promoted;}
+        if (state.shouldYield()) {await yieldToEventLoop();}
+      }
     } finally {
+      await Promise.allSettled(
+        iterators.map((iterator) => iterator.return?.()),
+      );
       for (const release of releases) {release();}
     }
-    return grouped;
   }
 
-  async collectPromotionBlockSeries(
+  async removeDuplicatePromotedSamples(
     state: LargerCompactionState,
-    block: PrometheusBlock,
-    range: PromotionRange,
-    grouped: Map<string, MutableSeries>,
+    samples: TimeSeries['samples'][number][],
   ): Promise<void> {
-    const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
-    if (!index) {throw new Error(`Missing query index for TSDB block ${block.meta.ulid}`);}
-    const series = await readPrometheusBlockSelections(block.directory, index, [
-      { matchers: [], ranges: [{ minTime: range.minTime, maxTime: range.maxTime - 1 }] },
-    ]);
-    for (const item of series) {
-      await this.appendPromotedSamples(state, grouped, item);
-    }
-  }
-
-  async appendPromotedSamples(
-    state: LargerCompactionState,
-    grouped: Map<string, MutableSeries>,
-    item: TimeSeries,
-  ): Promise<void> {
-    const fingerprint = labelsFingerprint(item.labels);
-    let candidate = grouped.get(fingerprint);
-    for (const sample of item.samples) {
-      if (!this.runtime.storageState.isDeleted(sample)) {
-        candidate ??= { labels: item.labels, samples: [] };
-        candidate.samples.push(sample);
-      }
-      if (state.shouldYield()) {await yieldToEventLoop();}
-    }
-    if (candidate) {grouped.set(fingerprint, candidate);}
-  }
-
-  async buildPromotedSeries(
-    state: LargerCompactionState,
-    grouped: Map<string, MutableSeries>,
-  ): Promise<TimeSeries[]> {
-    const result: TimeSeries[] = [];
-    for (const candidate of grouped.values()) {
-      await sortByTimestamp(candidate.samples);
-      await this.removeDuplicatePromotedSamples(state, candidate.samples);
-      result.push(Object.freeze({ labels: candidate.labels, samples: Object.freeze(candidate.samples) }));
-    }
-    grouped.clear();
-    return result;
-  }
-
-  async removeDuplicatePromotedSamples(state: LargerCompactionState, samples: MutableSeries['samples']): Promise<void> {
     let uniqueCount = 0;
     for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
       const sample = samples[sampleIndex]!;
@@ -272,19 +309,32 @@ export class DatabaseCompactLargerService {
   async writePromotedBlock(
     targetBlocks: readonly PrometheusBlock[],
     range: PromotionRange,
-    series: readonly TimeSeries[],
-  ): Promise<PrometheusBlock> {
+    series: () => AsyncIterable<TimeSeries>,
+    includeSeries: boolean,
+  ): Promise<PrometheusBlock | undefined> {
     const parents = this.promotionParents(targetBlocks);
     const sources = this.promotionSources(targetBlocks);
     const hints = this.sharedPromotionHints(targetBlocks);
-    const block = await writeStoredPrometheusBlock(this.runtime.state.blockDirectory, series, {
-      timeRange: range,
-      parents,
-      compactionLevel: targetBlocks.reduce((level, parent) => Math.max(level, parent.meta.compaction.level), 1) + 1,
-      sources: [...sources].sort(),
-      ...(hints.length === 0 ? {} : { hints }),
-    });
-    this.runtime.state.blockIndexes.set(block.meta.ulid, await readPrometheusBlockIndex(block.directory, { lazySeries: true }));
+    const block = await writeStoredPrometheusBlockFromSeries(
+      this.runtime.state.blockDirectory,
+      series,
+      {
+        timeRange: range,
+        parents,
+        compactionLevel: targetBlocks.reduce(
+          (level, parent) => Math.max(level, parent.meta.compaction.level),
+          1,
+        ) + 1,
+        sources: [...sources].sort(),
+        ...(hints.length === 0 ? {} : { hints }),
+      },
+      includeSeries,
+    );
+    if (!block) {return undefined;}
+    this.runtime.state.blockIndexes.set(
+      block.meta.ulid,
+      await readPrometheusBlockIndex(block.directory, { lazySeries: true }),
+    );
     this.runtime.state.blockSizeBytesByUlid.set(block.meta.ulid, await directoryByteSize(block.directory));
     return block;
   }
@@ -320,8 +370,25 @@ export class DatabaseCompactLargerService {
 
   async finishLargerCompaction(state: LargerCompactionState): Promise<readonly PrometheusBlock[]> {
     if (state.createdBlocks.length === 0) {return Object.freeze([]);}
+    const createdUlids = new Set(state.createdBlocks.map((block) => block.meta.ulid));
+    const retainedCreatedBlocks = state.blocksToPromote.filter((block) => createdUlids.has(block.meta.ulid));
+    const parentUlids = [...new Set(retainedCreatedBlocks.flatMap((block) =>
+      block.meta.compaction.parents?.map((parent) => parent.ulid) ?? []))];
+    const supersededUlids = [...new Set([...parentUlids, ...state.replacedBlockUlids])];
+    const hasCommitJournal = supersededUlids.length > 0 || retainedCreatedBlocks.length > 0;
+    if (hasCommitJournal) {
+      await this.runtime.storageState.writeCompactionCommitJournal(
+        retainedCreatedBlocks.map((block) => block.meta.ulid),
+        parentUlids,
+        supersededUlids,
+      );
+    }
     this.runtime.storageState.installBlockState(await this.runtime.storageState.prepareBlockState(state.blocksToPromote));
-    await this.removePromotedParentDirectories(state.replacedBlockUlids);
+    await this.removePromotedParentDirectories(new Set(supersededUlids));
+    await this.runtime.storageState.cleanPendingCompactionOutputs();
+    if (hasCommitJournal) {
+      await this.runtime.storageState.clearCompactionCommitJournal();
+    }
     return Object.freeze(state.createdBlocks);
   }
 
@@ -340,10 +407,13 @@ export class DatabaseCompactLargerService {
 
   async recoverLargerCompaction(): Promise<void> {
     try {
+      await this.runtime.storageState.cleanInterruptedBlockDirectories();
       const blocks = await this.runtime.storageState.readBlocks();
       await this.runtime.storageState.setBlocks(blocks, { rebuildBlockSeriesFingerprints: true });
-    } catch {
-      return;
+      this.runtime.state.compactionCommitRecoveryRequired = false;
+    } catch (error) {
+      this.runtime.state.compactionCommitRecoveryRequired = true;
+      throw error;
     }
   }
 }

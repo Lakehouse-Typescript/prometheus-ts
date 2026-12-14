@@ -5,6 +5,7 @@ import type {
   OtlpNumberPoint,
   OtlpRequest,
 } from './types.js';
+import { OtlpRequestError } from './errors.js';
 
 const uint64Max = (1n << 64n) - 1n;
 const noRecordedValueMask = 1;
@@ -65,7 +66,11 @@ function denseBuckets(buckets: ReadonlyMap<number, bigint>): Readonly<{ offset: 
   const indices = [...buckets.keys()].sort((left, right) => left - right);
   const offset = indices[0] ?? 0;
   const end = indices[indices.length - 1] ?? offset;
-  if (end - offset >= 1_000_000) {throw new RangeError('OTLP exponential histogram span exceeds one million buckets');}
+  if (end - offset >= 1_000_000) {
+    throw new OtlpRequestError(
+      'OTLP exponential histogram span exceeds one million buckets',
+    );
+  }
   const bucketCounts = Array.from({ length: end - offset + 1 }, (_, index) => buckets.get(offset + index) ?? 0n);
   return Object.freeze({ offset, bucketCounts: Object.freeze(bucketCounts) });
 }

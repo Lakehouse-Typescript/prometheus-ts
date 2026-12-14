@@ -3,9 +3,10 @@ import type { Exemplar } from '../model/exemplar.js';
 import type { MetricMetadata } from '../model/metadata.js';
 import type { NativeHistogramInput } from '../model/histogram.js';
 
+export { maxLabelsPerSeries } from './write-limits.js';
+
 export const maxSeriesPerRequest = 100_000;
 export const maxSamplesPerRequest = 1_000_000;
-export const maxLabelsPerSeries = 10_000;
 export const maxSymbolsPerRequest = 1_000_000;
 export const maxBucketsPerHistogramSide = 1_000_000;
 export const uint32Max = 0xffff_ffffn;
@@ -60,5 +61,6 @@ export type RawTimeSeries = Readonly<{
   samples: readonly Buffer[];
   histograms: readonly Buffer[];
   exemplars: readonly Buffer[];
+  labelCount: number;
   metadata?: RawMetadata;
 }>;

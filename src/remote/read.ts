@@ -1,4 +1,8 @@
-export { MAX_REMOTE_READ_RESPONSE_BYTES, RemoteReadUnsupportedError } from './read-types.js';
+export {
+  MAX_REMOTE_READ_REQUEST_BYTES,
+  MAX_REMOTE_READ_RESPONSE_BYTES,
+  RemoteReadUnsupportedError,
+} from './read-types.js';
 export type { RemoteReadQuery, RemoteReadRequest, RemoteReadResponseType, RemoteReadQueryResults } from './read-types.js';
 export { decodeRemoteReadRequest, encodeRemoteReadRequest, selectRemoteReadResponseType } from './read-request.js';
 export { encodeRemoteReadSamplesResponse, encodeRemoteReadSamplesResponseAsync, encodeRemoteReadSamplesBody, encodeRemoteReadSamplesBodyAsync } from './read-encode.js';

@@ -2,7 +2,9 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { readVarint, type ProtobufCursor } from '../util/protobuf.js';
 
 type Cursor = ProtobufCursor;
-const maxDecompressedBytes = 128 * 1024 * 1024;
+export const MAX_REMOTE_WRITE_REQUEST_BYTES = 32 * 1024 * 1024;
+export const MAX_REMOTE_WRITE_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+const defaultMaxDecompressedBytes = MAX_REMOTE_WRITE_DECOMPRESSED_BYTES;
 
 export class RemoteWritePayloadTooLargeError extends Error {
   constructor(message: string) {
@@ -11,22 +13,50 @@ export class RemoteWritePayloadTooLargeError extends Error {
   }
 }
 
-export function snappyBlockDecompressedLength(compressed: Buffer): number {
-  const cursor: Cursor = { offset: 0 };
+export function assertRemoteWriteRequestSize(compressed: Buffer): void {
+  if (compressed.length > MAX_REMOTE_WRITE_REQUEST_BYTES) {
+    throw new RemoteWritePayloadTooLargeError(
+      `Remote write request exceeds ${MAX_REMOTE_WRITE_REQUEST_BYTES} bytes`,
+    );
+  }
+}
+
+function readSnappyOutputLength(
+  compressed: Buffer,
+  cursor: Cursor,
+  maxOutputBytes: number,
+): number {
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
+    throw new RangeError(
+      'Snappy output limit must be a non-negative safe integer',
+    );
+  }
   const decodedLength = readVarint(compressed, cursor, 'Snappy length');
-  if (decodedLength > BigInt(maxDecompressedBytes)) {
-    throw new RemoteWritePayloadTooLargeError(`Snappy payload exceeds ${maxDecompressedBytes} decompressed bytes`);
+  if (decodedLength > BigInt(maxOutputBytes)) {
+    throw new RemoteWritePayloadTooLargeError(
+      `Snappy payload exceeds ${maxOutputBytes} decompressed bytes`,
+    );
   }
   return Number(decodedLength);
 }
 
-export function decompressSnappyBlock(compressed: Buffer): Buffer {
+export function snappyBlockDecompressedLength(
+  compressed: Buffer,
+  maxOutputBytes = defaultMaxDecompressedBytes,
+): number {
   const cursor: Cursor = { offset: 0 };
-  const decodedLength = readVarint(compressed, cursor, 'Snappy length');
-  if (decodedLength > BigInt(maxDecompressedBytes)) {
-    throw new RemoteWritePayloadTooLargeError(`Snappy payload exceeds ${maxDecompressedBytes} decompressed bytes`);
-  }
-  const output = Buffer.allocUnsafe(Number(decodedLength));
+  return readSnappyOutputLength(compressed, cursor, maxOutputBytes);
+}
+
+export function decompressSnappyBlock(
+  compressed: Buffer,
+  maxOutputBytes = defaultMaxDecompressedBytes,
+): Buffer {
+  const cursor: Cursor = { offset: 0 };
+  const outputLength = readSnappyOutputLength(
+    compressed, cursor, maxOutputBytes,
+  );
+  const output = Buffer.allocUnsafe(outputLength);
   let outputOffset = 0;
 
   while (cursor.offset < compressed.length) {
@@ -95,13 +125,13 @@ export function decompressSnappyBlock(compressed: Buffer): Buffer {
 export async function decompressSnappyBlockAsync(
   compressed: Buffer,
   checkTimeout?: () => void,
+  maxOutputBytes = defaultMaxDecompressedBytes,
 ): Promise<Buffer> {
   const cursor: Cursor = { offset: 0 };
-  const decodedLength = readVarint(compressed, cursor, 'Snappy length');
-  if (decodedLength > BigInt(maxDecompressedBytes)) {
-    throw new RemoteWritePayloadTooLargeError(`Snappy payload exceeds ${maxDecompressedBytes} decompressed bytes`);
-  }
-  const output = Buffer.allocUnsafe(Number(decodedLength));
+  const outputLength = readSnappyOutputLength(
+    compressed, cursor, maxOutputBytes,
+  );
+  const output = Buffer.allocUnsafe(outputLength);
   let outputOffset = 0;
   let workSinceYield = 0;
   const yieldIfNeeded = async (): Promise<void> => {

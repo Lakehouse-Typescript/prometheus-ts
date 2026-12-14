@@ -9,8 +9,10 @@ import { log, setLogLevel } from './util/logger.js';
 
 export { parseCliArguments, resolveExternalUrlForTls } from './cli-options.js';
 
-export async function runCli(arguments_: readonly string[] = process.argv.slice(2)): Promise<void> {
-  const options = parseCliArguments(arguments_);
+export async function runCli(
+  args: readonly string[] = process.argv.slice(2),
+): Promise<void> {
+  const options = parseCliArguments(args);
   setLogLevel(options.logLevel);
   if (options.help) {printCliHelp(); return;}
   if (options.version) {printCliVersion(); return;}

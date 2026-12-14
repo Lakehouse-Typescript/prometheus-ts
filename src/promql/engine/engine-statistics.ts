@@ -5,7 +5,45 @@ import { type FloatSample } from '../../model/sample.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 
 const emptyAggregatedLabels: readonly Label[] = Object.freeze([]);
-const aggregateLabelCache = new WeakMap<readonly Label[], Map<string, readonly Label[]>>();
+type AggregateGrouping = NonNullable<AggregateExpression['grouping']>;
+type AggregateLabelCacheEntry = Readonly<{
+  mode: AggregateGrouping['mode'];
+  labels: readonly string[];
+  result: readonly Label[];
+}>;
+
+const immutableLabelSets = new WeakSet<readonly Label[]>();
+const aggregateLabelCache = new WeakMap<
+  readonly Label[],
+  WeakMap<object, Map<boolean, AggregateLabelCacheEntry>>
+>();
+
+function isImmutableLabelSet(labels: readonly Label[]): boolean {
+  if (immutableLabelSets.has(labels)) {return true;}
+  if (!Object.isFrozen(labels) || !labels.every(Object.isFrozen)) {
+    return false;
+  }
+  immutableLabelSets.add(labels);
+  return true;
+}
+
+function aggregateCacheEntryMatches(
+  entry: AggregateLabelCacheEntry,
+  grouping: AggregateGrouping,
+): boolean {
+  if (
+    entry.mode !== grouping.mode ||
+    entry.labels.length !== grouping.labels.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < grouping.labels.length; index += 1) {
+    if (entry.labels[index] !== grouping.labels[index]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function aggregateLabels(
   labels: readonly Label[],
@@ -13,10 +51,13 @@ export function aggregateLabels(
   dropTypeAndUnitLabels = false,
 ): readonly Label[] {
   if (!grouping) {return emptyAggregatedLabels;}
-  const cacheable = Object.isFrozen(labels) && labels.every(Object.isFrozen);
-  const cacheKey = cacheable ? JSON.stringify([grouping.mode, grouping.labels, dropTypeAndUnitLabels]) : '';
-  const cached = cacheable ? aggregateLabelCache.get(labels) : undefined;
-  if (cached?.has(cacheKey)) {return cached.get(cacheKey)!;}
+  const cacheable = isImmutableLabelSet(labels);
+  const cached = cacheable
+    ? aggregateLabelCache.get(labels)?.get(grouping)?.get(dropTypeAndUnitLabels)
+    : undefined;
+  if (cached && aggregateCacheEntryMatches(cached, grouping)) {
+    return cached.result;
+  }
   const selected = new Set(grouping.labels);
   const result = grouping.mode === 'by'
     ? normalizeLabels(labels.filter(({ name }) => selected.has(name)))
@@ -24,10 +65,18 @@ export function aggregateLabels(
       && (!dropTypeAndUnitLabels || (name !== '__type__' && name !== '__unit__'))
       && !selected.has(name)));
   if (cacheable) {
-    const entries = cached ?? new Map<string, readonly Label[]>();
-    if (entries.size >= 4) {entries.clear();}
-    entries.set(cacheKey, result);
-    aggregateLabelCache.set(labels, entries);
+    const byGrouping =
+      aggregateLabelCache.get(labels) ??
+      new WeakMap<object, Map<boolean, AggregateLabelCacheEntry>>();
+    const entries =
+      byGrouping.get(grouping) ?? new Map<boolean, AggregateLabelCacheEntry>();
+    entries.set(dropTypeAndUnitLabels, {
+      mode: grouping.mode,
+      labels: [...grouping.labels],
+      result,
+    });
+    byGrouping.set(grouping, entries);
+    aggregateLabelCache.set(labels, byGrouping);
   }
   return result;
 }
@@ -329,112 +378,15 @@ export async function linearRegressionCooperatively(
   };
 }
 
-export function quantile(q: number, values: readonly number[]): number {
-  if (Number.isNaN(q) || values.length === 0) {return Number.NaN;}
-  if (q < 0) {return -Infinity;}
-  if (q > 1) {return Infinity;}
-  const sorted = [...values].sort((left, right) => {
-    if (Number.isNaN(left)) {return Number.isNaN(right) ? 0 : -1;}
-    if (Number.isNaN(right)) {return 1;}
-    if (left < right) {return -1;}
-    if (left > right) {return 1;}
-    return 0;
-  });
-  if (sorted.length === 1) {return sorted[0]!;}
-  const rank = q * (sorted.length - 1);
-  const lower = Math.floor(rank);
-  const upper = Math.ceil(rank);
-  const low = sorted[lower]!;
-  const high = sorted[upper]!;
-  const weight = rank - lower;
-  if (weight === 0) {return low;}
-  if (low === high && Object.is(low, high)) {return low;}
-  return low * (1 - weight) + high * weight;
-}
-
-export async function stableSortCooperatively<T>(
-  values: T[],
-  compare: (left: T, right: T) => number,
-  context: PromQLQueryContext,
-  preserveInput = true,
-): Promise<T[]> {
-  let source = preserveInput ? [...values] : values;
-  if (source.length < 2) {return source;}
-  let destination = new Array<T>(source.length);
-  let processed = 0;
-  const checkpoint = (): Promise<void> | undefined => {
-    processed += 1;
-    if (processed % 1_024 !== 0) {return undefined;}
-    context.checkTimeout();
-    return yieldToEventLoop().then(() => context.checkTimeout());
-  };
-
-  for (let width = 1; width < source.length; width *= 2) {
-    for (let start = 0; start < source.length; start += width * 2) {
-      const middle = Math.min(start + width, source.length);
-      const end = Math.min(start + width * 2, source.length);
-      let leftIndex = start;
-      let rightIndex = middle;
-      let outputIndex = start;
-      while (leftIndex < middle && rightIndex < end) {
-        const yielding = checkpoint();
-        if (yielding) {await yielding;}
-        const order = compare(source[leftIndex]!, source[rightIndex]!);
-        if (Number.isNaN(order) || order <= 0) {
-          destination[outputIndex] = source[leftIndex]!;
-          leftIndex += 1;
-        } else {
-          destination[outputIndex] = source[rightIndex]!;
-          rightIndex += 1;
-        }
-        outputIndex += 1;
-      }
-      while (leftIndex < middle) {
-        const yielding = checkpoint();
-        if (yielding) {await yielding;}
-        destination[outputIndex] = source[leftIndex]!;
-        leftIndex += 1;
-        outputIndex += 1;
-      }
-      while (rightIndex < end) {
-        const yielding = checkpoint();
-        if (yielding) {await yielding;}
-        destination[outputIndex] = source[rightIndex]!;
-        rightIndex += 1;
-        outputIndex += 1;
-      }
-    }
-    [source, destination] = [destination, source];
-  }
-  return source;
-}
-
-export async function quantileCooperatively(
-  q: number,
-  values: number[],
-  context: PromQLQueryContext,
-): Promise<number> {
-  if (Number.isNaN(q) || values.length === 0) {return Number.NaN;}
-  if (q < 0) {return -Infinity;}
-  if (q > 1) {return Infinity;}
-  const sorted = await stableSortCooperatively(values, (left, right) => {
-    if (Number.isNaN(left)) {return Number.isNaN(right) ? 0 : -1;}
-    if (Number.isNaN(right)) {return 1;}
-    if (left < right) {return -1;}
-    if (left > right) {return 1;}
-    return 0;
-  }, context, false);
-  if (sorted.length === 1) {return sorted[0]!;}
-  const rank = q * (sorted.length - 1);
-  const lower = Math.floor(rank);
-  const upper = Math.ceil(rank);
-  const low = sorted[lower]!;
-  const high = sorted[upper]!;
-  const weight = rank - lower;
-  if (weight === 0) {return low;}
-  if (low === high && Object.is(low, high)) {return low;}
-  return low * (1 - weight) + high * weight;
-}
+export {
+  compareQuantileValues,
+  quantile,
+  quantileCooperatively,
+  quantileFromSortedValues,
+  quantileInPlace,
+  quantileSelectInPlace,
+  stableSortCooperatively,
+} from './engine-quantile-statistics.js';
 
 export function samePromQLFloatValue(left: number, right: number): boolean {
   return left === right || (Number.isNaN(left) && Number.isNaN(right));

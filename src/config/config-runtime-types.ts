@@ -94,10 +94,17 @@ export type AlertmanagerConfig = Readonly<{
 }> & Partial<ServiceDiscoveryConfigs>;
 
 export type RemoteWriteQueueConfig = Readonly<{
+  minShards?: number;
+  maxShards?: number;
+  retryOnHttp429?: boolean;
   capacity: number;
   maxMemoryBytes?: number;
+  maxInFlightBytes?: number;
   maxDiskBytes: number;
   maxSamplesPerSend: number;
+  batchSendDeadlineMs?: number;
+  sampleAgeLimitMs?: number;
+  shardByLabels?: readonly string[];
   minBackoffMs: number;
   maxBackoffMs: number;
 }>;

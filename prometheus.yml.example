@@ -89,7 +89,7 @@ scrape_configs:
     # native_histogram_bucket_limit: 160
     # native_histogram_min_bucket_factor: 1.1
 
-# Scrape jobs support shared authentication, TLS, proxy, and HTTP header settings.
+# Scrape jobs support authentication, TLS, proxy, and HTTP header settings.
 #  - job_name: secured-application
 #    static_configs:
 #      - targets: [metrics.example.net:9443]
@@ -99,10 +99,9 @@ scrape_configs:
 #      - targets: [localhost:9100]
 #        labels:
 #          __unix_socket__: /run/exporter/metrics.sock
-#    http_config:
-#      bearer_token_file: /etc/prometheus/application-token
-#      tls_config:
-#        ca_file: /etc/prometheus/application-ca.pem
+#    bearer_token_file: /etc/prometheus/application-token
+#    tls_config:
+#      ca_file: /etc/prometheus/application-ca.pem
 
 # DNS service discovery accepts SRV records and A, AAAA, MX, or NS lookups with a configured port.
 #  - job_name: dns-services
@@ -346,6 +345,13 @@ scrape_configs:
 #     tls_config:
 #       ca_file: /etc/prometheus/remote-write-ca.pem
 #     queue_config:
+#       min_shards: 1
+#       max_shards: 50
 #       capacity: 10000
 #       max_memory_bytes: 16777216
+#       max_in_flight_bytes: 67108864
 #       max_disk_bytes: 1073741824
+#       max_samples_per_send: 2000
+#       batch_send_deadline: 5s
+#       sample_age_limit: 0s
+#       shard_by_labels: []

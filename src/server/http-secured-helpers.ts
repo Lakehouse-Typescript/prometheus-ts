@@ -79,3 +79,92 @@ export class WebRequestRateLimiter {
   }
 }
 
+type WebAuthenticationAttemptBucket = {
+  windowStartedAt: number;
+  failedAttempts: number;
+  inFlight: number;
+};
+
+export class WebAuthenticationAttemptLimiter {
+  private readonly buckets = new Map<string, WebAuthenticationAttemptBucket>();
+  private admissionChecks = 0;
+  private readonly intervalMs = 60_000;
+  private readonly maxFailedAttempts = 30;
+  private readonly maxInFlight = 8;
+  private readonly maxGlobalInFlight = 32;
+  private readonly maxTrackedAddresses = 4_096;
+  private globalInFlight = 0;
+
+  begin(
+    address: string,
+  ): Readonly<{ allowed: boolean; retryAfterSeconds: number }> {
+    const now = performance.now();
+    this.admissionChecks += 1;
+    if (this.admissionChecks % 256 === 0) {this.removeExpiredBuckets(now);}
+    if (this.globalInFlight >= this.maxGlobalInFlight) {
+      return Object.freeze({ allowed: false, retryAfterSeconds: 1 });
+    }
+    let bucket = this.buckets.get(address);
+    if (bucket && now - bucket.windowStartedAt >= this.intervalMs && bucket.inFlight === 0) {
+      this.buckets.delete(address);
+      bucket = undefined;
+    }
+    if (!bucket) {
+      if (this.buckets.size >= this.maxTrackedAddresses) {
+        this.removeOldestIdleBucket();
+      }
+      if (this.buckets.size >= this.maxTrackedAddresses) {
+        return Object.freeze({ allowed: false, retryAfterSeconds: 1 });
+      }
+      bucket = { windowStartedAt: now, failedAttempts: 0, inFlight: 0 };
+      this.buckets.set(address, bucket);
+    } else {
+      this.buckets.delete(address);
+      this.buckets.set(address, bucket);
+    }
+    const remainingMs = Math.max(1, this.intervalMs - (now - bucket.windowStartedAt));
+    if (bucket.failedAttempts >= this.maxFailedAttempts) {
+      return Object.freeze({
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1_000)),
+      });
+    }
+    if (bucket.inFlight >= this.maxInFlight) {
+      return Object.freeze({ allowed: false, retryAfterSeconds: 1 });
+    }
+    bucket.inFlight += 1;
+    this.globalInFlight += 1;
+    return Object.freeze({ allowed: true, retryAfterSeconds: 0 });
+  }
+
+  finish(address: string, authorized: boolean): void {
+    const bucket = this.buckets.get(address);
+    if (!bucket) {return;}
+    bucket.inFlight = Math.max(0, bucket.inFlight - 1);
+    this.globalInFlight = Math.max(0, this.globalInFlight - 1);
+    if (authorized) {
+      bucket.failedAttempts = 0;
+      if (bucket.inFlight === 0) {this.buckets.delete(address);}
+      return;
+    }
+    bucket.failedAttempts += 1;
+  }
+
+  private removeExpiredBuckets(now: number): void {
+    for (const [address, bucket] of this.buckets) {
+      if (bucket.inFlight === 0 && now - bucket.windowStartedAt >= this.intervalMs) {
+        this.buckets.delete(address);
+      }
+    }
+  }
+
+  private removeOldestIdleBucket(): void {
+    for (const [address, bucket] of this.buckets) {
+      if (bucket.inFlight === 0 && bucket.failedAttempts === 0) {
+        this.buckets.delete(address);
+        return;
+      }
+    }
+  }
+}
+

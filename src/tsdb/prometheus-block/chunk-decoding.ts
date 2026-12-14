@@ -47,6 +47,9 @@ export function* decodeXorChunkSamples(data: Buffer, labels: readonly Label[]): 
       value = reader.readBits(64);
     } else if (index === 1) {
       delta = reader.readUvarintBigInt();
+      if (delta <= 0n) {
+        throw new TypeError('XOR chunk timestamps are not increasing');
+      }
       timestamp += delta;
       value = readXorValue(reader, value, window);
     } else {
@@ -234,7 +237,9 @@ export function* decodeXor2ChunkSamples(data: Buffer, labels: readonly Label[]):
       timestamp += decoded.timestampStep;
       value = decoded.value;
       stale = value === staleNaNBits;
-      if (!stale && timestampDelta <= 0n) {throw new TypeError('XOR2 timestamps are not increasing');}
+      if (timestamp <= previousTimestamp) {
+        throw new TypeError('XOR2 timestamps are not increasing');
+      }
 
       if (firstStartChangeOn > 0 && index >= firstStartChangeOn) {
         const startDifferenceDelta = readVarbitInt(reader);
@@ -266,8 +271,27 @@ export function* decodePrometheusChunkSamples(encoding: number, data: Buffer, la
   throw new TypeError(`Unsupported Prometheus chunk encoding ${encoding}`);
 }
 
-export function decodePrometheusChunk(encoding: number, data: Buffer, labels: readonly Label[]): readonly Sample[] {
-  return Object.freeze([...decodePrometheusChunkSamples(encoding, data, labels)]);
+function requireSampleLimit(maximumSamples: number): void {
+  if (!Number.isSafeInteger(maximumSamples) || maximumSamples < 0) {
+    throw new RangeError('Prometheus chunk sample limit is invalid');
+  }
+}
+
+export function decodePrometheusChunk(
+  encoding: number,
+  data: Buffer,
+  labels: readonly Label[],
+  maximumSamples = Number.MAX_SAFE_INTEGER,
+): readonly Sample[] {
+  requireSampleLimit(maximumSamples);
+  const samples: Sample[] = [];
+  for (const sample of decodePrometheusChunkSamples(encoding, data, labels)) {
+    if (samples.length >= maximumSamples) {
+      throw new RangeError('Prometheus chunk exceeds its sample limit');
+    }
+    samples.push(sample);
+  }
+  return Object.freeze(samples);
 }
 
 export async function decodePrometheusChunkAsync(
@@ -276,11 +300,16 @@ export async function decodePrometheusChunkAsync(
   labels: readonly Label[],
   onSampleDecoded?: (sample: Sample) => void,
   checkTimeout?: () => void,
+  maximumSamples = Number.MAX_SAFE_INTEGER,
 ): Promise<readonly Sample[]> {
+  requireSampleLimit(maximumSamples);
   checkTimeout?.();
   const samples: Sample[] = [];
   let processedSamples = 0;
   for (const sample of decodePrometheusChunkSamples(encoding, data, labels)) {
+    if (samples.length >= maximumSamples) {
+      throw new RangeError('Prometheus chunk exceeds its sample limit');
+    }
     onSampleDecoded?.(sample);
     samples.push(sample);
     processedSamples += 1;

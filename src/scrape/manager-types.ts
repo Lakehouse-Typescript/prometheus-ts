@@ -64,6 +64,5 @@ export type ProviderDiscoveryLoopOptions = Readonly<{
   signal: AbortSignal;
   groupsByConfig: Map<string, readonly FileTargetGroup[]>;
   createDiscovery: () => Promise<ProviderDiscovery>;
-  retryCreation?: boolean;
 }>;
 

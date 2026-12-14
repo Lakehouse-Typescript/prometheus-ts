@@ -5,6 +5,7 @@ import type { AppendData, JournalEntry, PendingEnqueue, PendingRequest, QueuedRe
 import { maxJournalEnqueueBatchBytes, maxJournalEnqueueBatchRecords } from './write-manager-types.js';
 import {
   cleanInterruptedJournalCompactions,
+  decodeRemoteWriteJournalBody,
   displayTarget,
   journalLine,
   preserveRemoteWriteJournalRecovery,
@@ -14,6 +15,7 @@ import {
   syncDirectory,
   validateEnqueueJournalEntry,
 } from './write-manager-utils.js';
+import { snappyBlockDecompressedLength } from './write-v1-snappy.js';
 import { RemoteWriteQueueState } from './write-manager-state.js';
 import { scanRemoteWriteJournal } from './write-manager-journal-reader.js';
 import { randomUUID } from 'node:crypto';
@@ -23,7 +25,8 @@ import { performance } from 'node:perf_hooks';
 
 export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
   protected abstract compactedJournalSize(): number;
-  protected abstract compactJournalUnlocked(): Promise<void>;
+  protected abstract compactJournal(): Promise<void>;
+  protected abstract scheduleJournalCompaction(): void;
 
   async prepare(options: Readonly<{ cleanInterruptedCompactions?: boolean }> = {}): Promise<void> {
     this.settings = await requestSettings(this.config);
@@ -55,7 +58,11 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       await file.sync();
       await file.close();
     }
-    for (const queued of enqueued.values()) {this.enqueueReference(queued);}
+    const recoveredRequests = [...enqueued.values()];
+    this.serializeNewRequestsUntilDrain = recoveredRequests.length > 0;
+    for (const queued of recoveredRequests) {
+      this.enqueueReference(Object.freeze({ ...queued, shard: 0 }));
+    }
     this.journalSize = fileSize + (needsTerminator && corruptionCount === 0 ? 1 : 0);
     this.handle = await open(path, 'a+');
     if (corruptionCount > 0) {
@@ -71,7 +78,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
         this.handle = undefined;
         throw firstCorruptionError ?? new TypeError('Remote write queue journal contains no valid records');
       }
-      await this.compactJournalUnlocked();
+      await this.compactJournal();
       this.journalRecoveries += 1;
       this.journalRecoveredRecords += validRecordCount;
       this.journalCorruptRecords += corruptionCount;
@@ -148,7 +155,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
     journalOffset: number,
     journalLength: number,
   ): void {
-    validateEnqueueJournalEntry(entry);
+    const decompressedBytes = validateEnqueueJournalEntry(entry);
     const protobufMessage = entry.protobufMessage === undefined ? 'prometheus.WriteRequest' : entry.protobufMessage;
     const mode = entry.mode === undefined ? 'none' : entry.mode;
     enqueued.set(entry.id, Object.freeze({
@@ -156,10 +163,12 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       samples: entry.samples,
       histograms: entry.histograms,
       exemplars: entry.exemplars,
+      shard: entry.shard ?? 0,
       ...(entry.minTimestamp === undefined ? {} : { minTimestamp: entry.minTimestamp }),
       ...(entry.maxTimestamp === undefined ? {} : { maxTimestamp: entry.maxTimestamp }),
       protobufMessage,
       mode,
+      decompressedBytes,
       journalOffset,
       journalLength,
     }));
@@ -167,8 +176,10 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
 
   protected enqueueReference(queued: PendingRequest): void {
     if (this.pendingById.has(queued.id)) {return;}
+    const index = this.pending.length;
     this.pending.push(queued);
     this.pendingById.set(queued.id, queued);
+    this.pendingIndexById.set(queued.id, index);
     this.pendingSamples += queued.samples + queued.histograms;
     this.pendingJournalBytes += queued.journalLength;
     if (queued.body) {
@@ -176,10 +187,36 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       this.pendingMemoryItems += queueMemoryItems(queued);
       this.pendingMemoryBytes += queued.body.length;
     }
+    this.onPendingReferenceEnqueued(queued);
   }
 
   async append(data: AppendData): Promise<void> {
+    this.activeAppendOperations += 1;
+    try {
+      await this.enqueueAppend(data);
+    } finally {
+      this.activeAppendOperations -= 1;
+      this.finishRecoveredQueueDrainIfIdle();
+    }
+  }
+
+  private async enqueueAppend(data: AppendData): Promise<void> {
     this.rememberMetadata(data.metadata);
+    const sampleAgeLimitMs = this.config.queueConfig.sampleAgeLimitMs ?? 0;
+    const ageFilteredData = sampleAgeLimitMs <= 0
+      ? data
+      : (() => {
+        const oldestTimestamp = Date.now() - sampleAgeLimitMs;
+        const samples = data.samples.filter((sample) => sample.timestamp >= oldestTimestamp);
+        const exemplars = data.exemplars.filter((exemplar) => exemplar.timestamp >= oldestTimestamp);
+        this.droppedSamples += data.samples.length - samples.length;
+        this.droppedExemplars += data.exemplars.length - exemplars.length;
+        return Object.freeze({
+          samples: Object.freeze(samples),
+          exemplars: Object.freeze(exemplars),
+          metadata: data.metadata,
+        });
+      })();
     const metadataCatalog = this.usesStatelessV2()
       ? this.metadataCatalog
       : undefined;
@@ -191,12 +228,11 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       batch.length = 0;
       batchBytes = 0;
       if (enqueued) {
-        this.wakeWorker?.();
-        this.wakeWorker = undefined;
+        this.wakeQueueWorkers();
       }
     };
     for (const request of iterateRemoteWriteRequests(
-      data,
+      ageFilteredData,
       this.config,
       this.externalLabels,
       this.enableTypeAndUnitLabels,
@@ -209,9 +245,11 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
         }
       },
       metadataCatalog,
+      this.serializeNewRequestsUntilDrain ? 1 : undefined,
     )) {
       const queued: QueuedRequest = Object.freeze({
         id: randomUUID(),
+        ...(request.shard === undefined ? {} : { shard: request.shard }),
         body: request.body,
         samples: request.samples,
         histograms: request.histograms,
@@ -224,6 +262,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       const entry: JournalEntry = {
         type: 'enqueue',
         id: queued.id,
+        ...(queued.shard === undefined ? {} : { shard: queued.shard }),
         body: queued.body.toString('base64'),
         samples: queued.samples,
         histograms: queued.histograms,
@@ -233,7 +272,11 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
         protobufMessage: queued.protobufMessage,
         mode: queued.mode,
       };
-      const pending = Object.freeze({ queued, line: journalLine(entry) });
+      const pending = Object.freeze({
+        queued,
+        line: journalLine(entry),
+        decompressedBytes: snappyBlockDecompressedLength(queued.body, Number.MAX_SAFE_INTEGER),
+      });
       if (batch.length > 0 && (batch.length >= maxJournalEnqueueBatchRecords
         || batchBytes + pending.line.length > maxJournalEnqueueBatchBytes)) {await flushBatch();}
       batch.push(pending);
@@ -243,27 +286,34 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
     await flushBatch();
   }
 
+  protected finishRecoveredQueueDrainIfIdle(): void {
+    if (this.pendingById.size === 0 && this.activeAppendOperations === 0) {
+      this.serializeNewRequestsUntilDrain = false;
+    }
+  }
+
   async bootstrap(data: AppendData): Promise<void> {
     this.rememberMetadata(data.metadata);
     const fingerprint = this.bootstrapFingerprint();
     if (this.bootstrappedFingerprint === fingerprint) {return;}
     if (this.bootstrappedFingerprint !== undefined && this.pendingBootstrapFingerprint !== fingerprint) {
-      this.highestSentTimestamp = 0;
-      await this.writeJournal({ type: 'sent', timestamp: 0 });
+      await this.writeJournal({ type: 'sent', timestamp: 0 }, () => {this.highestSentTimestamp = 0;});
     }
     if (this.config.mode === 'none' || data.samples.length > 0) {await this.append(data);}
-    await this.writeJournal({ type: 'bootstrap', fingerprint });
-    this.bootstrappedFingerprint = fingerprint;
-    this.pendingBootstrapFingerprint = undefined;
+    await this.writeJournal({ type: 'bootstrap', fingerprint }, () => {
+      this.bootstrappedFingerprint = fingerprint;
+      this.pendingBootstrapFingerprint = undefined;
+    });
   }
 
   needsBootstrap(): boolean {
     return this.bootstrappedFingerprint !== this.bootstrapFingerprint();
   }
 
-  protected async writeJournal(entry: JournalEntry): Promise<void> {
+  protected async writeJournal(entry: JournalEntry, afterWrite?: () => void): Promise<void> {
     await this.withJournalLock(async () => {
       await this.writeJournalUnlocked(entry);
+      afterWrite?.();
     });
   }
 
@@ -285,6 +335,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
       await this.handle.writeFile(bytes);
       await this.handle.sync();
       this.journalSize = offset + bytes.length;
+      this.journalRevision += 1;
       return offset;
     } catch (error) {
       try {
@@ -304,8 +355,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
         );
         this.running = false;
         this.controller?.abort(this.journalFailure);
-        this.wakeWorker?.();
-        this.wakeWorker = undefined;
+        this.wakeQueueWorkers();
         throw this.journalFailure;
       }
       throw error;
@@ -314,107 +364,160 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
 
   protected async enqueueJournaledBatch(entries: readonly PendingEnqueue[]): Promise<boolean> {
     if (entries.length === 0) {return false;}
-    return this.withJournalLock(async () => {
-      const batchBytes = entries.reduce((total, { line }) => total + line.length, 0);
-      if (this.journalSize + batchBytes > this.config.queueConfig.maxDiskBytes) {
+    const requestedBytes = entries.reduce((total, { line }) => total + line.length, 0);
+    for (;;) {
+      let compactionNeeded = false;
+      let scheduleCompaction = false;
+      const enqueued = await this.withJournalLock(async () => {
         const compactedSize = this.compactedJournalSize();
-        const canFitRecord = entries.some(({ line }) => compactedSize + line.length <= this.config.queueConfig.maxDiskBytes);
-        if (compactedSize < this.journalSize && canFitRecord) {
-          await this.compactJournalUnlocked();
+        const canFitAfterCompaction = entries.some(({ line }) =>
+          compactedSize + line.length <= this.config.queueConfig.maxDiskBytes);
+        if (
+          this.journalSize + requestedBytes > this.config.queueConfig.maxDiskBytes
+          && compactedSize < this.journalSize
+          && canFitAfterCompaction
+        ) {
+          compactionNeeded = true;
+          return false;
         }
-      }
 
-      const accepted: PendingEnqueue[] = [];
-      let acceptedBytes = 0;
-      for (const entry of entries) {
-        if (this.journalSize + acceptedBytes + entry.line.length > this.config.queueConfig.maxDiskBytes) {
-          this.droppedRequests += 1;
-          this.droppedSamples += entry.queued.samples + entry.queued.histograms;
-          this.droppedExemplars += entry.queued.exemplars;
-          continue;
+        const accepted: PendingEnqueue[] = [];
+        let acceptedBytes = 0;
+        for (const entry of entries) {
+          if (this.journalSize + acceptedBytes + entry.line.length > this.config.queueConfig.maxDiskBytes) {
+            this.droppedRequests += 1;
+            this.droppedSamples += entry.queued.samples + entry.queued.histograms;
+            this.droppedExemplars += entry.queued.exemplars;
+            continue;
+          }
+          accepted.push(entry);
+          acceptedBytes += entry.line.length;
         }
-        accepted.push(entry);
-        acceptedBytes += entry.line.length;
-      }
-      if (accepted.length === 0) {return false;}
+        if (accepted.length === 0) {return false;}
 
-      const bytes = Buffer.concat(accepted.map(({ line }) => line), acceptedBytes);
-      const writeStartedAt = performance.now();
-      let journalOffset: number;
-      try {
-        journalOffset = await this.writeJournalBytesUnlocked(bytes);
-        this.enqueueBatches += 1;
-      } finally {
-        this.enqueueWriteDurationSecondsSum += (performance.now() - writeStartedAt) / 1_000;
-        this.enqueueWriteDurationCount += 1;
+        const bytes = Buffer.concat(accepted.map(({ line }) => line), acceptedBytes);
+        const writeStartedAt = performance.now();
+        let journalOffset: number;
+        try {
+          journalOffset = await this.writeJournalBytesUnlocked(bytes);
+          this.enqueueBatches += 1;
+        } finally {
+          this.enqueueWriteDurationSecondsSum += (performance.now() - writeStartedAt) / 1_000;
+          this.enqueueWriteDurationCount += 1;
+        }
+        let offset = journalOffset;
+        for (const { queued, line, decompressedBytes } of accepted) {
+          const maxMemoryBytes = this.config.queueConfig.maxMemoryBytes ?? DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES;
+          this.enqueueReference(Object.freeze({
+            id: queued.id,
+            ...(queued.shard === undefined ? {} : { shard: queued.shard }),
+            ...(this.pendingMemorySamples + queued.samples + queued.histograms <= this.config.queueConfig.capacity
+              && this.pendingMemoryBytes + queued.body.length <= maxMemoryBytes
+              ? { body: queued.body }
+              : {}),
+            samples: queued.samples,
+            histograms: queued.histograms,
+            exemplars: queued.exemplars,
+            ...(queued.minTimestamp === undefined ? {} : { minTimestamp: queued.minTimestamp }),
+            ...(queued.maxTimestamp === undefined ? {} : { maxTimestamp: queued.maxTimestamp }),
+            protobufMessage: queued.protobufMessage,
+            mode: queued.mode,
+            decompressedBytes,
+            journalOffset: offset,
+            journalLength: line.length,
+          }));
+          offset += line.length;
+        }
+        this.enqueuedRequests += accepted.length;
+        scheduleCompaction = this.shouldScheduleJournalCompaction();
+        return true;
+      });
+      if (compactionNeeded) {
+        await this.compactJournal();
+        continue;
       }
-      let offset = journalOffset;
-      for (const { queued, line } of accepted) {
-        const maxMemoryBytes = this.config.queueConfig.maxMemoryBytes ?? DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES;
-        this.enqueueReference(Object.freeze({
-          id: queued.id,
-          ...(this.pendingMemorySamples + queued.samples + queued.histograms <= this.config.queueConfig.capacity
-            && this.pendingMemoryBytes + queued.body.length <= maxMemoryBytes
-            ? { body: queued.body }
-            : {}),
-          samples: queued.samples,
-          histograms: queued.histograms,
-          exemplars: queued.exemplars,
-          ...(queued.minTimestamp === undefined ? {} : { minTimestamp: queued.minTimestamp }),
-          ...(queued.maxTimestamp === undefined ? {} : { maxTimestamp: queued.maxTimestamp }),
-          protobufMessage: queued.protobufMessage,
-          mode: queued.mode,
-          journalOffset: offset,
-          journalLength: line.length,
-        }));
-        offset += line.length;
-      }
-      this.enqueuedRequests += accepted.length;
-      return true;
-    });
+      if (scheduleCompaction) {this.scheduleJournalCompaction();}
+      return enqueued;
+    }
+  }
+
+  protected shouldScheduleJournalCompaction(): boolean {
+    const maxDiskBytes = this.config.queueConfig.maxDiskBytes;
+    const journalWasteBytes = Math.max(0, this.journalSize - this.compactedJournalSize());
+    const proactiveWasteThreshold = Math.min(
+      8 * 1024 * 1024,
+      Math.max(64 * 1024, maxDiskBytes * 0.01),
+    );
+    return journalWasteBytes > 0
+      && (this.journalSize > maxDiskBytes
+        || journalWasteBytes >= Math.max(8 * 1024 * 1024, this.pendingJournalBytes)
+        || (this.journalSize >= maxDiskBytes * 0.75 && journalWasteBytes >= proactiveWasteThreshold));
   }
 
   protected async readPending(reference: PendingRequest): Promise<QueuedRequest> {
-    if (reference.body) {
+    const current = this.pendingById.get(reference.id) ?? reference;
+    if (current.body) {
       return Object.freeze({
-        id: reference.id,
-        body: reference.body,
-        samples: reference.samples,
-        histograms: reference.histograms,
-        exemplars: reference.exemplars,
-        ...(reference.minTimestamp === undefined ? {} : { minTimestamp: reference.minTimestamp }),
-        ...(reference.maxTimestamp === undefined ? {} : { maxTimestamp: reference.maxTimestamp }),
-        protobufMessage: reference.protobufMessage,
-        mode: reference.mode,
+        id: current.id,
+        ...(current.shard === undefined ? {} : { shard: current.shard }),
+        body: current.body,
+        samples: current.samples,
+        histograms: current.histograms,
+        exemplars: current.exemplars,
+        ...(current.minTimestamp === undefined ? {} : { minTimestamp: current.minTimestamp }),
+        ...(current.maxTimestamp === undefined ? {} : { maxTimestamp: current.maxTimestamp }),
+        protobufMessage: current.protobufMessage,
+        mode: current.mode,
       });
     }
-    if (!this.handle) {throw new Error('Remote write queue has not been prepared');}
-    const bytes = Buffer.allocUnsafe(reference.journalLength);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await this.handle.read(
-        bytes,
-        offset,
-        bytes.length - offset,
-        reference.journalOffset + offset,
-      );
-      if (bytesRead === 0) {throw new TypeError(`Remote write queue record ${reference.id} is truncated`);}
-      offset += bytesRead;
-    }
-    const raw = JSON.parse(bytes.toString('utf8')) as Partial<JournalEntry>;
-    if (raw.type !== 'enqueue' || raw.id !== reference.id || typeof raw.body !== 'string') {
-      throw new TypeError(`Remote write queue record ${reference.id} is invalid`);
-    }
-    return Object.freeze({
-      id: reference.id,
-      body: Buffer.from(raw.body, 'base64'),
-      samples: reference.samples,
-      histograms: reference.histograms,
-      exemplars: reference.exemplars,
-      ...(reference.minTimestamp === undefined ? {} : { minTimestamp: reference.minTimestamp }),
-      ...(reference.maxTimestamp === undefined ? {} : { maxTimestamp: reference.maxTimestamp }),
-      protobufMessage: reference.protobufMessage,
-      mode: reference.mode,
+    return this.withJournalRead(async (handle) => {
+      const latest = this.pendingById.get(reference.id) ?? reference;
+      if (latest.body) {
+        return Object.freeze({
+          id: latest.id,
+          ...(latest.shard === undefined ? {} : { shard: latest.shard }),
+          body: latest.body,
+          samples: latest.samples,
+          histograms: latest.histograms,
+          exemplars: latest.exemplars,
+          ...(latest.minTimestamp === undefined ? {} : { minTimestamp: latest.minTimestamp }),
+          ...(latest.maxTimestamp === undefined ? {} : { maxTimestamp: latest.maxTimestamp }),
+          protobufMessage: latest.protobufMessage,
+          mode: latest.mode,
+        });
+      }
+      const bytes = Buffer.allocUnsafe(latest.journalLength);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(
+          bytes,
+          offset,
+          bytes.length - offset,
+          latest.journalOffset + offset,
+        );
+        if (bytesRead === 0) {throw new TypeError(`Remote write queue record ${latest.id} is truncated`);}
+        offset += bytesRead;
+      }
+      const raw = JSON.parse(bytes.toString('utf8')) as Partial<JournalEntry>;
+      if (raw.type !== 'enqueue' || raw.id !== latest.id || typeof raw.body !== 'string') {
+        throw new TypeError(`Remote write queue record ${latest.id} is invalid`);
+      }
+      const body = decodeRemoteWriteJournalBody(raw.body);
+      if (snappyBlockDecompressedLength(body, Number.MAX_SAFE_INTEGER) !== latest.decompressedBytes) {
+        throw new TypeError(`Remote write queue record ${latest.id} has changed size metadata`);
+      }
+      return Object.freeze({
+        id: latest.id,
+        ...(latest.shard === undefined ? {} : { shard: latest.shard }),
+        body,
+        samples: latest.samples,
+        histograms: latest.histograms,
+        exemplars: latest.exemplars,
+        ...(latest.minTimestamp === undefined ? {} : { minTimestamp: latest.minTimestamp }),
+        ...(latest.maxTimestamp === undefined ? {} : { maxTimestamp: latest.maxTimestamp }),
+        protobufMessage: latest.protobufMessage,
+        mode: latest.mode,
+      });
     });
   }
 }

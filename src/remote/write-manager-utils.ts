@@ -15,6 +15,19 @@ import type {
   RequestSettings,
   ResponseResult,
 } from './write-manager-types.js';
+import {
+  MAX_REMOTE_WRITE_REQUEST_BYTES,
+  snappyBlockDecompressedLength,
+} from './write-v1-snappy.js';
+
+const maximumRemoteWriteBodyBase64Length = Math.ceil(MAX_REMOTE_WRITE_REQUEST_BYTES / 3) * 4;
+const maximumRemoteWriteJournalLineBytes = maximumRemoteWriteBodyBase64Length + 4_096;
+const remoteWriteBase64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const remoteWriteBase64Pattern = new RegExp(
+  '^(?:[A-Za-z0-9+/]{4})*'
+  + '(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$',
+  'u',
+);
 
 export function queueIdentity(config: RemoteWriteConfig): string {
   return config.name ?? config.url;
@@ -65,6 +78,18 @@ export async function* readJournalLines(path: string): AsyncGenerator<JournalLin
   let lineOffset = 0;
   let lineLength = 0;
   let lineParts: Buffer[] = [];
+  let oversized = false;
+  const appendSegment = (segment: Buffer): void => {
+    if (segment.length === 0) {return;}
+    lineLength += segment.length;
+    if (oversized) {return;}
+    if (lineLength > maximumRemoteWriteJournalLineBytes) {
+      oversized = true;
+      lineParts = [];
+      return;
+    }
+    lineParts.push(segment);
+  };
   try {
     for await (const chunk of stream) {
       if (!Buffer.isBuffer(chunk)) {throw new TypeError('Remote write queue journal stream returned non-binary data');}
@@ -72,25 +97,28 @@ export async function* readJournalLines(path: string): AsyncGenerator<JournalLin
       while (true) {
         const newlineOffset = chunk.indexOf(0x0a, chunkOffset);
         if (newlineOffset < 0) {break;}
-        const segment = chunk.subarray(chunkOffset, newlineOffset);
-        if (segment.length > 0) {
-          lineParts.push(segment);
-          lineLength += segment.length;
-        }
-        yield Object.freeze({ offset: lineOffset, bytes: Buffer.concat(lineParts, lineLength), terminated: true });
+        appendSegment(chunk.subarray(chunkOffset, newlineOffset));
+        yield Object.freeze({
+          offset: lineOffset,
+          bytes: oversized ? Buffer.alloc(0) : Buffer.concat(lineParts, lineLength),
+          terminated: true,
+          oversized,
+        });
         lineOffset += lineLength + 1;
         lineLength = 0;
         lineParts = [];
+        oversized = false;
         chunkOffset = newlineOffset + 1;
       }
-      const remainder = chunk.subarray(chunkOffset);
-      if (remainder.length > 0) {
-        lineParts.push(remainder);
-        lineLength += remainder.length;
-      }
+      appendSegment(chunk.subarray(chunkOffset));
     }
-    if (lineLength > 0) {
-      yield Object.freeze({ offset: lineOffset, bytes: Buffer.concat(lineParts, lineLength), terminated: false });
+    if (lineLength > 0 || oversized) {
+      yield Object.freeze({
+        offset: lineOffset,
+        bytes: oversized ? Buffer.alloc(0) : Buffer.concat(lineParts, lineLength),
+        terminated: false,
+        oversized,
+      });
     }
   } finally {
     stream.destroy();
@@ -145,7 +173,7 @@ export async function preserveRemoteWriteJournalRecovery(
 }
 
 export async function requestSettings(config: RemoteWriteConfig): Promise<RequestSettings> {
-  const client = new HttpClient(config.httpConfig, process.cwd(), { defaultEnableHttp2: false });
+  const client = new HttpClient(config.httpConfig, process.cwd());
   try {
     await client.validate();
     return Object.freeze({ client });
@@ -164,6 +192,7 @@ export function retryAfterMs(header: string | undefined): number | undefined {
 }
 
 export function waitForRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {return Promise.resolve();}
   return new Promise<void>((resolve) => {
     const finish = (): void => {
       clearTimeout(timer);
@@ -219,6 +248,9 @@ export function responseResult(config: RemoteWriteConfig, queued: QueuedRequest,
   const detail = response.body.trim();
   const error = new Error(`Remote write endpoint returned HTTP ${response.statusCode}${detail ? `: ${detail}` : ''}`);
   if (response.statusCode >= 200 && response.statusCode < 300) {
+    if (response.statusCode === 202) {
+      return { success: true, permanent: false };
+    }
     if (queued.protobufMessage === 'io.prometheus.write.v2.Request') {
       const expected = [
         ['x-prometheus-remote-write-samples-written', queued.samples],
@@ -253,7 +285,7 @@ export function responseResult(config: RemoteWriteConfig, queued: QueuedRequest,
     }
     return { success: true, permanent: false };
   }
-  if (response.statusCode === 429 || response.statusCode === 408 || response.statusCode === 425 || response.statusCode >= 500) {
+  if (response.statusCode >= 500 || (response.statusCode === 429 && config.queueConfig.retryOnHttp429 === true)) {
     const retry = retryAfterMs(response.headers['retry-after']);
     return {
       success: false,
@@ -265,9 +297,12 @@ export function responseResult(config: RemoteWriteConfig, queued: QueuedRequest,
   return { success: false, error, permanent: true };
 }
 
-export function validateEnqueueJournalEntry(entry: Extract<JournalEntry, { type: 'enqueue' }>): void {
+export function validateEnqueueJournalEntry(entry: Extract<JournalEntry, { type: 'enqueue' }>): number {
   if (!hasValidEnqueueCounts(entry)) {
     throw new TypeError('Invalid remote write queue request record');
+  }
+  if (entry.shard !== undefined && (!Number.isSafeInteger(entry.shard) || entry.shard < 0)) {
+    throw new TypeError('Invalid remote write queue shard');
   }
   if (!hasValidEnqueueTimestampRange(entry)) {
     throw new TypeError('Invalid remote write queue request timestamp range');
@@ -276,9 +311,42 @@ export function validateEnqueueJournalEntry(entry: Extract<JournalEntry, { type:
   const mode = entry.mode ?? 'none';
   const validMessage = protobufMessage === 'prometheus.WriteRequest' || protobufMessage === 'io.prometheus.write.v2.Request';
   const validMode = mode === 'none' || mode === 'stateless' || mode === 'stateless-st';
-  if (Buffer.from(entry.body, 'base64').toString('base64') !== entry.body || !validMessage || !validMode) {
+  validateRemoteWriteJournalBody(entry.body);
+  if (!validMessage || !validMode) {
     throw new TypeError('Invalid remote write queue request record');
   }
+  const prefix = Buffer.from(entry.body.slice(0, 12), 'base64');
+  return snappyBlockDecompressedLength(prefix, Number.MAX_SAFE_INTEGER);
+}
+
+export function validateRemoteWriteJournalBody(body: string): void {
+  if (body.length > maximumRemoteWriteBodyBase64Length) {
+    throw new TypeError('Remote write queue request exceeds the maximum request size');
+  }
+  if (body.length % 4 !== 0 || !remoteWriteBase64Pattern.test(body)) {
+    throw new TypeError('Invalid remote write queue request body');
+  }
+  const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+  const decodedLength = body.length / 4 * 3 - padding;
+  if (decodedLength > MAX_REMOTE_WRITE_REQUEST_BYTES) {
+    throw new TypeError('Remote write queue request exceeds the maximum request size');
+  }
+  if (padding > 0) {
+    const finalValue = remoteWriteBase64Alphabet.indexOf(body[body.length - padding - 1]!);
+    const unusedBits = padding === 2 ? 4 : 2;
+    if (finalValue < 0 || (finalValue & ((1 << unusedBits) - 1)) !== 0) {
+      throw new TypeError('Invalid remote write queue request body');
+    }
+  }
+}
+
+export function decodeRemoteWriteJournalBody(body: string): Buffer {
+  validateRemoteWriteJournalBody(body);
+  const decoded = Buffer.from(body, 'base64');
+  if (decoded.length > MAX_REMOTE_WRITE_REQUEST_BYTES) {
+    throw new TypeError('Remote write queue request exceeds the maximum request size');
+  }
+  return decoded;
 }
 
 function hasValidEnqueueCounts(entry: Extract<JournalEntry, { type: 'enqueue' }>): boolean {

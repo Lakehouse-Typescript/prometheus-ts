@@ -10,6 +10,10 @@ import type {
   VectorMatching,
 } from './ast.js';
 import { parsePromQL, type PromQLParserOptions } from './parser.js';
+import {
+  isUnquotedPromQLLabelName,
+  isUnquotedPromQLMetricName,
+} from './unicode-names.js';
 
 export type PromQLFormatOptions = PromQLParserOptions;
 
@@ -50,9 +54,6 @@ const durationPrecedence: Readonly<Record<DurationOperator, number>> = {
 
 const legacyMetricName = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/u;
 const legacyLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
-const utf8MetricName = /^[\p{L}_:][\p{L}0-9_.:]*$/u;
-const utf8LabelName = /^[\p{L}_][\p{L}0-9_.]*$/u;
-
 function quote(value: string): string {
   return JSON.stringify(value);
 }
@@ -105,13 +106,13 @@ export function formatPrometheusDuration(milliseconds: number): string {
 
 function labelRequiresQuoting(name: string, options: PromQLFormatOptions): boolean {
   return options.allowUnquotedUTF8Names === true
-    ? !utf8LabelName.test(name)
+    ? !isUnquotedPromQLLabelName(name)
     : !legacyLabelName.test(name);
 }
 
 function metricRequiresQuoting(name: string, options: PromQLFormatOptions): boolean {
   return options.allowUnquotedUTF8Names === true
-    ? !utf8MetricName.test(name)
+    ? !isUnquotedPromQLMetricName(name)
     : !legacyMetricName.test(name);
 }
 
@@ -264,10 +265,10 @@ function formatAggregate(expression: AggregateExpression, options: PromQLFormatO
   const grouping = expression.grouping
     ? ` ${expression.grouping.mode} (${formatLabelList(expression.grouping.labels, options)})`
     : '';
-  const arguments_ = expression.parameter
+  const args = expression.parameter
     ? `${formatExpression(expression.parameter, options)}, ${formatExpression(expression.expression, options)}`
     : formatExpression(expression.expression, options);
-  return `${expression.operator}${grouping} (${arguments_})`;
+  return `${expression.operator}${grouping} (${args})`;
 }
 
 function childNeedsParentheses(

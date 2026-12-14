@@ -5,7 +5,14 @@ import { compareUtf8Strings as compareUtf8 } from '../../util/utf8.js';
 import { type NormalizedSeries, type ChunkMeta, BinaryWriter, crc32c, crc32cCooperatively, type PostingEntry } from './binary-format.js';
 import { indexMagic, blockIndexWriteBufferBytes } from './index-cache.js';
 
-async function collectSortedSymbols(series: readonly NormalizedSeries[]): Promise<string[]> {
+export type PrometheusBlockIndexSeriesInput = Pick<
+  NormalizedSeries,
+  'labels' | 'indexLabels'
+>;
+
+async function collectSortedSymbols(
+  series: readonly PrometheusBlockIndexSeriesInput[],
+): Promise<string[]> {
   const symbols = new Set<string>();
   for (let seriesIndex = 0; seriesIndex < series.length; seriesIndex += 1) {
     for (const { name, value } of series[seriesIndex]!.indexLabels) {
@@ -94,7 +101,7 @@ function writeSeriesChunks(body: BinaryWriter, chunks: readonly ChunkMeta[]): vo
 async function writeSeriesRecords(
   file: Awaited<ReturnType<typeof open>>,
   index: BinaryWriter,
-  series: readonly NormalizedSeries[],
+  series: readonly PrometheusBlockIndexSeriesInput[],
   chunkMetas: readonly (readonly ChunkMeta[])[],
   symbolRefs: ReadonlyMap<string, number>,
 ): Promise<Map<string, PostingEntry>> {
@@ -210,7 +217,7 @@ async function writeIndexToc(file: Awaited<ReturnType<typeof open>>, index: Bina
 }
 
 export async function writeIndex(
-  series: readonly NormalizedSeries[],
+  series: readonly PrometheusBlockIndexSeriesInput[],
   chunkMetas: readonly (readonly ChunkMeta[])[],
   filename: string,
 ): Promise<void> {

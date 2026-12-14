@@ -200,6 +200,34 @@ describe('scrape manager', () => {
     }
   });
 
+  test('rejects lifecycle calls made from onDiscoveredGroups', async () => {
+    const directory = await mkdtemp(join(
+      tmpdir(),
+      'prometheus-ts-scrape-callback-',
+    ));
+    const database = await TimeSeriesDatabase.open({ directory });
+    const config = parsePrometheusConfig({
+      scrape_configs: [{ job_name: 'callback' }],
+    });
+    const message = 'Cannot call scrape manager lifecycle methods'
+      + ' from onDiscoveredGroups';
+    const manager = new ScrapeManager(config, database, directory, {
+      onDiscoveredGroups: async () => {
+        await expect(manager.start()).rejects.toThrow(message);
+        await expect(manager.stop()).rejects.toThrow(message);
+        await expect(manager.reload(config)).rejects.toThrow(message);
+      },
+    });
+
+    try {
+      await manager.start();
+    } finally {
+      await manager.stop();
+      await database.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('returns cleanly when startup is cancelled during its initial refresh', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-scrape-start-cancel-'));
     const database = await TimeSeriesDatabase.open({ directory });

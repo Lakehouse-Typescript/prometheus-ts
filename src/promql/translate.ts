@@ -52,7 +52,7 @@ function validateDurationExpression(expression: DurationExpression, options: Pro
 
 function validateFunctionCall(
   name: string,
-  arguments_: readonly Expression[],
+  args: readonly Expression[],
   definition: PromQLFunctionDefinition,
   options: PromQLAstOptions,
 ): void {
@@ -60,7 +60,7 @@ function validateFunctionCall(
     throw new TypeError(`${name}() is experimental and must be enabled with --enable-feature=promql-experimental-functions`);
   }
   const { minimum, maximum } = getPromQLFunctionArity(name)!;
-  if (arguments_.length < minimum || arguments_.length > maximum) {
+  if (args.length < minimum || args.length > maximum) {
     let expected: string;
     if (minimum === maximum) {
       expected = `${minimum}`;
@@ -71,9 +71,18 @@ function validateFunctionCall(
     }
     throw new TypeError(`${name} expects ${expected} argument${expected === '1' ? '' : 's'}`);
   }
+  const infoSelector = name === 'info' ? args[1] : undefined;
+  if (
+    infoSelector?.kind === 'selector'
+    && infoSelector.matchers.length === 0
+  ) {
+    throw new TypeError(
+      'info expects at least one label matcher in its data-label selector',
+    );
+  }
   const baseCount = definition.argTypes.length;
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
     if (!argument) {throw new TypeError(`${name} argument ${index + 1} is missing`);}
     const typeIndex = Math.min(index, Math.max(0, baseCount - 1));
     const expected = definition.argTypes[typeIndex];

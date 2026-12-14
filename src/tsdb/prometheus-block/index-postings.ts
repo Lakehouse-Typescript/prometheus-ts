@@ -347,10 +347,17 @@ export async function visitPrometheusBlockSeriesByMatcherSets(
       yieldForWork,
     );
     if (requiresFullScan) {
-      return visitMatcherSetsByFullScan(index, matcherSets, visit, checkTimeout, shouldYield, yieldForWork);
+      return await visitMatcherSetsByFullScan(
+        index,
+        matcherSets,
+        visit,
+        checkTimeout,
+        shouldYield,
+        yieldForWork,
+      );
     }
     if (!postingTable || !postingFile) {return false;}
-    return visitMatcherSetPlans(
+    return await visitMatcherSetPlans(
       directory,
       index,
       postingFile,

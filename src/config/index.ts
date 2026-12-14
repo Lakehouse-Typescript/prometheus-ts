@@ -2,5 +2,8 @@ export type { StaticConfig, FileSdConfig, DnsSdType, ScrapeProtocol, MetricNameE
 export type { HttpTlsConfig, TracingConfig, HttpHeaderConfig, HttpOAuth2Config, AlertmanagerTlsConfig, HttpClientConfig, AlertmanagerHttpConfig, AlertmanagerConfig, RemoteWriteQueueConfig, RemoteWriteConfig, RemoteReadConfig, OtlpTranslationStrategy, OtlpConfig, ScrapeConfig, ServiceDiscoveryConfigs, PrometheusConfig } from './config-runtime-types.js';
 export { getPrometheusConfigSource, getScrapeConfigSource, getScrapeConfigBaseDirectory } from './config-source-state.js';
 export { parseByteSize } from './config-basic-parsers.js';
-export { DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES } from './config-remote-parsers.js';
+export {
+  DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES,
+  DEFAULT_REMOTE_WRITE_MAX_IN_FLIGHT_BYTES,
+} from './config-remote-parsers.js';
 export { parsePrometheusConfig, loadPrometheusConfig } from './config-prometheus-parser.js';

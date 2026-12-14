@@ -27,6 +27,7 @@ export function compactionSampleKey(sample: Sample, store: HeadSampleStore): Com
 export function agentSampleFingerprint(sample: Sample): string {
   const serialized = JSON.stringify(sample, (_key, value: unknown) => {
     if (typeof value === 'bigint') {return { bigint: value.toString() };}
+    if (Object.is(value, -0)) {return { number: '-0' };}
     if (typeof value === 'number' && !Number.isFinite(value)) {return { number: String(value) };}
     return value;
   });

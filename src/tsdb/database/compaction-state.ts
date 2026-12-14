@@ -10,6 +10,7 @@ import type {
   PreparedBlockState,
 } from './early.js';
 import type { PrometheusBlockIntervalIndex } from './block-interval.js';
+import type { CompactionSnapshotIndex } from './compaction-snapshot-index.js';
 
 export type BlockCompactionState = {
   includeSeries: boolean;
@@ -19,7 +20,7 @@ export type BlockCompactionState = {
   walSamplesSnapshotLength: number;
   deletionsSnapshot: DeletionRecord[];
   latestTimestamp: number | undefined;
-  walSampleIndexByKeyAtSnapshot: Map<bigint, number | undefined>;
+  walSampleIndexByKeyAtSnapshot: CompactionSnapshotIndex;
   compactionSampleIndexes: number[];
   windowsToRewrite: Set<number>;
   blockedCompactionWindows: Set<number>;
@@ -29,7 +30,6 @@ export type BlockCompactionState = {
   deletionMatcherGroups: DeletionMatcherGroup[];
   blockUlidsBySampleKey: Map<CompactionSampleKey, BlockUlidReferences>;
   blocksBeingRewritten: Set<string>;
-  sourceBlockUlidsByRewrittenSampleKey: Map<CompactionSampleKey, BlockUlidReferences>;
   candidates: Map<number, Map<string, CompactionCandidateSeries>>;
   retentionCutoff: number | undefined;
   effectiveRetentionCutoff: number | undefined;

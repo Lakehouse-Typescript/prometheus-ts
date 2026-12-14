@@ -81,6 +81,23 @@ export function crc32c(bytes: Buffer): number {
   return (crc ^ 0xffff_ffff) >>> 0;
 }
 
+export async function crc32cAsync(
+  bytes: Buffer,
+  context?: QueryExecutionContext,
+): Promise<number> {
+  let crc = 0xffff_ffff;
+  for (let index = 0; index < bytes.length; index += 1) {
+    crc = crc32cTable[(crc ^ bytes[index]!) & 0xff]! ^ (crc >>> 8);
+    if ((index + 1) % 1_048_576 === 0) {
+      context?.checkTimeout();
+      await yieldToEventLoop();
+      context?.checkTimeout();
+    }
+  }
+  context?.checkTimeout();
+  return (crc ^ 0xffff_ffff) >>> 0;
+}
+
 export function snappyLiteralHeaders(length: number): readonly [Buffer, Buffer] {
   const lengthPrefix = encodeVarint(length);
   if (length === 0) {return [lengthPrefix, Buffer.alloc(0)];}

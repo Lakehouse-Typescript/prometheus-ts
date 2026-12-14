@@ -57,6 +57,7 @@ export interface Appendable {
 
 export interface Queryable {
   instantSeriesAreLabelOrdered?: boolean;
+  instantSeriesCountHint?: number;
   prepareQuery?(selectors: readonly QuerySelectorRange[], context: QueryExecutionContext): Promise<Queryable>;
   estimateQueryCost?(selectors: readonly QuerySelectorRange[], context: QueryExecutionContext): QueryCostEstimate;
   estimateQueryCostAsync?(selectors: readonly QuerySelectorRange[], context: QueryExecutionContext): Promise<QueryCostEstimate>;

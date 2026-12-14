@@ -14,7 +14,7 @@ export abstract class ScrapeManagerDiscoveryFile extends ScrapeManagerDiscoveryP
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.dockerGroups,
+      groupsByConfig: this.providerGroupsFor('docker'),
       createDiscovery: () => loadDiscoveryProvider('moby').then(({ DockerDiscovery }) =>
         new DockerDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -32,7 +32,7 @@ export abstract class ScrapeManagerDiscoveryFile extends ScrapeManagerDiscoveryP
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.dockerSwarmGroups,
+      groupsByConfig: this.providerGroupsFor('dockerSwarm'),
       createDiscovery: () => loadDiscoveryProvider('moby').then(({ DockerSwarmDiscovery }) =>
         new DockerSwarmDiscovery(config, this.baseDirectoryForJob(job))),
     });

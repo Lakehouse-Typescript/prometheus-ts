@@ -1,16 +1,19 @@
 import { handleMetadataAndRulesApiRoute, handleQueryApiRoute, handleSeriesSelectionApiRoute, handleStatusApiRoute } from './http.js';
 import { PromQLQueryCostLimitError, PromQLQueryExecutionError, PromQLQueryResourceLimitError, PromQLQueryTimeoutError } from '../promql/engine.js';
 import { errorResponse, sendJson } from './http-response.js';
+import { log } from '../util/logger.js';
 import { handleCoreRequestGate } from './http-core-early-routes.js';
-import { handleIoRoutes } from './http-core-io-routes.js';
+import { handleIORoutes } from './http-core-io-routes.js';
 import { handleFederationRoute } from './http-core-federation-route.js';
 import { handleWebRoutes } from './http-core-web-routes.js';
 import { handleScrapeRoutes } from './http-core-scrape-routes.js';
+import { HttpBadRequestError } from './http-errors.js';
+import { PromQLParseError } from '../promql/parser.js';
 import type { CoreHttpHandler } from './http-secured-server.js';
 import type { HttpCoreDependencies, HttpCoreRequest, HttpCoreRoute } from './http-core-types.js';
 
 const coreRoutes: readonly HttpCoreRoute[] = [
-  handleIoRoutes,
+  handleIORoutes,
   handleFederationRoute,
   handleWebRoutes,
   (context) => handleQueryApiRoute(
@@ -62,7 +65,26 @@ async function handleCoreRequest(context: HttpCoreRequest): Promise<void> {
   } catch (error) {
     if (context.requestSignal.aborted || context.response.destroyed) {return;}
     const failure = queryFailureResponse(error);
-    sendJson(context.response, failure.status, errorResponse(error, failure.errorType));
+    if (failure.status >= 500) {
+      const errorName = error instanceof Error ? error.name : typeof error;
+      log(
+        'error',
+        `Unhandled HTTP API failure: ${context.request.method ?? 'UNKNOWN'} `
+        + `${context.url.pathname} (${errorName})`,
+      );
+    }
+    if (context.response.headersSent) {
+      context.response.destroy(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    const responseError = failure.status >= 500
+      ? new Error('Internal server error')
+      : error;
+    sendJson(
+      context.response,
+      failure.status,
+      errorResponse(responseError, failure.errorType),
+    );
   }
 }
 
@@ -78,7 +100,7 @@ function queryFailureResponse(error: unknown): Readonly<{ status: number; errorT
   if (error instanceof PromQLQueryResourceLimitError) {return { status: 503, errorType: 'resource_limit' };}
   if (error instanceof PromQLQueryExecutionError) {return { status: 422, errorType: 'execution' };}
   if (error instanceof PromQLQueryTimeoutError) {return { status: 503, errorType: 'timeout' };}
-  if (error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError) {
+  if (error instanceof PromQLParseError || error instanceof HttpBadRequestError) {
     return { status: 400, errorType: 'bad_data' };
   }
   return { status: 500, errorType: 'internal' };

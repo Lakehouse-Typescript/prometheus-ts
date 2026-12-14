@@ -7,6 +7,7 @@ import { sendJson, sendJsonAsync, sendText, statusResponse } from './http-respon
 import { buildInformation, startedAt } from './http-runtime-metrics.js';
 import type { PrometheusHttpServerOptions } from './http.js';
 import { withRequestQueryTimeout } from './http-secured-server.js';
+import { badRequest } from './http-errors.js';
 
 export async function handleStatusApiRoute(
   options: PrometheusHttpServerOptions,
@@ -54,13 +55,13 @@ export async function handleStatusApiRoute(
       return true;
     }
     const limitValues = url.searchParams.getAll('limit');
-    if (limitValues.length > 1) {throw new TypeError('limit may only be specified once');}
+    if (limitValues.length > 1) {throw badRequest('limit may only be specified once');}
     const limitText = limitValues[0];
     let limit: number | undefined;
     if (limitText !== undefined) {
-      if (!/^\d+$/u.test(limitText)) {throw new TypeError('limit must be a non-negative integer');}
+      if (!/^\d+$/u.test(limitText)) {throw badRequest('limit must be a non-negative integer');}
       limit = Number(limitText);
-      if (!Number.isSafeInteger(limit)) {throw new RangeError('limit exceeds the safe integer range');}
+      if (!Number.isSafeInteger(limit)) {throw badRequest('limit exceeds the safe integer range');}
     }
     const { cardinality, stats } = await withRequestQueryTimeout(options.queryEngine, requestSignal, async (context) => {
       const cardinality = await options.database.cardinalityStatsAsync(limit, context);

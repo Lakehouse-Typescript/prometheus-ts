@@ -13,6 +13,14 @@ type MutablePage = Readonly<{
 type PackedPage = Readonly<{
   kind: 'packed';
   count: number;
+  ids: Uint32Array<ArrayBuffer>;
+  minTime: number;
+  maxTime: number;
+}>;
+
+type VarintPage = Readonly<{
+  kind: 'varint';
+  count: number;
   data: Uint8Array<ArrayBuffer>;
   offsets: Uint16Array<ArrayBuffer>;
   previousIds: BigInt64Array<ArrayBuffer>;
@@ -20,12 +28,18 @@ type PackedPage = Readonly<{
   maxTime: number;
 }>;
 
-type Page = MutablePage | PackedPage;
+type Page = MutablePage | PackedPage | VarintPage;
 
 function packedPageBackingBytes(page: Page): number {
-  return page.kind === 'packed'
-    ? page.data.byteLength + page.offsets.byteLength + page.previousIds.byteLength
-    : 0;
+  if (page.kind === 'packed') {return page.ids.byteLength;}
+  if (page.kind === 'varint') {
+    return (
+      page.data.byteLength +
+      page.offsets.byteLength +
+      page.previousIds.byteLength
+    );
+  }
+  return 0;
 }
 
 type PackedCursor = {
@@ -228,8 +242,24 @@ export class HeadSampleIndex {
     return Object.freeze({ kind: 'mutable', ids, minTime, maxTime });
   }
 
-  private packPage(ids: readonly number[]): PackedPage {
+  private packPage(ids: readonly number[]): Page {
     if (ids.length === 0 || ids.length > pageSize) {throw new RangeError('TSDB head index pages must contain 1 to 128 IDs');}
+    const minTime = this.timestampAt(ids[0]!);
+    const maxTime = this.timestampAt(ids.at(-1)!);
+    if (ids.every((id) => id <= 0xffff_ffff)) {
+      const packedIds = new Uint32Array(ids.length);
+      for (let index = 0; index < ids.length; index += 1) {
+        packedIds[index] = ids[index]!;
+      }
+      return Object.freeze({
+        kind: 'packed',
+        count: ids.length,
+        ids: packedIds,
+        minTime,
+        maxTime,
+      });
+    }
+
     const bytes: number[] = [];
     const checkpointCount = Math.ceil(ids.length / checkpointInterval);
     const offsets = new Uint16Array(checkpointCount);
@@ -246,10 +276,8 @@ export class HeadSampleIndex {
       writeSignedVarint(bytes, id - previousId);
       previousId = id;
     }
-    const minTime = this.timestampAt(ids[0]!);
-    const maxTime = this.timestampAt(ids.at(-1)!);
     return Object.freeze({
-      kind: 'packed',
+      kind: 'varint',
       count: ids.length,
       data: Uint8Array.from(bytes),
       offsets,
@@ -261,6 +289,7 @@ export class HeadSampleIndex {
 
   private decodePage(page: Page): number[] {
     if (page.kind === 'mutable') {return [...page.ids];}
+    if (page.kind === 'packed') {return Array.from(page.ids);}
     const ids = new Array<number>(page.count);
     let index = 0;
     while (index < page.count) {
@@ -281,6 +310,7 @@ export class HeadSampleIndex {
 
   private idAt(page: Page, pageIndex: number, index: number): number {
     if (page.kind === 'mutable') {return page.ids[index]!;}
+    if (page.kind === 'packed') {return page.ids[index]!;}
     const cursor = this.cursor;
     if (cursor?.pageIndex === pageIndex && index >= cursor.rowIndex) {
       let id = cursor.id;

@@ -12,9 +12,26 @@ import { nativeHistogramFractionCooperatively } from './engine-histogram-functio
 export class PromQLCooperativeCallHandlerA {
   constructor(private readonly runtime: PromQLCooperativeCallHandlerAContext) {}
 
-  async evaluateCooperativeCallArguments(expression: CallExpression, timestamp: number, context: PromQLQueryContext): Promise<PromQLValue[]> {
+  async evaluateCooperativeCallArguments(
+    expression: CallExpression,
+    timestamp: number,
+    context: PromQLQueryContext,
+    rangeOverride?: Readonly<{ argumentIndex: number; value: PromQLValue }>,
+  ): Promise<PromQLValue[]> {
     const values: PromQLValue[] = [];
-    for (const argument of expression.arguments) {values.push(await this.runtime.metricNameFinalization.evaluateExpressionAsync(argument, timestamp, context));}
+    for (let index = 0; index < expression.arguments.length; index += 1) {
+      if (rangeOverride?.argumentIndex === index) {
+        values.push(rangeOverride.value);
+      } else {
+        values.push(
+          await this.runtime.metricNameFinalization.evaluateExpressionAsync(
+            expression.arguments[index]!,
+            timestamp,
+            context,
+          ),
+        );
+      }
+    }
     return values;
   }
 

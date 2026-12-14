@@ -118,6 +118,11 @@ function validateActionFields(
 
 function parseRelabelConfig(input: unknown, name: string): RelabelConfig {
   const record = asRecord(input, name);
+  for (const key of Object.keys(record)) {
+    if (!['source_labels', 'separator', 'target_label', 'regex', 'modulus', 'replacement', 'action'].includes(key)) {
+      throw new TypeError(`${name} contains unsupported key ${JSON.stringify(key)}`);
+    }
+  }
   const sourceLabels = parseSourceLabels(record.source_labels, name);
   const action = parseRelabelAction(record.action, name);
   const targetLabel = record.target_label;

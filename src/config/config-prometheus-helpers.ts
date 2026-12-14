@@ -9,6 +9,7 @@ import {
   asString,
   asBoolean,
   parseLabelMap,
+  rejectUnsupportedKeys,
   parseScrapeParams,
   parseScrapeProtocolList,
   parseScrapeProtocol,
@@ -19,9 +20,9 @@ import {
   parseNonNegativeLimit,
   parseNonNegativeFloat,
 } from './config-basic-parsers.js';
-import { parseHttpClientConfig } from './config-http-parsers.js';
+import { httpClientConfigKeys, inlineHttpClientConfigFields, parseHttpClientConfigFromRecord } from './config-http-parsers.js';
 import { parseStaticConfigs } from './config-static-discovery-parsers.js';
-import { parseServiceDiscoveryConfigs } from './config-consul-kubernetes-parsers.js';
+import { parseServiceDiscoveryConfigs, serviceDiscoveryConfigKeys } from './config-consul-kubernetes-parsers.js';
 
 type ConfigSections = Readonly<{
   root: Record<string, unknown>;
@@ -73,12 +74,21 @@ type ScrapeMetricNameSettings = Pick<ScrapeConfig, 'metricNameValidationScheme' 
 
 export function parseConfigSections(input: unknown): ConfigSections {
   const root = asRecord(input, 'Prometheus configuration');
+  rejectUnsupportedKeys(root, [
+    'global', 'rule_files', 'scrape_config_files', 'scrape_configs', 'alerting',
+    'remote_write', 'remote_read', 'tracing', 'otlp', 'storage',
+  ], 'Prometheus configuration');
   const global = root.global === undefined ? {} : asRecord(root.global, 'global');
   const storage = root.storage === undefined ? {} : asRecord(root.storage, 'storage');
+  rejectUnsupportedKeys(storage, ['tsdb', 'exemplars'], 'storage');
   const tsdb = storage.tsdb === undefined ? {} : asRecord(storage.tsdb, 'storage.tsdb');
+  rejectUnsupportedKeys(tsdb, ['retention', 'out_of_order_time_window'], 'storage.tsdb');
   const retention = tsdb.retention === undefined ? {} : asRecord(tsdb.retention, 'storage.tsdb.retention');
+  rejectUnsupportedKeys(retention, ['time', 'size'], 'storage.tsdb.retention');
   const exemplars = storage.exemplars === undefined ? {} : asRecord(storage.exemplars, 'storage.exemplars');
+  rejectUnsupportedKeys(exemplars, ['max_exemplars'], 'storage.exemplars');
   const alerting = root.alerting === undefined ? {} : asRecord(root.alerting, 'alerting');
+  rejectUnsupportedKeys(alerting, ['alertmanagers', 'alert_relabel_configs'], 'alerting');
   return { root, global, storage, tsdb, retention, exemplars, alerting };
 }
 
@@ -86,6 +96,14 @@ export function parseGlobalSettings(
   global: Record<string, unknown>,
   options: PrometheusConfigOptions,
 ): GlobalSettings {
+  rejectUnsupportedKeys(global, [
+    'scrape_interval', 'scrape_timeout', 'evaluation_interval', 'rule_query_offset', 'external_labels',
+    'query_log_file', 'scrape_failure_log_file', 'body_size_limit', 'sample_limit', 'target_limit',
+    'keep_dropped_targets', 'label_limit', 'label_name_length_limit', 'label_value_length_limit',
+    'extra_scrape_metrics', 'scrape_native_histograms', 'always_scrape_classic_histograms',
+    'convert_classic_histograms_to_nhcb', 'scrape_protocols', 'metric_name_validation_scheme',
+    'metric_name_escaping_scheme', 'query_max_series', 'query_max_samples_read', 'query_max_duration',
+  ], 'global');
   const globalScrapeNativeHistograms = asBoolean(global.scrape_native_histograms, false, 'global.scrape_native_histograms');
   const globalAlwaysScrapeClassicHistograms = asBoolean(
     global.always_scrape_classic_histograms,
@@ -272,6 +290,18 @@ function parseScrapeConfig(
   settings: GlobalSettings,
   options: PrometheusConfigOptions,
 ): ScrapeConfig {
+  rejectUnsupportedKeys(record, [
+    'job_name', 'scrape_interval', 'scrape_timeout', 'scrape_protocols',
+    'fallback_scrape_protocol', 'body_size_limit', 'sample_limit', 'target_limit',
+    'keep_dropped_targets', 'label_limit', 'label_name_length_limit', 'label_value_length_limit',
+    'native_histogram_bucket_limit', 'native_histogram_min_bucket_factor', 'scheme', 'metrics_path',
+    'params', 'honor_labels', 'honor_timestamps', 'track_timestamps_staleness', 'scrape_native_histograms',
+    'convert_classic_histograms_to_nhcb', 'always_scrape_classic_histograms', 'extra_scrape_metrics',
+    'enable_compression', 'metric_name_validation_scheme', 'metric_name_escaping_scheme',
+    'scrape_failure_log_file', 'http_config', 'relabel_configs', 'metric_relabel_configs', 'static_configs',
+    ...serviceDiscoveryConfigKeys,
+    ...httpClientConfigKeys,
+  ], `scrape_configs.${jobName}`);
   const interval = parseInterval(record.scrape_interval, settings.scrapeIntervalMs, `${jobName}.scrape_interval`);
   const timeout = parseInterval(record.scrape_timeout, Math.min(settings.scrapeTimeoutMs, interval), `${jobName}.scrape_timeout`);
   if (interval <= 0 || timeout <= 0 || timeout > interval) {
@@ -325,9 +355,19 @@ function parseScrapeConfig(
     labelLimit: parseNonNegativeLimit(record.label_limit, settings.globalLabelLimit, `${jobName}.label_limit`),
     labelNameLengthLimit: parseNonNegativeLimit(record.label_name_length_limit, settings.globalLabelNameLengthLimit, `${jobName}.label_name_length_limit`),
     labelValueLengthLimit: parseNonNegativeLimit(record.label_value_length_limit, settings.globalLabelValueLengthLimit, `${jobName}.label_value_length_limit`),
-    ...(record.http_config === undefined ? {} : {
-      httpConfig: parseHttpClientConfig(record.http_config, `scrape_configs.${jobName}.http_config`),
-    }),
+    ...(() => {
+      const inlineHttpConfig = inlineHttpClientConfigFields(record);
+      if (record.http_config !== undefined && Object.keys(inlineHttpConfig).length > 0) {
+        throw new TypeError(`scrape_configs.${jobName}.http_config cannot be combined with top-level HTTP client settings`);
+      }
+      const httpConfig = parseHttpClientConfigFromRecord(
+        record,
+        inlineHttpConfig,
+        `scrape_configs.${jobName}.http_config`,
+        `scrape_configs.${jobName}`,
+      );
+      return httpConfig === undefined ? {} : { httpConfig };
+    })(),
     relabelConfigs: parseRelabelConfigs(record.relabel_configs, `${jobName}.relabel_configs`),
     metricRelabelConfigs: parseRelabelConfigs(record.metric_relabel_configs, `${jobName}.metric_relabel_configs`),
     staticConfigs: parseStaticConfigs(record.static_configs, jobName),

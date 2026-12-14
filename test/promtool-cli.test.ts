@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -113,7 +113,11 @@ describe('promtool command dispatch', () => {
       await runPromtool(['--help']);
       expect(output.output()).toContain('check service-discovery');
       await runPromtool(['--version']);
-      expect(output.output()).toContain('promtool');
+      const packageManifest = JSON.parse(await readFile(
+        fileURLToPath(new URL('../package.json', import.meta.url)),
+        'utf8',
+      )) as { version: string };
+      expect(output.output()).toContain(`promtool ${packageManifest.version}`);
       await expect(runPromtool(['unknown'])).rejects.toThrow('Unknown command');
       await expect(runPromtool(['check', 'metrics', '--enable-feature'])).rejects.toThrow('requires a value');
       await expect(runPromtool(['check', 'metrics', '--enable-feature=unsupported'])).rejects.toThrow('supports only');
@@ -190,8 +194,8 @@ describe('promtool command dispatch', () => {
       [['tsdb', 'create-blocks-from', 'openmetrics', input, '--unknown'], 'Unknown OpenMetrics import option'],
       [['tsdb', 'create-blocks-from', 'openmetrics', input, 'one', 'two'], 'accepts INPUT and optional OUTPUT_DIR'],
     ];
-    for (const [arguments_, message] of failures) {
-      await expect(runPromtool(arguments_), arguments_.join(' ')).rejects.toThrow(message);
+    for (const [args, message] of failures) {
+      await expect(runPromtool(args), args.join(' ')).rejects.toThrow(message);
     }
   });
 

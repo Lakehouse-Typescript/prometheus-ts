@@ -2,16 +2,18 @@ import type { DatabaseCompactWindowSamplesContext } from '../runtime.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { labelsFingerprint } from '../../../model/labels.js';
 import type { Sample, TimeSeries } from '../../../model/sample.js';
-import { readPrometheusBlockSelections, type PrometheusBlock } from '../../prometheus-block.js';
+import { type PrometheusBlock } from '../../prometheus-block.js';
+import { iteratePrometheusBlockSeriesInRange } from '../../prometheus-block/selections.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import {
-  seriesTimestampKey,
   blockTimeRange,
   type PrometheusBlockIntervalEntry,
-  type CompactionSampleKey,
-  compactionSampleKey,
 } from '../compaction-helpers.js';
-import { addBlockUlid, type CompactionCandidateSeries } from '../early.js';
+import {
+  addBlockUlid,
+  type CompactionCandidateSample,
+  type CompactionCandidateSeries,
+} from '../early.js';
 import type { BlockCompactionState } from '../compaction-state.js';
 
 export class DatabaseCompactWindowSamplesService {
@@ -19,10 +21,9 @@ export class DatabaseCompactWindowSamplesService {
   async collectRewrittenWindowSamples(state: BlockCompactionState): Promise<void> {
     for (const minTime of state.windowsToRewrite) {
       const range = blockTimeRange(minTime, this.runtime.state.blockDurationMs)!;
-      const rewrittenSamples = new Map<CompactionSampleKey, number | Sample>();
-      await this.collectPersistedWindowSamples(state, range, rewrittenSamples);
-      await this.collectHeadWindowSamples(state, range, rewrittenSamples);
-      const group = this.candidateSeriesFromRewrittenSamples(state, rewrittenSamples);
+      const group = new Map<string, CompactionCandidateSeries>();
+      await this.collectPersistedWindowSamples(state, range, group);
+      await this.collectHeadWindowSamples(state, range, group);
       if (group.size > 0) {state.candidates.set(minTime, group);}
     }
     state.walSampleIndexesByRewriteWindow?.clear();
@@ -31,7 +32,7 @@ export class DatabaseCompactWindowSamplesService {
   async collectPersistedWindowSamples(
     state: BlockCompactionState,
     range: Readonly<{ minTime: number; maxTime: number }>,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): Promise<void> {
     const overlappingBlocks: PrometheusBlockIntervalEntry[] = [];
     await state.blockIntervalIndex.forEachOverlappingRange(range.minTime, range.maxTime, (entry) => overlappingBlocks.push(entry));
@@ -39,12 +40,13 @@ export class DatabaseCompactWindowSamplesService {
     for (const { block } of overlappingBlocks) {
       const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
       if (!index) {throw new Error(`Missing query index for TSDB block ${block.meta.ulid}`);}
-      const blockSeries = await readPrometheusBlockSelections(
+      for await (const series of iteratePrometheusBlockSeriesInRange(
         block.directory,
         index,
-        [{ matchers: [], ranges: [{ minTime: range.minTime, maxTime: range.maxTime - 1 }] }],
-      );
-      for (const series of blockSeries) {await this.recordRewrittenBlockSeries(state, block, series, rewrittenSamples);}
+        { minTime: range.minTime, maxTime: range.maxTime - 1 },
+      )) {
+        await this.recordRewrittenBlockSeries(state, block, series, candidates);
+      }
     }
   }
 
@@ -52,16 +54,20 @@ export class DatabaseCompactWindowSamplesService {
     state: BlockCompactionState,
     block: PrometheusBlock,
     series: TimeSeries,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): Promise<void> {
     for (const sample of series.samples) {
       if (state.shouldYield()) {await yieldToEventLoop();}
       if (this.runtime.storageState.isDeleted(sample)) {continue;}
-      const key = compactionSampleKey(sample, state.walSamplesReference);
-      rewrittenSamples.set(key, sample);
-      state.sourceBlockUlidsByRewrittenSampleKey.set(
-        key,
-        addBlockUlid(state.sourceBlockUlidsByRewrittenSampleKey.get(key), block.meta.ulid),
+      const candidate = this.addCandidateSample(
+        candidates,
+        sample.labels,
+        sample.timestamp,
+        sample,
+      );
+      candidate.sourceBlockUlids = addBlockUlid(
+        candidate.sourceBlockUlids,
+        block.meta.ulid,
       );
     }
   }
@@ -69,23 +75,23 @@ export class DatabaseCompactWindowSamplesService {
   async collectHeadWindowSamples(
     state: BlockCompactionState,
     range: Readonly<{ minTime: number; maxTime: number }>,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): Promise<void> {
     const indexes = state.walSampleIndexesByRewriteWindow?.get(range.minTime)?.sampleIndexes;
     if (indexes) {
-      await this.addIndexedHeadWindowSamples(state, indexes, rewrittenSamples);
+      await this.addIndexedHeadWindowSamples(state, indexes, candidates);
       return;
     }
-    await this.addScannedHeadWindowSamples(state, range, rewrittenSamples);
+    await this.addScannedHeadWindowSamples(state, range, candidates);
   }
 
   async addIndexedHeadWindowSamples(
     state: BlockCompactionState,
     indexes: Float64Array,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): Promise<void> {
     for (const sampleIndex of indexes) {
-      this.addHeadWindowSample(state, sampleIndex, rewrittenSamples);
+      this.addHeadWindowSample(state, sampleIndex, candidates);
       if (state.shouldYield()) {await yieldToEventLoop();}
     }
   }
@@ -93,7 +99,7 @@ export class DatabaseCompactWindowSamplesService {
   async addScannedHeadWindowSamples(
     state: BlockCompactionState,
     range: Readonly<{ minTime: number; maxTime: number }>,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): Promise<void> {
     for (let sampleIndex = 0; sampleIndex < state.walSamplesSnapshotLength; sampleIndex += 1) {
       const seriesId = state.walSamplesReference.seriesIdAt(sampleIndex);
@@ -103,7 +109,7 @@ export class DatabaseCompactWindowSamplesService {
       if (!labels) {throw new Error(`Missing TSDB head labels for series ${seriesId}`);}
       if (state.shouldYield()) {await yieldToEventLoop();}
       if (timestamp >= range.minTime && timestamp < range.maxTime && !this.runtime.storageState.isDeletedAt(timestamp, labels)) {
-        rewrittenSamples.set(seriesTimestampKey(seriesId, timestamp), sampleIndex);
+        this.addCandidateSample(candidates, labels, timestamp, sampleIndex);
       }
     }
   }
@@ -111,31 +117,37 @@ export class DatabaseCompactWindowSamplesService {
   addHeadWindowSample(
     state: BlockCompactionState,
     sampleIndex: number,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
+    candidates: Map<string, CompactionCandidateSeries>,
   ): void {
     const seriesId = state.walSamplesReference.seriesIdAt(sampleIndex);
     if (seriesId === undefined) {throw new Error(`Missing TSDB head series ID for sample ${sampleIndex}`);}
     const timestamp = state.walSamplesReference.timestampAt(sampleIndex)!;
     const labels = state.walSamplesReference.labelsForSeriesId(seriesId);
     if (!labels) {throw new Error(`Missing TSDB head labels for series ${seriesId}`);}
-    if (!this.runtime.storageState.isDeletedAt(timestamp, labels)) {rewrittenSamples.set(seriesTimestampKey(seriesId, timestamp), sampleIndex);}
+    if (!this.runtime.storageState.isDeletedAt(timestamp, labels)) {
+      this.addCandidateSample(candidates, labels, timestamp, sampleIndex);
+    }
   }
 
-  candidateSeriesFromRewrittenSamples(
-    state: BlockCompactionState,
-    rewrittenSamples: Map<CompactionSampleKey, number | Sample>,
-  ): Map<string, CompactionCandidateSeries> {
-    const group = new Map<string, CompactionCandidateSeries>();
-    for (const candidate of rewrittenSamples.values()) {
-      const sample = typeof candidate === 'number'
-        ? state.walSamplesReference.sampleAt(candidate)!
-        : candidate;
-      const key = labelsFingerprint(sample.labels);
-      const series = group.get(key) ?? { labels: sample.labels, samples: [], sampleIndexes: [] };
-      if (typeof candidate === 'number') {series.sampleIndexes.push(candidate);}
-      else {series.samples.push(candidate);}
-      group.set(key, series);
+  addCandidateSample(
+    candidates: Map<string, CompactionCandidateSeries>,
+    labels: Sample['labels'],
+    timestamp: number,
+    candidate: Sample | number,
+  ): CompactionCandidateSample {
+    const key = labelsFingerprint(labels);
+    const series = candidates.get(key) ?? {
+      labels,
+      samplesByTimestamp: new Map<number, CompactionCandidateSample>(),
+    };
+    const existing = series.samplesByTimestamp.get(timestamp);
+    if (existing) {
+      existing.value = candidate;
+      return existing;
     }
-    return group;
+    const created = { value: candidate };
+    series.samplesByTimestamp.set(timestamp, created);
+    candidates.set(key, series);
+    return created;
   }
 }

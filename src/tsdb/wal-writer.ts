@@ -8,6 +8,8 @@ import type { Sample } from '../model/sample.js';
 import { readMemorySnapshot, type MemorySnapshotData } from './memory-snapshot.js';
 import { sortByTimestamp } from './sample-sort.js';
 import { log } from '../util/logger.js';
+import { syncDirectory } from './prometheus-wal-metadata.js';
+import { recoverCommittedPrometheusWalReplacement } from './prometheus-wal-repair.js';
 import type { WalReplayStatus } from './wal-replay-status.js';
 import {
   PrometheusWriteAheadLog,
@@ -269,6 +271,7 @@ export class WriteAheadLog {
       await mkdir(stage, { recursive: true });
       stagedWal = (await PrometheusWriteAheadLog.open(stage)).wal;
       await stagedWal.appendBatched(samples, [], metadata);
+      await syncDirectory(dirname(stage));
       this.preparedReplacements.set(stage, stagedWal);
       return stage;
     } catch (error) {
@@ -289,12 +292,25 @@ export class WriteAheadLog {
     await stagedWal.appendBatched(samples, exemplars, metadata);
   }
 
-  async commitPreparedReplacement(stage: string): Promise<void> {
-    const stagedWal = this.preparedReplacements.get(stage);
-    if (!stagedWal) {throw new Error('Prepared WAL replacement is unavailable');}
+  async commitPreparedReplacement(
+    stage: string,
+    options: Readonly<{ preserveStageOnFailure?: boolean }> = {},
+  ): Promise<void> {
     const core = this.core;
     if (!core) {throw new Error('WAL is closed');}
+    const stagedWal = this.preparedReplacements.get(stage);
+    if (!stagedWal) {
+      try {
+        await stat(stage);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error;}
+        await recoverCommittedPrometheusWalReplacement(this.path, basename(stage));
+        return;
+      }
+      throw new Error('Prepared WAL replacement is unavailable');
+    }
     let currentClosed = false;
+    let preservePreparedReplacement = false;
     try {
       await core.close();
       currentClosed = true;
@@ -325,10 +341,14 @@ export class WriteAheadLog {
           }
         }
       }
-      await stagedWal.close().catch(() => undefined);
-      await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+      if (!options.preserveStageOnFailure) {
+        await stagedWal.close().catch(() => undefined);
+        await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+      }
       try {
-        await recoverPrometheusWalDirectory(this.path);
+        await recoverPrometheusWalDirectory(this.path, {
+          preserveStages: options.preserveStageOnFailure,
+        });
       } catch (recoveryError) {
         inspectionError ??= recoveryError;
       }
@@ -340,12 +360,22 @@ export class WriteAheadLog {
           inspectionError ??= openError;
         }
       }
+      if (options.preserveStageOnFailure) {
+        try {
+          await stat(stage);
+          preservePreparedReplacement = true;
+        } catch (stageError) {
+          if ((stageError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            inspectionError ??= stageError;
+          }
+        }
+      }
       if (inspectionError !== undefined) {
         throw new AggregateError([error, inspectionError], 'Unable to recover after WAL replacement failed');
       }
       throw error;
     } finally {
-      this.preparedReplacements.delete(stage);
+      if (!preservePreparedReplacement) {this.preparedReplacements.delete(stage);}
     }
   }
 
@@ -396,7 +426,7 @@ export class WriteAheadLog {
     return (await PrometheusWriteAheadLog.open(this.path)).wal;
   }
 
-  async close(): Promise<void> {
+  async close(options: Readonly<{ preservePreparedReplacements?: boolean }> = {}): Promise<void> {
     const preparedReplacements = [...this.preparedReplacements];
     this.preparedReplacements.clear();
     await Promise.all([
@@ -404,9 +434,8 @@ export class WriteAheadLog {
       ...[...this.bucketWals.values()].map((wal) => wal.close()),
       ...(this.metadataWal ? [this.metadataWal.close()] : []),
       ...preparedReplacements.map(async ([stage, wal]) => {
-        try {
-          await wal.close();
-        } finally {
+        await wal.close();
+        if (!options.preservePreparedReplacements) {
           await rm(stage, { recursive: true, force: true });
         }
       }),

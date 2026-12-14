@@ -18,18 +18,25 @@ import { pathToFileURL } from 'node:url';
 
 function help(): void {
   process.stdout.write(`promtool ${PROMETHEUS_TS_VERSION}\n\nCommands:\n  promtool check config [FILE] [--enable-feature=openmetrics2]\n  promtool check service-discovery CONFIG JOB [--timeout DURATION] [--enable-feature=openmetrics2]\n  promtool check web-config FILE\n  promtool check rules FILE... [--ignore-unknown-fields]\n  promtool check metrics [FILE|-] [--enable-feature=openmetrics2]\n  promtool test rules FILE... [--run REGEX] [--debug] [--ignore-unknown-fields]\n  promtool tsdb list [PATH] [--human-readable] [--json]\n  promtool tsdb analyze [PATH] [BLOCK_ULID] [--limit N] [--match SELECTOR] [--extended] [--json]\n  promtool tsdb dump [PATH] [--min-time MS] [--max-time MS] [--match SELECTOR...] [--format prom|seriesjson]\n  promtool tsdb dump-openmetrics [PATH] [--min-time MS] [--max-time MS] [--match SELECTOR...] [--enable-feature=openmetrics2]\n  promtool tsdb create-blocks-from openmetrics INPUT [OUTPUT_DIR] [--label NAME=VALUE...] [--human-readable] [--quiet]\n  promtool query instant QUERY [--server URL]\n  promtool query range QUERY START END STEP [--server URL]\n`);
-  process.stdout.write('  --enable-feature=promql-unquoted-utf8-names  Allow unquoted Unicode letters and dots in PromQL names\n');
+  process.stdout.write(
+    '  --enable-feature=promql-unquoted-utf8-names  '
+    + 'Print Unicode and dotted PromQL names as identifiers\n',
+  );
   process.stdout.write('  --enable-feature=promql-delayed-name-removal  Preserve metric names during rule test evaluation\n');
   process.stdout.write('  --enable-feature=promql-native-histograms-as-classic  Project NHCB histograms into classic series during rule tests\n');
   process.stdout.write('  --enable-feature=concurrent-rule-eval         Evaluate independent rules concurrently during rule tests\n');
   process.stdout.write('  --enable-feature=openmetrics2                   Parse OpenMetrics 2.0 input and emit OM2 TSDB dumps\n');
 }
 
-function optionValue(arguments_: readonly string[], name: string, fallback: string): string {
-  const inline = arguments_.find((argument) => argument?.startsWith(`--${name}=`));
+function optionValue(
+  args: readonly string[],
+  name: string,
+  fallback: string,
+): string {
+  const inline = args.find((argument) => argument?.startsWith(`--${name}=`));
   if (inline) {return inline.slice(name.length + 3);}
-  const index = arguments_.indexOf(`--${name}`);
-  return index >= 0 ? arguments_[index + 1] ?? fallback : fallback;
+  const index = args.indexOf(`--${name}`);
+  return index >= 0 ? args[index + 1] ?? fallback : fallback;
 }
 
 async function readInput(path: string): Promise<string> {
@@ -215,8 +222,8 @@ async function handleQueryCommand(subcommand: string | undefined, rest: readonly
   return true;
 }
 
-export async function runPromtool(arguments_: readonly string[]): Promise<void> {
-  const [command, subcommand, ...rest] = arguments_;
+export async function runPromtool(args: readonly string[]): Promise<void> {
+  const [command, subcommand, ...rest] = args;
   if (!command || command === '--help' || command === '-h' || command === 'help') {
     help();
     return;

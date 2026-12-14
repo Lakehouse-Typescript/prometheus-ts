@@ -24,7 +24,8 @@ class PromQLParser extends PromQLSelectorParser {
     let left = this.parseUnary();
     while (true) {
       const token = this.current();
-      const operator = token.kind === 'identifier' || token.kind === 'operator' ? token.value : '';
+      const rawOperator = token.kind === 'identifier' || token.kind === 'operator' ? token.value : '';
+      const operator = token.kind === 'identifier' ? rawOperator.toLowerCase() : rawOperator;
       const rank = precedence[operator];
       if (rank === undefined || rank < minimumPrecedence) {break;}
       this.index += 1;
@@ -76,12 +77,13 @@ class PromQLParser extends PromQLSelectorParser {
       expression = this.parseSelector();
     } else if (token.kind === 'identifier') {
       this.index += 1;
-      if (token.value.toLowerCase() === 'nan') {expression = { kind: 'number', value: Number.NaN };}
-      else if (token.value.toLowerCase() === 'inf') {expression = { kind: 'number', value: Infinity };}
-      else if (aggregateOperators.has(token.value)) {expression = this.parseAggregate(token.value);}
-      else if (this.current().value === '(') {expression = this.parseCall(token.value);}
+      const identifier = token.value.toLowerCase();
+      if (identifier === 'nan') {expression = { kind: 'number', value: Number.NaN };}
+      else if (identifier === 'inf') {expression = { kind: 'number', value: Infinity };}
+      else if (aggregateOperators.has(identifier)) {expression = this.parseAggregate(identifier);}
+      else if (this.current().value === '(') {expression = this.parseCall(identifier);}
       else {
-        if (reservedMetricNames.has(token.value)) {this.fail(`Reserved PromQL keyword ${JSON.stringify(token.value)} cannot be used as an unquoted metric name`);}
+        if (reservedMetricNames.has(identifier)) {this.fail(`Reserved PromQL keyword ${JSON.stringify(token.value)} cannot be used as an unquoted metric name`);}
         expression = this.parseSelector(token.value);
       }
     } else {
@@ -145,28 +147,33 @@ class PromQLParser extends PromQLSelectorParser {
 
   private parseAggregate(operator: string): AggregateExpression {
     let grouping: AggregateExpression['grouping'];
-    if (this.current().kind === 'identifier' && (this.current().value === 'by' || this.current().value === 'without')) {
-      const mode = this.current().value as 'by' | 'without';
+    const firstGrouping = this.current().value.toLowerCase();
+    if (this.current().kind === 'identifier' && (firstGrouping === 'by' || firstGrouping === 'without')) {
+      const mode = firstGrouping as 'by' | 'without';
       this.index += 1;
       grouping = { mode, labels: this.parseLabelList() };
     }
     this.expectPunctuation('(');
-    const arguments_: Expression[] = [];
+    const args: Expression[] = [];
     if (this.current().value !== ')') {
-      arguments_.push(this.parseBinary(1));
-      while (this.consumePunctuation(',')) {arguments_.push(this.parseBinary(1));}
+      args.push(this.parseBinary(1));
+      while (this.consumePunctuation(',')) {args.push(this.parseBinary(1));}
     }
     this.expectPunctuation(')');
 
     const parameterized = operator === 'topk' || operator === 'bottomk' || operator === 'quantile'
       || operator === 'count_values' || operator === 'limitk' || operator === 'limit_ratio';
     const expected = parameterized ? 2 : 1;
-    if (arguments_.length !== expected) {this.fail(`${operator} expects ${expected} argument${expected === 1 ? '' : 's'}`);}
-    const expression = arguments_[expected - 1]!;
-    const parameter = parameterized ? arguments_[0] : undefined;
-    if (this.current().kind === 'identifier' && (this.current().value === 'by' || this.current().value === 'without')) {
+    if (args.length !== expected) {
+      const argumentWord = expected === 1 ? 'argument' : 'arguments';
+      this.fail(`${operator} expects ${expected} ${argumentWord}`);
+    }
+    const expression = args[expected - 1]!;
+    const parameter = parameterized ? args[0] : undefined;
+    const trailingGrouping = this.current().value.toLowerCase();
+    if (this.current().kind === 'identifier' && (trailingGrouping === 'by' || trailingGrouping === 'without')) {
       if (grouping !== undefined) {this.fail('An aggregation can only have one grouping modifier');}
-      const mode = this.current().value as 'by' | 'without';
+      const mode = trailingGrouping as 'by' | 'without';
       this.index += 1;
       grouping = { mode, labels: this.parseLabelList() };
     }
@@ -181,17 +188,17 @@ class PromQLParser extends PromQLSelectorParser {
 
   private parseCall(name: string): CallExpression {
     this.expectPunctuation('(');
-    const arguments_: Expression[] = [];
+    const args: Expression[] = [];
     if (this.current().value !== ')') {
-      arguments_.push(this.parseBinary(1));
+      args.push(this.parseBinary(1));
       while (this.consumePunctuation(',')) {
-        arguments_.push(name === 'info' && arguments_.length === 1
+        args.push(name === 'info' && args.length === 1
           ? this.parseInfoSelectorArgument()
           : this.parseBinary(1));
       }
     }
     this.expectPunctuation(')');
-    return { kind: 'call', name, arguments: arguments_ };
+    return { kind: 'call', name, arguments: args };
   }
 
   private parseInfoSelectorArgument(): SelectorExpression {
@@ -207,22 +214,23 @@ class PromQLParser extends PromQLSelectorParser {
   private parseVectorMatching(): VectorMatching | undefined {
     let mode: 'on' | 'ignoring' | undefined;
     let labels: readonly string[] = [];
-    if (this.current().kind === 'identifier' && (this.current().value === 'on' || this.current().value === 'ignoring')) {
-      mode = this.current().value as 'on' | 'ignoring';
+    const matchingMode = this.current().value.toLowerCase();
+    if (this.current().kind === 'identifier' && (matchingMode === 'on' || matchingMode === 'ignoring')) {
+      mode = matchingMode as 'on' | 'ignoring';
       this.index += 1;
       labels = this.parseLabelList();
     }
     let cardinality: VectorMatching['cardinality'];
     let include: readonly string[] = [];
-    if (this.current().kind === 'identifier' && (this.current().value === 'group_left' || this.current().value === 'group_right')) {
-      const group = this.current().value;
+    const group = this.current().value.toLowerCase();
+    if (this.current().kind === 'identifier' && (group === 'group_left' || group === 'group_right')) {
       this.index += 1;
       cardinality = group === 'group_left' ? 'many-to-one' : 'one-to-many';
       if (this.current().value === '(') {include = this.parseLabelList();}
     }
     let fillValues: VectorMatching['fillValues'];
     if (this.isFillModifierStart()) {
-      const firstModifier = this.current().value;
+      const firstModifier = this.current().value.toLowerCase();
       this.index += 1;
       const firstValue = this.parseFillValue();
       if (firstModifier === 'fill') {
@@ -230,7 +238,7 @@ class PromQLParser extends PromQLSelectorParser {
       } else if (firstModifier === 'fill_left') {
         let right: number | undefined;
         if (this.isFillModifierStart()) {
-          if (this.current().value !== 'fill_right') {this.fail('fill_left can only be combined with fill_right');}
+          if (this.current().value.toLowerCase() !== 'fill_right') {this.fail('fill_left can only be combined with fill_right');}
           this.index += 1;
           right = this.parseFillValue();
         }
@@ -238,7 +246,7 @@ class PromQLParser extends PromQLSelectorParser {
       } else {
         let left: number | undefined;
         if (this.isFillModifierStart()) {
-          if (this.current().value !== 'fill_left') {this.fail('fill_right can only be combined with fill_left');}
+          if (this.current().value.toLowerCase() !== 'fill_left') {this.fail('fill_right can only be combined with fill_left');}
           this.index += 1;
           left = this.parseFillValue();
         }
@@ -258,7 +266,7 @@ class PromQLParser extends PromQLSelectorParser {
 
   private isFillModifierStart(): boolean {
     return this.current().kind === 'identifier'
-      && ['fill', 'fill_left', 'fill_right'].includes(this.current().value)
+      && ['fill', 'fill_left', 'fill_right'].includes(this.current().value.toLowerCase())
       && this.peek(1).value === '(';
   }
 
@@ -273,9 +281,9 @@ class PromQLParser extends PromQLSelectorParser {
       value = parsePromQLNumber(token.value);
     } else if (token.kind === 'duration') {
       value = parsePromQLDuration(token.value) / 1_000;
-    } else if (token.kind === 'identifier' && token.value === 'NaN') {
+    } else if (token.kind === 'identifier' && token.value.toLowerCase() === 'nan') {
       value = Number.NaN;
-    } else if (token.kind === 'identifier' && token.value === 'Inf') {
+    } else if (token.kind === 'identifier' && token.value.toLowerCase() === 'inf') {
       value = Infinity;
     } else {
       this.fail('A fill value must be a numeric literal');
@@ -288,8 +296,25 @@ class PromQLParser extends PromQLSelectorParser {
 
 }
 
+export class PromQLParseError extends SyntaxError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'PromQLParseError';
+  }
+}
+
 export function parsePromQL(source: string, options: PromQLParserOptions = {}): Expression {
-  if (source.length === 0) {throw new SyntaxError('PromQL expression is empty');}
-  if (source.length > 16_384) {throw new SyntaxError('PromQL expression exceeds 16384 characters');}
-  return new PromQLParser(source, options).parse();
+  try {
+    if (source.length === 0) {throw new SyntaxError('PromQL expression is empty');}
+    if (source.length > 16_384) {throw new SyntaxError('PromQL expression exceeds 16384 characters');}
+    return new PromQLParser(source, options).parse();
+  } catch (error) {
+    if (
+      error instanceof PromQLParseError
+      || !(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError)
+    ) {
+      throw error;
+    }
+    throw new PromQLParseError(error.message, { cause: error });
+  }
 }

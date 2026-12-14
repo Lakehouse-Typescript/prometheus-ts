@@ -3,7 +3,7 @@ import type { AggregateExpression, CallExpression, Expression, SelectorExpressio
 import type { Queryable } from '../../storage/interfaces.js';
 import { labelsFingerprint } from '../../model/index.js';
 import { isNativeHistogramSample, type FloatSample } from '../../model/sample.js';
-import { isCacheableSimpleRangeAggregate } from './engine-cached-rate-range-bounds-utils-05.js';
+import { isCacheableSimpleRangeAggregate } from './engine-cached-rate-range-bounds-utils.js';
 import { aggregateLabels } from './engine-statistics.js';
 import { removeMetricName } from './engine-label-matching.js';
 import type {
@@ -254,7 +254,12 @@ export class PromQLRangeCachePreparationService {
           series.push({ labels: item.labels, samples: item.samples, startIndex: 0, endIndex: 0 });
         }
         if (sampleCount <= this.runtime.state.maxSamplesPerQuery) {
-          cache.set(selector, { expression: selector, series, containsHistograms });
+          cache.set(selector, {
+            expression: selector,
+            series,
+            containsHistograms,
+            totalSamples: sampleCount,
+          });
         }
       }
       this.createAggregateLabelPlans(expression, context, cache);

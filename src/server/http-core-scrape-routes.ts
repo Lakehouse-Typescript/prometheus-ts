@@ -12,6 +12,7 @@ import type { TargetMetricMetadataSet, TargetStatus } from '../scrape/manager.js
 import type { DroppedTarget } from '../scrape/targets.js';
 import type { HttpCoreRequest } from './http-core-types.js';
 import { targetsDataAsync } from './http.js';
+import { badRequest, parseHttpInput } from './http-errors.js';
 
 export async function handleScrapeRoutes(context: HttpCoreRequest): Promise<boolean> {
   if (await handleScrapePoolList(context)) {return true;}
@@ -37,9 +38,9 @@ async function handleScrapePoolConfig(context: HttpCoreRequest): Promise<boolean
   if (request.method !== 'GET') {sendText(response, 405, 'Method not allowed'); return true;}
   const params = await parameters(request, url);
   const scrapePool = params.get('scrapePool');
-  if (!scrapePool) {throw new TypeError('The scrapePool parameter is required');}
+  if (!scrapePool) {throw badRequest('The scrapePool parameter is required');}
   const scrapeConfig = options.scrapeManager.getScrapeConfig(scrapePool);
-  if (!scrapeConfig) {throw new TypeError(`Scrape pool ${JSON.stringify(scrapePool)} does not exist`);}
+  if (!scrapeConfig) {throw badRequest(`Scrape pool ${JSON.stringify(scrapePool)} does not exist`);}
   const source = options.scrapeManager.getScrapeConfigSource(scrapePool) ?? {};
   const yaml = stringifyYaml(redactConfigSecrets({
     ...source,
@@ -84,10 +85,10 @@ async function handleRelabelSteps(context: HttpCoreRequest): Promise<boolean> {
   const params = await parameters(request, url);
   const scrapePool = params.get('scrapePool');
   const labelsText = params.get('labels');
-  if (!scrapePool) {throw new TypeError('The scrapePool parameter is required');}
-  if (labelsText === null) {throw new TypeError('The labels parameter is required');}
+  if (!scrapePool) {throw badRequest('The scrapePool parameter is required');}
+  if (labelsText === null) {throw badRequest('The labels parameter is required');}
   const scrapeConfig = options.scrapeManager.getScrapeConfig(scrapePool);
-  if (!scrapeConfig) {throw new TypeError(`Scrape pool ${JSON.stringify(scrapePool)} does not exist`);}
+  if (!scrapeConfig) {throw badRequest(`Scrape pool ${JSON.stringify(scrapePool)} does not exist`);}
   const steps = [];
   let labels = parseRelabelLabels(labelsText);
   for (const rule of scrapeConfig.relabelConfigs) {
@@ -166,17 +167,17 @@ async function handleTargetsMetadata(context: HttpCoreRequest): Promise<boolean>
 
 function parseTargetMatchers(value: string | null, allowUnquotedUTF8Names: boolean): readonly LabelMatcher[] | undefined {
   if (!value) {return undefined;}
-  const expression = parsePromQL(value, { allowUnquotedUTF8Names });
+  const expression = parseHttpInput(() => parsePromQL(value, { allowUnquotedUTF8Names }));
   if (expression.kind !== 'selector' || expression.rangeMs !== undefined || expression.offsetExpression !== undefined) {
-    throw new TypeError(`Expected a target label selector, received ${JSON.stringify(value)}`);
+    throw badRequest(`Expected a target label selector, received ${JSON.stringify(value)}`);
   }
   return expression.matchers;
 }
 
 function parseTargetMetadataLimit(value: string | null): number {
-  if (value !== null && !/^\d+$/u.test(value)) {throw new TypeError('The limit parameter must be a non-negative integer');}
+  if (value !== null && !/^\d+$/u.test(value)) {throw badRequest('The limit parameter must be a non-negative integer');}
   const limit = value === null ? 0 : Number(value);
-  if (!Number.isSafeInteger(limit)) {throw new RangeError('The limit parameter exceeds the safe integer range');}
+  if (!Number.isSafeInteger(limit)) {throw badRequest('The limit parameter exceeds the safe integer range');}
   return limit;
 }
 

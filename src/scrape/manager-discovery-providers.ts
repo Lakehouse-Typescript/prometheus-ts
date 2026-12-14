@@ -34,7 +34,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.eurekaGroups,
+      groupsByConfig: this.providerGroupsFor('eureka'),
       createDiscovery: () => loadDiscoveryProvider('eureka').then(({ EurekaDiscovery }) =>
         new EurekaDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -52,7 +52,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.marathonGroups,
+      groupsByConfig: this.providerGroupsFor('marathon'),
       createDiscovery: () => loadDiscoveryProvider('marathon').then(({ MarathonDiscovery }) =>
         new MarathonDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -70,7 +70,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.openstackGroups,
+      groupsByConfig: this.providerGroupsFor('openstack'),
       createDiscovery: () => loadDiscoveryProvider('openstack').then(({ OpenStackDiscovery }) =>
         new OpenStackDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -88,7 +88,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.puppetDbGroups,
+      groupsByConfig: this.providerGroupsFor('puppetDb'),
       createDiscovery: () => loadDiscoveryProvider('puppetdb').then(({ PuppetDbDiscovery }) =>
         new PuppetDbDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -106,7 +106,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.uyuniGroups,
+      groupsByConfig: this.providerGroupsFor('uyuni'),
       createDiscovery: () => loadDiscoveryProvider('uyuni').then(({ UyuniDiscovery }) =>
         new UyuniDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -124,7 +124,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.ovhCloudGroups,
+      groupsByConfig: this.providerGroupsFor('ovhCloud'),
       createDiscovery: () => loadDiscoveryProvider('ovhcloud').then(({ OvhCloudDiscovery }) =>
         new OvhCloudDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -142,7 +142,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.outscaleGroups,
+      groupsByConfig: this.providerGroupsFor('outscale'),
       createDiscovery: () => loadDiscoveryProvider('outscale').then(({ OutscaleDiscovery }) =>
         new OutscaleDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -160,7 +160,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.tritonGroups,
+      groupsByConfig: this.providerGroupsFor('triton'),
       createDiscovery: () => loadDiscoveryProvider('triton').then(({ TritonDiscovery }) =>
         new TritonDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -178,7 +178,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.stackitGroups,
+      groupsByConfig: this.providerGroupsFor('stackit'),
       createDiscovery: () => loadDiscoveryProvider('stackit').then(({ StackitDiscovery }) =>
         new StackitDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -196,7 +196,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.kumaGroups,
+      groupsByConfig: this.providerGroupsFor('kuma'),
       createDiscovery: () => loadDiscoveryProvider('kuma').then(({ KumaDiscovery }) =>
         new KumaDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -214,7 +214,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
       index,
       refreshIntervalMs: config.refreshIntervalMs,
       signal,
-      groupsByConfig: this.ociGroups,
+      groupsByConfig: this.providerGroupsFor('oci'),
       createDiscovery: () => loadDiscoveryProvider('oci').then(({ OciDiscovery }) =>
         new OciDiscovery(config, this.baseDirectoryForJob(job))),
     });
@@ -226,7 +226,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
     index: number,
     signal: AbortSignal,
   ): Promise<void> {
-    return this.runZooKeeperDiscoveryLoop('Nerve', job, index, signal, this.nerveGroups, () =>
+    return this.runZooKeeperDiscoveryLoop('Nerve', job, index, signal, this.providerGroupsFor('nerve'), () =>
       loadDiscoveryProvider('zookeeper').then(({ NerveDiscovery }) => new NerveDiscovery(config)));
   }
 
@@ -236,7 +236,7 @@ export abstract class ScrapeManagerDiscoveryProviders extends ScrapeManagerDisco
     index: number,
     signal: AbortSignal,
   ): Promise<void> {
-    return this.runZooKeeperDiscoveryLoop('Serverset', job, index, signal, this.serversetGroups, () =>
+    return this.runZooKeeperDiscoveryLoop('Serverset', job, index, signal, this.providerGroupsFor('serverset'), () =>
       loadDiscoveryProvider('zookeeper').then(({ ServersetDiscovery }) => new ServersetDiscovery(config)));
   }
 

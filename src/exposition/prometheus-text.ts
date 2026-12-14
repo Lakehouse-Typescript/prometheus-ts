@@ -115,7 +115,7 @@ function readEscapedString(line: string, offset: number): { value: string; next:
       index += 2;
       continue;
     }
-    if (character === '\n' || character === '\r') {throw new Error('Line breaks must be escaped');}
+    if (character === '\n') {throw new Error('Line breaks must be escaped');}
     value += character;
     index += 1;
   }

@@ -66,7 +66,8 @@ export abstract class ScrapeManagerDiscoveryCore extends ScrapeManagerRefresh {
         if (signal.aborted) {return;}
         const key = JSON.stringify([job.jobName, index]);
         await discovery.run(signal, (groups) => {
-          this.kubernetesGroups.set(key, groups);
+          if (signal.aborted) {return;}
+          this.providerGroupsFor('kubernetes').set(key, groups);
           this.scheduleKubernetesRefresh();
         });
       } finally {
@@ -88,16 +89,15 @@ export abstract class ScrapeManagerDiscoveryCore extends ScrapeManagerRefresh {
       signal,
       groupsByConfig,
       createDiscovery,
-      retryCreation = false,
     } = options;
     return (async () => {
       const key = JSON.stringify([job.jobName, index]);
       let discovery: ProviderDiscovery | undefined;
-      if (!retryCreation) {discovery = await createDiscovery();}
       try {
         while (!signal.aborted) {
           try {
             discovery ??= await createDiscovery();
+            if (signal.aborted) {return;}
             const groups = await discovery.read(signal);
             if (signal.aborted) {return;}
             await this.enqueueRefresh(async () => {
@@ -107,13 +107,31 @@ export abstract class ScrapeManagerDiscoveryCore extends ScrapeManagerRefresh {
             });
           } catch (error) {
             if (signal.aborted) {return;}
-            log('warn', `${provider} SD refresh failed for ${job.jobName}: ${error instanceof Error ? error.message : String(error)}`);
+            const action = discovery === undefined
+              ? 'initialization'
+              : 'refresh';
+            const message = error instanceof Error
+              ? error.message
+              : String(error);
+            const context = `${provider} SD ${action} failed `
+              + `for ${job.jobName}`;
+            log('warn', `${context}: ${message}`);
           }
           if (signal.aborted) {return;}
           await delay(refreshIntervalMs, signal);
         }
       } finally {
-        await discovery?.close?.();
+        try {
+          await discovery?.close?.();
+        } catch (error) {
+          if (!signal.aborted) {
+            const message = error instanceof Error
+              ? error.message
+              : String(error);
+            const context = `${provider} SD close failed for ${job.jobName}`;
+            log('warn', `${context}: ${message}`);
+          }
+        }
       }
     })();
   }

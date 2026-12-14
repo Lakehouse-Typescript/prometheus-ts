@@ -3,7 +3,11 @@ import { createExemplar, type Exemplar } from '../model/exemplar.js';
 import { createSample, type FloatSample, type Sample } from '../model/sample.js';
 import { normalizeLabels, validateMetricName, type Label } from '../model/labels.js';
 import { addMetricTypeAndUnitLabels, createMetricMetadata, metricTypeFromNumber, type MetricMetadata } from '../model/metadata.js';
-import { decompressSnappyBlock, decompressSnappyBlockAsync } from './write-v1.js';
+import {
+  decompressSnappyBlock,
+  decompressSnappyBlockAsync,
+} from './write-v1.js';
+import { assertRemoteWriteRequestSize } from './write-v1-snappy.js';
 import { checkpointRemoteWriteDecode } from './write-v2-wire-utils.js';
 import { readHistogram, readHistogramAsync } from './write-v2-histogram.js';
 import { readExemplar, readExemplarAsync, readRequest, readRequestAsync, readSample, readSampleAsync } from './write-v2-wire-series.js';
@@ -383,7 +387,14 @@ async function decodeSeriesAsync(
   const progress: MutableDecodeProgress = { processedItems: 0, previousTimestamp: undefined };
   const floatCount = await appendDecodedFloats(raw.samples, prepared, mode, output, progress, checkTimeout);
   const histogramCount = await appendDecodedHistograms(raw.histograms, prepared, mode, output, progress, checkTimeout);
-  await appendDecodedExemplars(raw.exemplars, prepared, symbols, output, progress, checkTimeout);
+  await appendDecodedExemplars(
+    raw.exemplars,
+    prepared,
+    symbols,
+    output,
+    progress,
+    checkTimeout,
+  );
   if (prepared.metadata) {output.metadata.push(prepared.metadata);}
   return Object.freeze({ floatCount, histogramCount });
 }
@@ -393,6 +404,7 @@ export function decodeRemoteWriteV2(
   mode: RemoteWriteV2Mode = 'none',
   enableTypeAndUnitLabels = false,
 ): DecodedRemoteWriteV2 {
+  assertRemoteWriteRequestSize(compressed);
   const request = readRequest(decompressSnappyBlock(compressed));
   const samples: Sample[] = [];
   const exemplars: Exemplar[] = [];
@@ -400,7 +412,12 @@ export function decodeRemoteWriteV2(
   let floatSamplesWritten = 0;
   let histogramsWritten = 0;
   for (const rawSeries of request.series) {
-    const decoded = decodeSeries(rawSeries, request.symbols, mode, enableTypeAndUnitLabels);
+    const decoded = decodeSeries(
+      rawSeries,
+      request.symbols,
+      mode,
+      enableTypeAndUnitLabels,
+    );
     for (const sample of decoded.samples) {samples.push(sample);}
     for (const exemplar of decoded.exemplars) {exemplars.push(exemplar);}
     if (decoded.metadata) {metadata.push(decoded.metadata);}
@@ -424,6 +441,7 @@ export async function decodeRemoteWriteV2Async(
   checkTimeout?: () => void,
 ): Promise<DecodedRemoteWriteV2> {
   checkTimeout?.();
+  assertRemoteWriteRequestSize(compressed);
   const decompressed = await decompressSnappyBlockAsync(compressed, checkTimeout);
   const request = await readRequestAsync(decompressed, checkTimeout);
   const samples: Sample[] = [];

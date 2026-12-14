@@ -4,16 +4,22 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createExemplar } from '../src/model/exemplar.js';
 import { createNativeHistogramSample } from '../src/model/histogram.js';
-import { normalizeLabels } from '../src/model/labels.js';
+import { labelsFingerprint, normalizeLabels } from '../src/model/labels.js';
 import { createMetricMetadata } from '../src/model/metadata.js';
 import { createSample, type Sample } from '../src/model/sample.js';
 import { readMemorySnapshot } from '../src/tsdb/memory-snapshot.js';
 import { writePrometheusBlock } from '../src/tsdb/prometheus-block.js';
+import { HeadSampleStore } from '../src/tsdb/head-sample-store.js';
 import {
   DuplicateSampleError,
   OutOfOrderSampleError,
   TimeSeriesDatabase,
 } from '../src/tsdb/database.js';
+import {
+  DatabaseHeadReadService,
+} from '../src/tsdb/database/services/head-read.js';
+import type { HeadSeries } from '../src/tsdb/database/early.js';
+import type { DatabaseHeadReadContext } from '../src/tsdb/database/runtime.js';
 import type { QueryExecutionContext } from '../src/storage/interfaces.js';
 
 const directories: string[] = [];
@@ -41,6 +47,52 @@ afterEach(async () => {
 });
 
 describe('TSDB head, selectors and metadata', () => {
+  test('keeps an in-progress series iterator on its original head during compaction', () => {
+    const firstLabels = normalizeLabels([
+      { name: '__name__', value: 'snapshot_series' },
+      { name: 'instance', value: 'first' },
+      { name: 'job', value: 'api' },
+    ]);
+    const secondLabels = normalizeLabels([
+      { name: '__name__', value: 'snapshot_series' },
+      { name: 'instance', value: 'second' },
+      { name: 'job', value: 'api' },
+    ]);
+    const first: HeadSeries = {
+      labels: firstLabels,
+      sampleIndexes: undefined,
+      store: new HeadSampleStore(),
+    };
+    const second: HeadSeries = {
+      labels: secondLabels,
+      sampleIndexes: undefined,
+      store: new HeadSampleStore(),
+    };
+    const firstKey = labelsFingerprint(firstLabels);
+    const secondKey = labelsFingerprint(secondLabels);
+    const series = new Map([[firstKey, first], [secondKey, second]]);
+    const labelIndex = new Map([
+      ['job', new Map([['api', new Set([firstKey, secondKey])]])],
+    ]);
+    const state = {
+      series,
+      labelIndex,
+      blocks: [],
+      blockIndexes: new Map(),
+    };
+    const runtime = { state } as unknown as DatabaseHeadReadContext;
+    const reader = new DatabaseHeadReadService(runtime);
+    const iterator = reader.iterateMatchingSeries([
+      { name: 'job', operator: '=', value: 'api' },
+    ]);
+
+    expect(iterator.next()).toEqual({ done: false, value: first });
+    state.series = new Map();
+    state.labelIndex = new Map();
+    expect(iterator.next()).toEqual({ done: false, value: second });
+    expect(iterator.next()).toEqual({ done: true, value: undefined });
+  });
+
   test('creates zero-valued integer and float histograms at their created timestamps', async () => {
     const { db } = await database({ storeStartTimestamps: true, enableCreatedTimestampZeroIngestion: true });
     const integerLabels = normalizeLabels([{ name: '__name__', value: 'created_integer_histogram' }]);
@@ -412,6 +464,34 @@ describe('TSDB head, selectors and metadata', () => {
     expect(db.blockMetadata().map(({ minTime }) => minTime)).toEqual([]);
     expect(db.selectSeries(matcher).flatMap(({ samples }) => samples.map(({ timestamp }) => timestamp)))
       .toEqual([3_000]);
+    await db.close();
+  });
+
+  test('promotes aligned base blocks into larger compaction ranges', async () => {
+    const { db } = await database({
+      blockDurationMs: 2_000,
+      maxBlockDurationMs: 8_000,
+      retentionDurationMs: 100_000,
+    });
+    await db.append([
+      sample('larger_compaction_metric', 1_000, 1),
+      sample('larger_compaction_metric', 3_000, 3),
+      sample('larger_compaction_metric', 5_000, 5),
+      sample('larger_compaction_metric', 7_000, 7),
+      sample('larger_compaction_metric', 9_000, 9),
+    ]);
+
+    await db.compact();
+    const promoted = db.blockMetadata().filter((block) => (
+      block.compaction.level > 1 && block.maxTime - block.minTime === 6_000
+    ));
+    expect(promoted).toHaveLength(1);
+    expect(promoted[0]).toMatchObject({ minTime: 0, maxTime: 6_000 });
+    const values = db.selectRange(
+      [{ name: '__name__', operator: '=', value: 'larger_compaction_metric' }],
+      { start: 0, end: 9_000 },
+    ).flatMap(({ samples }) => samples.map(({ value }) => value));
+    expect(values).toEqual([1, 3, 5, 7, 9]);
     await db.close();
   });
 

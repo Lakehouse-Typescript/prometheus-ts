@@ -4,7 +4,7 @@ export type ParsedCliTokens = Readonly<{
   listenAddressValues: string[];
 }>;
 
-export function parseCliTokens(arguments_: readonly string[]): ParsedCliTokens {
+export function parseCliTokens(args: readonly string[]): ParsedCliTokens {
 
   const values = new Map<string, string>();
   const flags = new Set<string>();
@@ -38,16 +38,22 @@ export function parseCliTokens(arguments_: readonly string[]): ParsedCliTokens {
     'query.convert-classic-histograms-from',
     'web.search.max-limit',
     'web.max-notifications-subscribers',
+    'web.remote-read.max-request-bytes',
+    'web.otlp.max-request-bytes',
     'web.cors.origin',
     'storage.tsdb.out-of-order-time-window',
     'storage.tsdb.retention.time',
     'storage.tsdb.retention.size',
     'enable-feature',
   ]);
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const argument = arguments_[index];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
     if (!argument?.startsWith('--')) {throw new TypeError(`Unexpected argument ${JSON.stringify(argument)}`);}
-    const [name, inlineValue] = argument.slice(2).split('=', 2);
+    const separator = argument.indexOf('=', 2);
+    const name = argument.slice(2, separator === -1 ? undefined : separator);
+    const inlineValue = separator === -1
+      ? undefined
+      : argument.slice(separator + 1);
     if (!name) {throw new TypeError('Flag name is empty');}
     if (name === 'help' || name === 'version') {
       if (inlineValue !== undefined) {throw new TypeError(`Flag --${name} does not accept a value`);}
@@ -61,7 +67,7 @@ export function parseCliTokens(arguments_: readonly string[]): ParsedCliTokens {
       continue;
     }
     if (!valueFlags.has(name)) {throw new TypeError(`Unknown flag --${name}`);}
-    const value = inlineValue ?? arguments_[index + 1];
+    const value = inlineValue ?? args[index + 1];
     if (value === undefined || value.startsWith('--')) {throw new TypeError(`Flag --${name} needs a value`);}
     if (name === 'web.listen-address') {listenAddressValues.push(value);}
     else {values.set(name, name === 'enable-feature' && values.has(name) ? `${values.get(name)},${value}` : value);}

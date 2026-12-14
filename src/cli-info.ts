@@ -31,10 +31,17 @@ export function printCliHelp(): void {
     '  --web.enable-remote-write-receiver          Accept Prometheus Remote Write v1 and v2 requests (default: disabled)',
     '  --web.enable-admin-api                       Enable TSDB snapshots and series deletion (default: disabled)',
     '  --web.enable-otlp-receiver                   Accept OTLP/HTTP metric requests (default: disabled)',
+    '  --web.remote-read.max-request-bytes BYTES    '
+      + 'Maximum compressed and decompressed remote read request '
+      + 'size (default: 33554432)',
+    '  --web.otlp.max-request-bytes BYTES           '
+      + 'Maximum compressed and decompressed OTLP request '
+      + 'size (default: 67108864)',
     '  --web.enable-lifecycle                       Enable HTTP reload and graceful shutdown endpoints (default: disabled)',
     '  --enable-feature=promql-experimental-functions',
     '                                             Enable experimental PromQL functions and aggregations, including start_timestamp(), limitk(), and limit_ratio()',
-    '  --enable-feature=promql-unquoted-utf8-names  Allow unquoted Unicode letters and dots in PromQL names',
+    '  --enable-feature=promql-unquoted-utf8-names  '
+      + 'Print Unicode and dotted PromQL names as identifiers',
     '  --enable-feature=promql-binop-fill-modifiers  Enable experimental vector fill modifiers',
     '  --enable-feature=promql-delayed-name-removal  Defer PromQL metric name removal until final results',
     '  --enable-feature=promql-native-histograms-as-classic',
@@ -51,7 +58,8 @@ export function printCliHelp(): void {
     '  --enable-feature=auto-recording-metadata           Infer type and unit metadata for recording rules',
     '  --enable-feature=use-start-timestamps       Use stored start times for PromQL counter functions',
     '  --enable-feature=st-storage                 Store sample start timestamps in the TSDB',
-    '  --enable-feature=st-synthesis               Synthesize start timestamps for scraped counters and histograms',
+    '  --enable-feature=st-synthesis               '
+      + 'Synthesize timestamps for cumulative scrape metrics',
     '  --enable-feature=created-timestamp-zero-ingestion',
     '                                             Ingest OpenMetrics created timestamps as start times and add zero samples',
     '  --enable-feature=otlp-deltatocumulative      Convert OTLP delta temporality to cumulative samples',

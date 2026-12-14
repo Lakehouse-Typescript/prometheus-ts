@@ -56,8 +56,8 @@ export class DatabaseCompactCandidateService {
       }
       const group = state.candidates.get(range.minTime) ?? new Map<string, CompactionCandidateSeries>();
       const key = labelsFingerprint(labels);
-      const series = group.get(key) ?? { labels, samples: [], sampleIndexes: [] };
-      series.sampleIndexes.push(sampleIndex);
+      const series = group.get(key) ?? { labels, samplesByTimestamp: new Map() };
+      series.samplesByTimestamp.set(timestamp, { value: sampleIndex });
       group.set(key, series);
       state.candidates.set(range.minTime, group);
     }

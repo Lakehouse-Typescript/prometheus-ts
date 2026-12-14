@@ -1,7 +1,17 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { HistogramSpan } from '../model/histogram.js';
-import { RemoteWritePayloadTooLargeError, readField, readLengthDelimited, readVarint, requireWireType, skipField, type RemoteWriteCursor } from './write-v1.js';
+import { RemoteWritePayloadTooLargeError } from './write-v1-snappy.js';
+import {
+  readField,
+  readLengthDelimited,
+  readVarint,
+  requireWireType,
+  skipField,
+  type ProtobufCursor,
+} from '../util/protobuf.js';
 import { maxBucketsPerHistogramSide, uint32Max } from './write-v2-types.js';
+
+type RemoteWriteCursor = ProtobufCursor;
 
 export async function checkpointRemoteWriteDecode(checkTimeout?: () => void): Promise<void> {
   checkTimeout?.();

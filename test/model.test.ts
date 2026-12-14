@@ -83,7 +83,7 @@ describe('labels', () => {
     expect(() => validateMetricName('\ud800')).toThrow('Invalid metric name');
     expect(() => validateLabelName('\udc00')).toThrow('Invalid label name');
     expect(() => validateMetricName('😀')).not.toThrow();
-    expect(() => validateMetricName('\u0000')).toThrow('Invalid metric name');
+    expect(() => validateMetricName('\u0000')).not.toThrow();
   });
 
   test('normalizes, freezes, indexes and matches sorted labels', () => {
@@ -113,13 +113,17 @@ describe('labels', () => {
     expect(matchesLabels(labels, [{ name: 'missing', operator: '!=', value: '' }])).toBe(false);
   });
 
-  test('rejects duplicates and control characters but permits line feeds', () => {
+  test('rejects duplicate labels and invalid names while accepting control characters', () => {
     expect(() => normalizeLabels([
       { name: 'x', value: '1' }, { name: 'x', value: '2' },
     ])).toThrow('Duplicate label name');
     expect(() => normalizeLabels([{ name: 'bad name', value: 'x' }], 'legacy')).toThrow('Invalid label name');
-    expect(() => normalizeLabels([{ name: 'ok', value: 'bad\u0001value' }])).toThrow('Invalid value');
-    expect(normalizeLabels([{ name: 'ok', value: 'line\nvalue' }])[0]?.value).toBe('line\nvalue');
+    expect(normalizeLabels([{
+      name: 'ok', value: 'bad\u0001value',
+    }])[0]?.value).toBe('bad\u0001value');
+    expect(normalizeLabels([{
+      name: 'ok', value: 'line\nvalue',
+    }])[0]?.value).toBe('line\nvalue');
   });
 
   test('merges labels with optional overwrite semantics', () => {
@@ -161,8 +165,11 @@ describe('samples, metadata and exemplars', () => {
     expect(formatPrometheusFloat(NaN)).toBe('NaN');
     expect(formatPrometheusFloat(Infinity)).toBe('+Inf');
     expect(formatPrometheusFloat(-Infinity)).toBe('-Inf');
+    expect(formatPrometheusFloat(-0)).toBe('-0');
     expect(formatJsonFloat(2.25)).toBe('2.25');
+    expect(formatJsonFloat(-0)).toBe('-0');
     expect(formatOpenMetricsFloat(0)).toBe('0.0');
+    expect(formatOpenMetricsFloat(-0)).toBe('-0.0');
     expect(formatOpenMetricsFloat(1)).toBe('1.0');
     expect(formatOpenMetricsFloat(-1)).toBe('-1.0');
     expect(formatOpenMetricsFloat(2)).toBe('2.0');

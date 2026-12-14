@@ -13,6 +13,22 @@ export function isFloatVectorSample(sample: PromQLVectorSample): sample is Float
   return !isNativeHistogramSample(sample);
 }
 
+export function comparePrometheusFloatValues(
+  left: number,
+  right: number,
+  descending = false,
+): number {
+  const leftIsNaN = Number.isNaN(left);
+  const rightIsNaN = Number.isNaN(right);
+  if (leftIsNaN || rightIsNaN) {
+    if (leftIsNaN === rightIsNaN) {return 0;}
+    return leftIsNaN ? 1 : -1;
+  }
+  if (left < right) {return descending ? 1 : -1;}
+  if (left > right) {return descending ? -1 : 1;}
+  return 0;
+}
+
 export function vectorSampleWithLabels(sample: PromQLVectorSample, labels: readonly Label[]): PromQLVectorSample {
   return isNativeHistogramSample(sample)
     ? { ...sample, labels }
@@ -57,9 +73,11 @@ export function applyFunctionToValue(
     tanh: Math.tanh,
   };
   if (name === 'sort' || name === 'sort_desc') {
-    const direction = name === 'sort' ? 1 : -1;
+    const descending = name === 'sort_desc';
     const samples = isInstantQuery
-      ? [...floatSamples].sort((left, right) => direction * (left.value - right.value))
+      ? [...floatSamples].sort((left, right) => (
+        comparePrometheusFloatValues(left.value, right.value, descending)
+      ))
       : floatSamples;
     return vector(samples);
   }
@@ -84,7 +102,8 @@ export function applyFunctionToValue(
     let result = transform(sample.value);
     if (name === 'round') {
       const nearest = extra?.[0]?.kind === 'scalar' ? extra[0].value : 1;
-      result = Math.floor(sample.value / nearest + 0.5) * nearest;
+      const nearestInverse = 1 / nearest;
+      result = Math.floor(sample.value * nearestInverse + 0.5) / nearestInverse;
     }
     return withDropMetricNameMarker(
       sampleWithLabels(sample, delayedNameRemoval ? sample.labels : removeMetricName(sample.labels, dropTypeAndUnitLabels), result),

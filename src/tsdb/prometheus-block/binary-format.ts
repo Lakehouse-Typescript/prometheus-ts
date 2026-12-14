@@ -162,12 +162,28 @@ export class BitWriter {
   }
 
   writeBits(value: bigint, count: number): void {
-    for (let bit = count - 1; bit >= 0; bit -= 1) {
-      this.writeBit(Number((value >> BigInt(bit)) & 1n));
+    let remaining = count;
+    while (remaining > 0) {
+      const bitsToWrite = Math.min(remaining, 8 - this.bitsInCurrentByte);
+      const shift = remaining - bitsToWrite;
+      const mask = (1n << BigInt(bitsToWrite)) - 1n;
+      const nextBits = Number((value >> BigInt(shift)) & mask);
+      this.currentByte = (this.currentByte << bitsToWrite) | nextBits;
+      this.bitsInCurrentByte += bitsToWrite;
+      remaining -= bitsToWrite;
+      if (this.bitsInCurrentByte === 8) {
+        this.bytes.push(this.currentByte);
+        this.currentByte = 0;
+        this.bitsInCurrentByte = 0;
+      }
     }
   }
 
   writeBytes(value: Buffer): void {
+    if (this.bitsInCurrentByte === 0) {
+      for (const byte of value) {this.bytes.push(byte);}
+      return;
+    }
     for (const byte of value) {this.writeBits(BigInt(byte), 8);}
   }
 

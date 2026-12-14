@@ -12,6 +12,7 @@ export type RemoteWriteMetrics = Readonly<{
   pendingMemorySamples: number;
   pendingMemoryBytes: number;
   inFlightRequestBytes: number;
+  inFlightRequestBytesLimit: number;
   memoryBytesLimit: number;
   queueCapacity: number;
   metadataCatalogFamilies: number;
@@ -43,6 +44,7 @@ export type AppendData = Readonly<{
 
 export type QueuedRequest = Readonly<{
   id: string;
+  shard?: number;
   body: Buffer;
   samples: number;
   histograms: number;
@@ -55,6 +57,7 @@ export type QueuedRequest = Readonly<{
 
 export type PendingRequest = Omit<QueuedRequest, 'body'> & Readonly<{
   body?: Buffer;
+  decompressedBytes: number;
   journalOffset: number;
   journalLength: number;
 }>;
@@ -66,6 +69,7 @@ export type JournalEntry =
   | Readonly<{
     type: 'enqueue';
     id: string;
+    shard?: number;
     body: string;
     samples: number;
     histograms: number;
@@ -76,11 +80,20 @@ export type JournalEntry =
     mode?: RemoteWriteConfig['mode'];
   }>;
 
-export type PendingEnqueue = Readonly<{ queued: QueuedRequest; line: Buffer }>;
+export type PendingEnqueue = Readonly<{
+  queued: QueuedRequest;
+  line: Buffer;
+  decompressedBytes: number;
+}>;
 
 export type JournalCorruption = Readonly<{ offset: number; reason: string }>;
 
-export type JournalLine = Readonly<{ offset: number; bytes: Buffer; terminated: boolean }>;
+export type JournalLine = Readonly<{
+  offset: number;
+  bytes: Buffer;
+  terminated: boolean;
+  oversized: boolean;
+}>;
 
 export const maxJournalEnqueueBatchRecords = 64;
 export const maxJournalEnqueueBatchBytes = 1024 * 1024;

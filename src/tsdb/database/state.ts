@@ -80,6 +80,8 @@ export class DatabaseState {
 
   maintenanceNeeded = true;
 
+  compactionCommitRecoveryRequired = false;
+
   latestTimestamp: number | undefined;
 
   nextCompactionBoundary: number | undefined;

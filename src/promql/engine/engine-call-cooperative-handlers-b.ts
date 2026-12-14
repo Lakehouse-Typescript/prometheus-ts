@@ -4,10 +4,19 @@ import { getLabel } from '../../model/index.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { type FloatSample } from '../../model/sample.js';
 import { sortCooperatively } from '../../util/sort.js';
-import { type PromQLQueryContext } from './engine-query-cost.js';
-import { asVector, asString, vector, removeMetricName, compareNaturalStrings, compareLabels, dateFunctions } from './engine-label-matching.js';
+import {
+  labelTransformationCache,
+  type PromQLQueryContext,
+} from './engine-query-cost.js';
+import {
+  asVector, asString, vector, removeMetricName, compareNaturalStrings,
+  compareLabels, dateFunctions,
+} from './engine-label-matching.js';
 import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
-import { isFloatVectorSample } from './engine-function-helpers.js';
+import {
+  comparePrometheusFloatValues,
+  isFloatVectorSample,
+} from './engine-function-helpers.js';
 
 export class PromQLCooperativeCallHandlerB {
   constructor(private readonly runtime: PromQLCooperativeCallHandlerBContext) {}
@@ -28,11 +37,15 @@ if (name === 'sort' || name === 'sort_desc') {
         }
       }
       if (context.step === 0) {
-        const direction = name === 'sort' ? 1 : -1;
-        await sortCooperatively(samples, (left, right) => {
-          const result = direction * (left.value - right.value);
-          return Number.isNaN(result) ? 0 : result;
-        }, context.checkTimeout);
+        const descending = name === 'sort_desc';
+        await sortCooperatively(samples,
+          (left, right) => (
+            comparePrometheusFloatValues(
+              left.value, right.value, descending,
+            )
+          ),
+          context.checkTimeout,
+        );
       }
       return vector(samples);
     }
@@ -77,9 +90,20 @@ if (name === 'label_replace' || name === 'label_join') {
           context.checkTimeout();
         }
         const batchArgs = [vector(input.samples.slice(start, start + batchSize)), ...args.slice(1)];
-        const transformed = name === 'label_replace'
-          ? this.runtime.histogramQuantile.labelReplace(batchArgs, timestamp, this.runtime.state.enableDelayedNameRemoval)
-          : this.runtime.histogramQuantile.labelJoin(batchArgs, timestamp, this.runtime.state.enableDelayedNameRemoval);
+        const transformed =
+          name === 'label_replace'
+            ? this.runtime.histogramQuantile.labelReplace(
+                batchArgs,
+                timestamp,
+                this.runtime.state.enableDelayedNameRemoval,
+                labelTransformationCache(context),
+              )
+            : this.runtime.histogramQuantile.labelJoin(
+                batchArgs,
+                timestamp,
+                this.runtime.state.enableDelayedNameRemoval,
+                labelTransformationCache(context),
+              );
         output.push(...transformed.samples);
       }
       return vector(output);

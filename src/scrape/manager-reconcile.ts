@@ -1,14 +1,29 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createTargetLists } from './targets.js';
 import { sameLabels } from './manager-utils.js';
 import { ScrapeManagerDiscoveryFile } from './manager-discovery-file.js';
 
 export abstract class ScrapeManagerReconcileTargets extends ScrapeManagerDiscoveryFile {
+  protected readonly discoveredGroupsCallbackContext = new AsyncLocalStorage<{
+    active: boolean;
+  }>();
+
   protected override async reconcileTargets(): Promise<void> {
     const discoveredGroups = [
       ...this.discoveredFileGroups(),
       ...this.discoveredProviderGroups(),
     ];
-    await this.onDiscoveredGroups?.(Object.freeze(discoveredGroups));
+    if (this.onDiscoveredGroups) {
+      const callbackContext = { active: true };
+      const groups = Object.freeze(discoveredGroups);
+      try {
+        await this.discoveredGroupsCallbackContext.run(callbackContext, () =>
+          this.onDiscoveredGroups?.(groups),
+        );
+      } finally {
+        callbackContext.active = false;
+      }
+    }
     if (this.discoveryOnly) {return;}
     const targetLists = createTargetLists(this.config, discoveredGroups);
     this.retainDroppedTargets(targetLists.droppedTargets);

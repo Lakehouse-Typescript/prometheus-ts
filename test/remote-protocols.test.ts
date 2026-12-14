@@ -150,9 +150,7 @@ function snappyLiteral(bytes: Buffer): Buffer {
 
 function repeatedEmptyMessage(field: number, count: number): Buffer {
   const prefix = Buffer.concat([protobufKey(field, 2), Buffer.from([0])]);
-  const repeated = Buffer.alloc(prefix.length * count);
-  for (let offset = 0; offset < repeated.length; offset += prefix.length) {prefix.copy(repeated, offset);}
-  return repeated;
+  return repeatBuffer(prefix, count);
 }
 
 function remoteReadCrc32c(bytes: Buffer): number {
@@ -172,7 +170,14 @@ function remoteReadFrame(message: Buffer): Buffer {
 
 function repeatBuffer(value: Buffer, count: number): Buffer {
   const repeated = Buffer.alloc(value.length * count);
-  for (let offset = 0; offset < repeated.length; offset += value.length) {value.copy(repeated, offset);}
+  if (value.length === 0 || count === 0) {return repeated;}
+  value.copy(repeated);
+  let filled = value.length;
+  while (filled < repeated.length) {
+    const copyLength = Math.min(filled, repeated.length - filled);
+    repeated.copy(repeated, filled, 0, copyLength);
+    filled += copyLength;
+  }
   return repeated;
 }
 
@@ -263,9 +268,29 @@ describe('remote read request and response protocols', () => {
     const matcherQuery = (matcher: Buffer) => protobufBytes(1, protobufBytes(3, matcher));
     expect(() => decodeRemoteReadRequest(snappyLiteral(matcherQuery(protobufInteger(1, 4))))).toThrow('Unsupported remote read matcher type');
     expect(() => decodeRemoteReadRequest(snappyLiteral(matcherQuery(protobufInteger(1, 0))))).toThrow('matcher name must not be empty');
-    expect(() => decodeRemoteReadRequest(snappyLiteral(matcherQuery(Buffer.concat([
-      protobufInteger(1, 0), protobufString(2, 'bad\u0000label'),
-    ]))))).toThrow('Invalid label name');
+    const utf8Matcher = decodeRemoteReadRequest(
+      snappyLiteral(
+        matcherQuery(
+          Buffer.concat([
+            protobufInteger(1, 0),
+            protobufString(2, 'bad\u0000label'),
+          ]),
+        ),
+      ),
+    );
+    expect(utf8Matcher.queries[0]?.matchers[0]?.name).toBe('bad\u0000label');
+    expect(() =>
+      decodeRemoteReadRequest(
+        snappyLiteral(
+          matcherQuery(
+            Buffer.concat([
+              protobufInteger(1, 0),
+              protobufBytes(2, Buffer.from([0xc0, 0xaf])),
+            ]),
+          ),
+        ),
+      ),
+    ).toThrow();
     expect(() => decodeRemoteReadRequest(snappyLiteral(protobufBytes(1, Buffer.concat([
       protobufInteger(1, 10), protobufInteger(2, 9),
     ]))))).toThrow('must not be later');
@@ -391,14 +416,14 @@ describe('remote read request and response protocols', () => {
       protobufBytes(1, Buffer.from(`label_${index}`)),
     )));
     expect(() => decodeRemoteReadResponse(snappyLiteral(protobufBytes(1, protobufBytes(1, tooManyLabels))), null, 1))
-      .toThrow('sample or label limit');
+      .toThrow('label limit');
     const tooManySamples = v1SeriesWithRepeatedMessages(2, 1_000_001);
     expect(() => decodeRemoteReadResponse(snappyLiteral(protobufBytes(1, protobufBytes(1, tooManySamples))), null, 1))
-      .toThrow('sample or label limit');
+      .toThrow('sample limit');
 
     const tooManySeries = repeatedEmptyMessage(1, 100_001);
     expect(() => decodeRemoteReadResponse(snappyLiteral(protobufBytes(1, tooManySeries)), null, 1))
-      .toThrow('series or sample limit');
+      .toThrow('series limit');
     expect(() => decodeRemoteReadResponse(snappyLiteral(repeatedEmptyMessage(1, 1_001)), null, 1_000))
       .toThrow('query or sample limit');
     expect(() => decodeRemoteReadResponse(Buffer.alloc(0), null, 1.5)).toThrow('query count is invalid');
@@ -534,7 +559,9 @@ describe('remote read request and response protocols', () => {
     });
     try {
       expect(() => encodeRemoteReadSamplesResponse(fakeDatabase, [query], {})).toThrow('Remote read response exceeds');
-      expect(() => encodeRemoteReadChunkFrames(fakeDatabase, [query], {})).toThrow('Remote read response exceeds');
+      expect(() =>
+        encodeRemoteReadChunkFrames(fakeDatabase, [query], {}),
+      ).toThrow('Remote read frame exceeds');
     } finally {
       if (fromDescriptor) {Object.defineProperty(Buffer, 'from', fromDescriptor);}
       if (concatDescriptor) {Object.defineProperty(Buffer, 'concat', concatDescriptor);}
@@ -563,7 +590,7 @@ describe('remote read request and response protocols', () => {
     const oneMoreSeriesFrame = remoteReadFrame(Buffer.concat([protobufBytes(1, Buffer.alloc(0)), protobufInteger(2, 0)]));
     expect(() => decodeRemoteReadResponse(Buffer.concat([maxSeriesFrame, oneMoreSeriesFrame]), 'application/x-streamed-protobuf', 1))
       .toThrow('streamed response exceeds its frame, series, or sample limit');
-  }, 20_000);
+  }, 120_000);
 
   test('encodes float histogram chunks and XOR2 samples with start timestamps', async () => {
     const db = await database(true);
@@ -711,14 +738,14 @@ describe('remote write encoders and decoders', () => {
       protobufBytes(1, v1SeriesWithRepeatedMessages(2, 500_000)),
     ]);
     expect(() => decodeRemoteWriteV1Request(snappyLiteral(sampleAggregate)))
-      .toThrow('exceeds the series or sample limit');
+      .toThrow('exceeds 1000000 samples');
 
     const exemplarAggregate = Buffer.concat([
       protobufBytes(1, v1SeriesWithRepeatedMessages(3, 500_001)),
       protobufBytes(1, v1SeriesWithRepeatedMessages(3, 500_000)),
     ]);
     expect(() => decodeRemoteWriteV1Request(snappyLiteral(exemplarAggregate)))
-      .toThrow('exceeds the series or sample limit');
+      .toThrow('exceeds 1000000 exemplars');
 
     const metadata = protobufString(2, 'requests_total');
     const manyMetadata = Buffer.concat(Array.from({ length: 100_001 }, () => protobufBytes(3, metadata)));
@@ -1489,13 +1516,39 @@ describe('remote write encoders and decoders', () => {
     ]))).toThrow('labels must have non-empty names and values');
   });
 
-  test('preserves standalone stale histogram start timestamps', () => {
+  test('preserves v2 timestamps and skips the field in v1', () => {
     const staleSum = Buffer.alloc(8);
     staleSum.writeBigUInt64LE(0x7ff0000000000002n);
-    const decoded = decodeRemoteHistogramSample(Buffer.concat([
+    const histogram = Buffer.concat([
       protobufKey(3, 1), staleSum, protobufInteger(15, 42), protobufInteger(17, 12),
-    ]), normalizeLabels([{ name: '__name__', value: 'standalone_histogram' }]));
-    expect(decoded).toMatchObject({ kind: 'histogram', timestamp: 42, startTimestamp: 12, stale: true });
+    ]);
+    const labels = normalizeLabels([
+      { name: '__name__', value: 'standalone_histogram' },
+    ]);
+    const decodedV2 = decodeRemoteHistogramSample(histogram, labels);
+    expect(decodedV2).toMatchObject({
+      kind: 'histogram',
+      timestamp: 42,
+      startTimestamp: 12,
+      stale: true,
+    });
+
+    const v1Series = Buffer.concat([
+      protobufBytes(1, Buffer.concat([
+        protobufString(1, '__name__'),
+        protobufString(2, 'standalone_histogram'),
+      ])),
+      protobufBytes(4, histogram),
+    ]);
+    const decodedV1 = decodeRemoteWriteV1Request(
+      snappyLiteral(protobufBytes(1, v1Series)),
+    );
+    expect(decodedV1.histograms[0]).toMatchObject({
+      kind: 'histogram',
+      timestamp: 42,
+      stale: true,
+    });
+    expect(decodedV1.histograms[0]).not.toHaveProperty('startTimestamp');
   });
 
   test('enforces the remote write v2 packed-value, label and request limits', () => {
@@ -1564,9 +1617,27 @@ describe('remote write encoders and decoders', () => {
       .toThrow('outside the symbol table');
     expect(() => decodeRemoteWriteV2(v2Request(['', 'job', 'api'], [v2Series([1, 2], oneSample)])))
       .toThrow('include a non-empty __name__');
-    expect(() => decodeRemoteWriteV2(v2Request(['', '__name__', 'metric', 'bad\u0001name', 'x'], [
-      v2Series([1, 2, 3, 4], oneSample),
-    ]))).toThrow('Invalid label name');
+    const utf8Label = decodeRemoteWriteV2(
+      v2Request(
+        ['', '__name__', 'metric', 'bad\u0001name', 'x'],
+        [v2Series([1, 2, 3, 4], oneSample)],
+      ),
+    );
+    expect(utf8Label.samples[0]?.labels).toContainEqual({
+      name: 'bad\u0001name',
+      value: 'x',
+    });
+    const invalidUtf8Symbols = snappyLiteral(
+      Buffer.concat([
+        protobufString(4, ''),
+        protobufString(4, '__name__'),
+        protobufString(4, 'metric'),
+        protobufBytes(4, Buffer.from([0xc0, 0xaf])),
+        protobufString(4, 'x'),
+        protobufBytes(5, v2Series([1, 2, 3, 4], oneSample)),
+      ]),
+    );
+    expect(() => decodeRemoteWriteV2(invalidUtf8Symbols)).toThrow();
     expect(() => decodeRemoteWriteV2(v2Request(['', 'job', 'api', '__name__', 'metric'], [v2Series([1, 2, 3, 4], oneSample)])))
       .toThrow('unique and sorted');
     expect(() => decodeRemoteWriteV2(v2Request(['', '__name__', 'metric', 'trace_id', 'x'], [

@@ -47,6 +47,9 @@ function commonParameters(config: ConsulSdConfig): URLSearchParams {
   if (config.namespace !== undefined) {parameters.set('ns', config.namespace);}
   if (config.partition !== undefined) {parameters.set('partition', config.partition);}
   if (config.allowStale) {parameters.set('stale', '');}
+  for (const [key, value] of Object.entries(config.nodeMeta)) {
+    parameters.append('node-meta', key + ':' + value);
+  }
   return parameters;
 }
 
@@ -130,8 +133,15 @@ function serviceTargetGroup(value: unknown, serviceName: string, config: ConsulS
   const service = record(entry.Service ?? {}, 'Consul health service');
   const nodeAddress = stringValue(node.Address);
   const serviceAddress = stringValue(service.Address) ?? '';
+  const targetAddress = serviceAddress || nodeAddress;
   const port = service.Port;
-  if (nodeAddress === undefined || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535) {
+  if (
+    targetAddress === undefined
+    || typeof port !== 'number'
+    || !Number.isInteger(port)
+    || port < 1
+    || port > 65_535
+  ) {
     return undefined;
   }
 
@@ -147,17 +157,22 @@ function serviceTargetGroup(value: unknown, serviceName: string, config: ConsulS
   const serviceMetadata = stringMap(service.Meta);
   const nodeTaggedAddresses = taggedAddresses(node.TaggedAddresses);
   const labels: Record<string, string> = {
-    __meta_consul_address: nodeAddress,
+    __meta_consul_address: nodeAddress ?? '',
     __meta_consul_dc: datacenter,
     __meta_consul_health: healthStatus(entry.Checks),
+    __meta_consul_namespace: stringValue(service.Namespace) ?? '',
     __meta_consul_partition: partition,
     __meta_consul_node: nodeName,
     __meta_consul_service_address: serviceAddress,
     __meta_consul_service_id: serviceId,
     __meta_consul_service_port: String(port),
     __meta_consul_service: serviceLabel,
-    __meta_consul_tags: tags.join(config.tagSeparator),
-    __address__: hostPort(nodeAddress, port),
+    __meta_consul_tags: [
+      config.tagSeparator,
+      tags.join(config.tagSeparator),
+      config.tagSeparator,
+    ].join(''),
+    __address__: hostPort(targetAddress, port),
   };
   for (const [key, text] of Object.entries(nodeMetadata)) {
     labels[metaLabelName('__meta_consul_metadata_', key)] = text;
@@ -183,7 +198,6 @@ async function readHealthService(
   const parameters = commonParameters(config);
   if (config.healthFilter !== undefined) {parameters.set('filter', config.healthFilter);}
   for (const tag of config.tags) {parameters.append('tag', tag);}
-  for (const [key, value] of Object.entries(config.nodeMeta)) {parameters.append('node-meta', key + ':' + value);}
   const path = 'health/service/' + encodeURIComponent(serviceName);
   const response = await readConsulJson(client, consulApiUrl(config, path, parameters), config, signal);
   if (!Array.isArray(response)) {throw new TypeError('Consul health service response must be an array');}

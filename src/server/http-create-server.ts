@@ -1,5 +1,5 @@
 import type { PrometheusHttpServer, PrometheusHttpServerOptions } from './http.js';
-import { serverGroups } from './http.js';
+import { serverGroups, serverStatusNotifications } from './http.js';
 import { createSecuredHttpServer, normalizeRoutePrefix } from './http-secured-server.js';
 import { createHttpCoreHandler } from './http-core-handler.js';
 import { EventLoopMetrics } from './event-loop-metrics.js';
@@ -20,6 +20,7 @@ export function createPrometheusHttpServer(options: PrometheusHttpServerOptions)
     routePrefix: normalizeRoutePrefix(options.routePrefix),
   });
   const server = createSecuredHttpServer(options, coreHandler, httpRequestCounters, httpRequestDurationCounters);
+  serverStatusNotifications.set(server, statusNotifications);
   const listeners = serverGroups.get(server) ?? [server];
   for (const listener of listeners) {
     listener.on('listening', () => eventLoopMetrics.start());

@@ -82,10 +82,18 @@ export class DatabaseQueryPreparationStateService {
     const firstIndex = this.runtime.headState.lowerBoundHeadSeries(series, minTime);
     if (state.selectors.length === 1 && state.selectors[0]!.latestSampleOnly) {
       const atOrBefore = this.runtime.headState.lowerBoundHeadSeries(series, maxTime);
-      const exact = this.runtime.headState.headSeriesSampleAt(series, atOrBefore);
+      const exact = this.runtime.headState.headSeriesSampleAt(
+        series,
+        atOrBefore,
+        false,
+      );
       const latestIndex = exact?.timestamp === maxTime ? atOrBefore : atOrBefore - 1;
       if (latestIndex < firstIndex || latestIndex >= sampleCount) {return;}
-      const sample = this.runtime.headState.headSeriesSampleAt(series, latestIndex)!;
+      const sample = this.runtime.headState.headSeriesSampleAt(
+        series,
+        latestIndex,
+        false,
+      )!;
       if (sample.timestamp < minTime || this.isQueryDeleted(state, sample)) {return;}
       const selected = state.preparedByFingerprint.get(labelsFingerprint(series.labels))
         ?? { labels: series.labels, samples: [] };
@@ -119,7 +127,11 @@ export class DatabaseQueryPreparationStateService {
   ): Promise<MutableSeries | undefined> {
     for (let index = firstIndex; index < sampleCount; index += 1) {
       if (state.processedSamples % 1_024 === 0) {state.context.checkTimeout();}
-      const sample = this.runtime.headState.headSeriesSampleAt(series, index)!;
+      const sample = this.runtime.headState.headSeriesSampleAt(
+        series,
+        index,
+        false,
+      )!;
       if (sample.timestamp > maxTime) {break;}
       state.processedSamples += 1;
       if (!this.isQueryDeleted(state, sample)) {
@@ -128,16 +140,13 @@ export class DatabaseQueryPreparationStateService {
         this.markHeadSeriesOrdering(state, selected, sample);
         selected.samples.push(sample);
       }
-      await this.yieldQueryPreparation(state);
+      if (state.processedSamples % 4_096 === 0) {
+        state.context.checkTimeout();
+        await yieldToEventLoop();
+        state.context.checkTimeout();
+      }
     }
     return selected;
-  }
-
-  async yieldQueryPreparation(state: PreparedQueryState): Promise<void> {
-    if (state.processedSamples % 4_096 !== 0) {return;}
-    state.context.checkTimeout();
-    await yieldToEventLoop();
-    state.context.checkTimeout();
   }
 
   isQueryDeleted(state: PreparedQueryState, sample: Sample): boolean {
@@ -195,15 +204,20 @@ export class DatabaseQueryPreparationStateService {
   blockSnapshots(state: PreparedQueryState): { snapshots: BlockSnapshot[]; releases: Array<() => void> } {
     const snapshots: BlockSnapshot[] = [];
     const releases: Array<() => void> = [];
-    for (const block of this.runtime.state.blocks) {
-      state.context.checkTimeout();
-      const selectors = state.selectors.filter((selector) =>
-        selector.ranges.some((range) => range.maxTime >= block.meta.minTime && range.minTime < block.meta.maxTime));
-      if (selectors.length === 0) {continue;}
-      const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
-      if (!index) {throw new Error(`Missing query index for TSDB block ${block.meta.ulid}`);}
-      releases.push(this.runtime.storageState.acquireBlockReadLease(block.meta.ulid));
-      snapshots.push(Object.freeze({ block, index, selectors: Object.freeze(selectors) }));
+    try {
+      for (const block of this.runtime.state.blocks) {
+        state.context.checkTimeout();
+        const selectors = state.selectors.filter((selector) =>
+          selector.ranges.some((range) => range.maxTime >= block.meta.minTime && range.minTime < block.meta.maxTime));
+        if (selectors.length === 0) {continue;}
+        const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
+        if (!index) {throw new Error(`Missing query index for TSDB block ${block.meta.ulid}`);}
+        releases.push(this.runtime.storageState.acquireBlockReadLease(block.meta.ulid));
+        snapshots.push(Object.freeze({ block, index, selectors: Object.freeze(selectors) }));
+      }
+    } catch (error) {
+      for (const release of releases) {release();}
+      throw error;
     }
     return { snapshots, releases };
   }
@@ -320,7 +334,11 @@ export class DatabaseQueryPreparationStateService {
       } else {
         unique.push(sample);
       }
-      await this.yieldQueryPreparation(state);
+      if (state.processedSamples % 4_096 === 0) {
+        state.context.checkTimeout();
+        await yieldToEventLoop();
+        state.context.checkTimeout();
+      }
     }
     series.samples = unique;
   }

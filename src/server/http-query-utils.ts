@@ -6,8 +6,12 @@ import type { QueryExecutionContext } from '../storage/interfaces.js';
 import { type PromQLQueryEngine, type PromQLQueryEvaluationOptions, type PromQLQuerySampleStats } from '../promql/engine.js';
 import type { Expression, PromQLMatrix, PromQLValue, PromQLVector } from '../promql/ast.js';
 import { parsePromQL } from '../promql/parser.js';
-import { parseDuration, parseTimestamp } from '../util/duration.js';
-import { markPrometheusJsonValue } from './http-json-values.js';
+import {
+  badRequest,
+  parseHttpDuration,
+  parseHttpInput,
+  parseHttpTimestamp,
+} from './http-errors.js';
 
 function startTimestampQueryOption(request: IncomingMessage): boolean | undefined {
   const raw = request.headers['x-prometheus-use-start-timestamps'];
@@ -15,7 +19,7 @@ function startTimestampQueryOption(request: IncomingMessage): boolean | undefine
   const value = (Array.isArray(raw) ? raw.join(',') : raw).trim().toLowerCase();
   if (value === 'true') {return true;}
   if (value === 'false') {return false;}
-  throw new TypeError('X-Prometheus-Use-Start-Timestamps must be true or false');
+  throw badRequest('X-Prometheus-Use-Start-Timestamps must be true or false');
 }
 
 
@@ -34,7 +38,7 @@ export async function readForm(request: IncomingMessage): Promise<URLSearchParam
     }
     chunks.push(chunk);
   }
-  if (exceedsLimit) {throw new RangeError('Request body exceeds 1 MiB');}
+  if (exceedsLimit) {throw badRequest('Request body exceeds 1 MiB');}
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
 }
 
@@ -56,9 +60,9 @@ export function parseMatcherSets(
   if (selectors.length === 0) {return [[]];}
   const result: (readonly LabelMatcher[])[] = [];
   for (const selector of selectors) {
-    const expression = parsePromQL(selector, { allowUnquotedUTF8Names });
+    const expression = parseHttpInput(() => parsePromQL(selector, { allowUnquotedUTF8Names }));
     if (expression.kind !== 'selector' || expression.rangeMs !== undefined || expression.offsetExpression !== undefined) {
-      throw new TypeError(`Expected a label selector, received ${JSON.stringify(selector)}`);
+      throw badRequest(`Expected a label selector, received ${JSON.stringify(selector)}`);
     }
     result.push(expression.matchers);
   }
@@ -69,7 +73,7 @@ export function parseRequiredMatcherSets(
   parameters: URLSearchParams,
   allowUnquotedUTF8Names = false,
 ): readonly (readonly LabelMatcher[])[] {
-  if (parameters.getAll('match[]').length === 0) {throw new TypeError('At least one match[] parameter is required');}
+  if (parameters.getAll('match[]').length === 0) {throw badRequest('At least one match[] parameter is required');}
   return parseMatcherSets(parameters, allowUnquotedUTF8Names);
 }
 
@@ -78,30 +82,32 @@ export function parseRelabelLabels(value: string): ReturnType<typeof normalizeLa
   try {
     decoded = JSON.parse(value);
   } catch {
-    throw new TypeError('The labels parameter must be a JSON object');
+    throw badRequest('The labels parameter must be a JSON object');
   }
   if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
-    throw new TypeError('The labels parameter must be a JSON object');
+    throw badRequest('The labels parameter must be a JSON object');
   }
   const entries = Object.entries(decoded as Record<string, unknown>);
   if (entries.some(([, labelValue]) => typeof labelValue !== 'string')) {
-    throw new TypeError('The labels parameter must contain only string values');
+    throw badRequest('The labels parameter must contain only string values');
   }
-  return normalizeLabels(entries.map(([name, labelValue]) => ({ name, value: labelValue as string })));
+  return parseHttpInput(() => normalizeLabels(
+    entries.map(([name, labelValue]) => ({ name, value: labelValue as string })),
+  ));
 }
 
 export function metadataTimeRange(parameters: URLSearchParams): Readonly<{ start: number; end: number }> | undefined {
   const hasStart = parameters.has('start');
   const hasEnd = parameters.has('end');
   if (!hasStart && !hasEnd) {return undefined;}
-  const start = hasStart ? parseTimestamp(parameters.get('start')!) : Number.MIN_SAFE_INTEGER;
-  const end = hasEnd ? parseTimestamp(parameters.get('end')!) : Number.MAX_SAFE_INTEGER;
-  if (start > end) {throw new RangeError('The start time must not be later than the end time');}
+  const start = hasStart ? parseHttpTimestamp(parameters.get('start')!) : Number.MIN_SAFE_INTEGER;
+  const end = hasEnd ? parseHttpTimestamp(parameters.get('end')!) : Number.MAX_SAFE_INTEGER;
+  if (start > end) {throw badRequest('The start time must not be later than the end time');}
   return Object.freeze({ start, end });
 }
 
 export function samplePair(timestamp: number, value: number): readonly [number, string] {
-  return markPrometheusJsonValue([timestamp / 1_000, formatPrometheusFloat(value)] as const);
+  return [timestamp / 1_000, formatPrometheusFloat(value)] as const;
 }
 
 export async function histogramPairAsync(
@@ -150,9 +156,19 @@ export async function serializeVectorAsync(
   const result: unknown[] = [];
   for (let index = 0; index < value.samples.length; index += 1) {
     const sample = value.samples[index]!;
-    result.push(markPrometheusJsonValue(isNativeHistogramSample(sample)
-      ? { metric: labelsToObject(sample.labels), histogram: await histogramPairAsync(sample, timestamp, context.checkTimeout) }
-      : { metric: labelsToObject(sample.labels), value: samplePair(timestamp, sample.value) }));
+    result.push(
+      isNativeHistogramSample(sample)
+        ? {
+          metric: labelsToObject(sample.labels),
+          histogram: await histogramPairAsync(
+            sample, timestamp, context.checkTimeout,
+          ),
+        }
+        : {
+          metric: labelsToObject(sample.labels),
+          value: samplePair(timestamp, sample.value),
+        },
+    );
     if ((index + 1) % 512 === 0) {
       context.checkTimeout();
       if ((index + 1) % 2_048 === 0) {
@@ -184,11 +200,11 @@ export async function serializeTimeSeriesAsync(
         context.checkTimeout();
       }
     }
-    result.push(markPrometheusJsonValue({
+    result.push({
       metric: labelsToObject(item.labels),
       ...(values.length > 0 ? { values } : {}),
       ...(histograms.length > 0 ? { histograms } : {}),
-    }));
+    });
     if ((seriesIndex + 1) % 512 === 0) {
       context.checkTimeout();
       await yieldToEventLoop();
@@ -234,7 +250,7 @@ export async function serializeInstantAsync(
 }
 
 export function parseOptionalTime(value: string | null, fallback: number): number {
-  return value === null ? fallback : parseTimestamp(value, fallback);
+  return value === null ? fallback : parseHttpTimestamp(value, fallback);
 }
 
 export function parseBooleanParameter(value: string, name: string): boolean {
@@ -248,7 +264,7 @@ export function parseBooleanParameter(value: string, name: string): boolean {
     case 'false':
       return false;
     default:
-      throw new TypeError(`${name} must be a boolean`);
+      throw badRequest(`${name} must be a boolean`);
   }
 }
 
@@ -291,18 +307,18 @@ export function serializeExemplar(exemplar: Exemplar): Readonly<{
 }
 
 export function parseStep(value: string): number {
-  if (/\d+(?:\.\d+)?(?:ms|s|m|h|d|w|y)/u.test(value)) {return parseDuration(value);}
+  if (/\d+(?:\.\d+)?(?:ms|s|m|h|d|w|y)/u.test(value)) {return parseHttpDuration(value);}
   const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) {throw new TypeError(`Invalid query step ${JSON.stringify(value)}`);}
+  if (!Number.isFinite(seconds) || seconds <= 0) {throw badRequest(`Invalid query step ${JSON.stringify(value)}`);}
   const milliseconds = Math.round(seconds * 1_000);
-  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) {throw new TypeError('Query step must be at least one millisecond');}
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) {throw badRequest('Query step must be at least one millisecond');}
   return milliseconds;
 }
 
 export function parseQueryTimeout(value: string | null): number | undefined {
   if (value === null) {return undefined;}
-  const timeoutMs = parseDuration(value);
-  if (timeoutMs <= 0) {throw new TypeError('The timeout parameter must be positive');}
+  const timeoutMs = parseHttpDuration(value);
+  if (timeoutMs <= 0) {throw badRequest('The timeout parameter must be positive');}
   return timeoutMs;
 }
 
@@ -315,11 +331,11 @@ export function parseQueryLookbackDelta(value: string | null): number | undefine
   } else {
     const negative = value.startsWith('-');
     const unsignedDuration = value.replace(/^[+-]/u, '');
-    const duration = parseDuration(unsignedDuration);
+    const duration = parseHttpDuration(unsignedDuration);
     milliseconds = negative ? -duration : duration;
   }
   if (!Number.isFinite(milliseconds) || Math.abs(milliseconds) > Number.MAX_SAFE_INTEGER) {
-    throw new TypeError('lookback_delta exceeds the supported duration range');
+    throw badRequest('lookback_delta exceeds the supported duration range');
   }
   if (milliseconds <= 0) {return undefined;}
   const rounded = Math.max(1, Math.round(milliseconds));
@@ -328,21 +344,21 @@ export function parseQueryLookbackDelta(value: string | null): number | undefine
 
 export function parseQueryCostLimit(value: string | null, name: string): number | undefined {
   if (value === null) {return undefined;}
-  if (value.trim() === '') {throw new TypeError(`${name} must be a non-negative safe integer`);}
+  if (value.trim() === '') {throw badRequest(`${name} must be a non-negative safe integer`);}
   const limit = Number(value);
-  if (!Number.isSafeInteger(limit) || limit < 0) {throw new TypeError(`${name} must be a non-negative safe integer`);}
+  if (!Number.isSafeInteger(limit) || limit < 0) {throw badRequest(`${name} must be a non-negative safe integer`);}
   return limit;
 }
 
 export function parseQueryResultLimit(value: string | null): number {
   if (value === null || value === '') {return 0;}
-  if (!/^[+-]?\d+$/u.test(value)) {throw new TypeError('limit must be a number');}
+  if (!/^[+-]?\d+$/u.test(value)) {throw badRequest('limit must be a number');}
   const negative = value.startsWith('-');
   const digits = value.replace(/^[+-]/u, '').replace(/^0+(?=\d)/u, '');
-  if (digits.length > 19) {throw new TypeError('limit exceeds the supported integer range');}
+  if (digits.length > 19) {throw badRequest('limit exceeds the supported integer range');}
   const parsed = BigInt(`${negative ? '-' : ''}${digits}`);
-  if (parsed < 0n) {throw new TypeError('limit must be non-negative');}
-  if (parsed > 9_223_372_036_854_775_807n) {throw new TypeError('limit exceeds the supported integer range');}
+  if (parsed < 0n) {throw badRequest('limit must be non-negative');}
+  if (parsed > 9_223_372_036_854_775_807n) {throw badRequest('limit exceeds the supported integer range');}
   return parsed > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(parsed);
 }
 
@@ -412,10 +428,10 @@ export function queryEvaluationOptions(
   const maxSeries = parseQueryCostLimit(params.get('max_series'), 'max_series');
   const maxSamplesRead = parseQueryCostLimit(params.get('max_samples_read'), 'max_samples_read');
   const maxQueryDurationMs = params.has('max_query_duration')
-    ? parseDuration(params.get('max_query_duration')!)
+    ? parseHttpDuration(params.get('max_query_duration')!)
     : undefined;
   if (maxQueryDurationMs !== undefined && maxQueryDurationMs <= 0) {
-    throw new TypeError('max_query_duration must be positive');
+    throw badRequest('max_query_duration must be positive');
   }
   return Object.freeze({
     options: Object.freeze({

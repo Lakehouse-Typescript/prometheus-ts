@@ -4,11 +4,25 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { compareLabelSets, matchesLabels, type LabelMatcher } from '../../model/labels.js';
 import { type Sample, type TimeSeries } from '../../model/sample.js';
 import { sortByTimestamp, sortCooperatively } from '../../util/sort.js';
-import { type PrometheusBlockIndex, type PrometheusBlockIndexSeries, seriesByIndex, sourceByIndex, type PrometheusBlock, type BlockIndexSymbols, iterateChunkMetadata } from './index-cache.js';
+import {
+  type PrometheusBlockIndex,
+  type PrometheusBlockIndexSeries,
+  seriesByIndex,
+  sourceByIndex,
+  type PrometheusBlock,
+  type BlockIndexSymbols,
+  iterateChunkMetadata,
+} from './index-cache.js';
 import { type PrometheusBlockTimeRange, type PrometheusBlockSelector, safeNumber, readPrometheusBlockMeta } from './binary-format.js';
 import { readTombstones, readTombstonesSync } from './chunk-decoding.js';
 import { AsyncChunkSegmentReadCache, indexReadBufferBytes, SyncChunkSegmentReadCache } from './chunk-io.js';
-import { readPrometheusBlockIndexSeriesByRef, readPrometheusBlockIndexSeriesByRefFromFile, verifyIndexPostings, readIndexSeries } from './index-postings.js';
+import {
+  readPrometheusBlockIndexSeriesByRef,
+  readPrometheusBlockIndexSeriesByRefFromFile,
+  verifyIndexPostings,
+  readIndexSeries,
+  iteratePrometheusBlockIndexSeries,
+} from './index-postings.js';
 import { visitBlockSeriesByMatchers, mergeRanges } from './series-reading.js';
 import { readChunkRecordDetails } from './chunk-record-reading.js';
 import { type BlockToc, type TombstoneInterval, readBlockToc, readIndexSymbols } from './index-reading.js';
@@ -30,6 +44,63 @@ export async function readPrometheusBlockRanges(
   checkTimeout?: () => void,
 ): Promise<readonly TimeSeries[]> {
   return readPrometheusBlockSelections(directory, index, [{ matchers, ranges }], checkTimeout);
+}
+
+export async function* iteratePrometheusBlockSeriesInRange(
+  directory: string,
+  index: PrometheusBlockIndex,
+  range: PrometheusBlockTimeRange,
+  checkTimeout?: () => void,
+): AsyncGenerator<TimeSeries> {
+  const tombstones = await readTombstones(directory);
+  const segmentFiles = new AsyncChunkSegmentReadCache(directory, true);
+  let workUnits = 0;
+  const context: BlockSelectionContext = {
+    directory,
+    index,
+    selectors: [],
+    checkTimeout,
+    shouldYield: () => {
+      workUnits += 1;
+      return workUnits % 4_096 === 0;
+    },
+    yieldForQueryWork: async () => {
+      checkTimeout?.();
+      await yieldToEventLoop();
+      checkTimeout?.();
+    },
+    processedSampleWorkUnits: 0,
+    indexFile: undefined,
+    indexSeriesReadBuffer: undefined,
+    rangesBySeriesRef: new Map(),
+    selectedSeriesByRef: new Map(),
+    selectedSeriesAreOrdered: true,
+    latestSampleOnly: false,
+    lastSelectedSeriesRef: undefined,
+    onSamplePreparedUnits: undefined,
+    pendingPreparedSampleUnits: 0,
+  };
+  try {
+    for await (const series of iteratePrometheusBlockIndexSeries(index, checkTimeout)) {
+      const selected = await readSeriesSamplesInRanges(
+        series,
+        [range],
+        tombstones.get(series.seriesRef) ?? [],
+        false,
+        context,
+        segmentFiles,
+        undefined,
+      );
+      if (selected.samples.length === 0) {continue;}
+      if (!selected.ordered) {await sortByTimestamp(selected.samples, checkTimeout);}
+      yield Object.freeze({
+        labels: series.labels,
+        samples: Object.freeze(selected.samples),
+      });
+    }
+  } finally {
+    await segmentFiles.close();
+  }
 }
 
 async function hasSelectionRanges(

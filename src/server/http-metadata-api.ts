@@ -16,6 +16,7 @@ import {
 import { withRequestQueryTimeout } from './http-secured-server.js';
 import { sortCooperatively } from '../util/sort.js';
 import type { RuleGroupStatus, RuleStatus } from '../rules/manager.js';
+import { badRequest } from './http-errors.js';
 
 export async function handleSeriesSelectionApiRoute(
   options: PrometheusHttpServerOptions,
@@ -52,9 +53,9 @@ export async function handleSeriesSelectionApiRoute(
     try {
       name = decodeEscapedName(decodeURIComponent(labelValuesMatch[1]), 'values');
     } catch (error) {
-      throw new TypeError(error instanceof Error ? error.message : String(error));
+      throw badRequest(error instanceof Error ? error.message : String(error));
     }
-    validateLabelName(name);
+    parseHttpInput(() => validateLabelName(name));
     const matcherSets = parseMatcherSets(params, options.queryEngine.enableUnquotedUTF8Names);
     const range = metadataTimeRange(params);
     const limit = parseQueryResultLimit(params.get('limit'));
@@ -126,16 +127,16 @@ type RuleProgress = { count: number };
 
 function singleOptionalParameter(params: URLSearchParams, name: string): string | undefined {
   const values = params.getAll(name);
-  if (values.length > 1) {throw new TypeError(`${name} may only be specified once`);}
+  if (values.length > 1) {throw badRequest(`${name} may only be specified once`);}
   return values[0];
 }
 
 function parseMetadataLimit(params: URLSearchParams, name: string): number {
   const text = params.get(name);
   if (text === null) {return 0;}
-  if (!/^\d+$/u.test(text)) {throw new TypeError(`The ${name} parameter must be a non-negative integer`);}
+  if (!/^\d+$/u.test(text)) {throw badRequest(`The ${name} parameter must be a non-negative integer`);}
   const value = Number(text);
-  if (!Number.isSafeInteger(value)) {throw new RangeError(`The ${name} parameter exceeds the safe integer range`);}
+  if (!Number.isSafeInteger(value)) {throw badRequest(`The ${name} parameter exceeds the safe integer range`);}
   return value;
 }
 
@@ -231,7 +232,7 @@ async function sortedMetadataVariants(
 function parseRuleQuery(params: URLSearchParams, options: PrometheusHttpServerOptions): RuleQuery {
   const ruleType = singleOptionalParameter(params, 'type') ?? '';
   if (ruleType !== '' && ruleType !== 'alert' && ruleType !== 'record') {
-    throw new TypeError('type must be alert or record');
+    throw badRequest('type must be alert or record');
   }
   const excludeAlertsValue = singleOptionalParameter(params, 'exclude_alerts');
   const excludeAlerts = excludeAlertsValue === undefined
@@ -240,7 +241,7 @@ function parseRuleQuery(params: URLSearchParams, options: PrometheusHttpServerOp
   const groupLimit = parseGroupLimit(singleOptionalParameter(params, 'group_limit') ?? '');
   const groupNextToken = singleOptionalParameter(params, 'group_next_token') ?? '';
   if (groupNextToken !== '' && (!params.has('group_limit') || groupLimit === 0)) {
-    throw new TypeError('group_next_token requires a positive group_limit');
+    throw badRequest('group_next_token requires a positive group_limit');
   }
   const ruleNames = new Set(params.getAll('rule_name[]').filter(Boolean));
   const ruleGroups = new Set(params.getAll('rule_group[]').filter(Boolean));
@@ -255,10 +256,10 @@ function parseRuleQuery(params: URLSearchParams, options: PrometheusHttpServerOp
 
 function parseGroupLimit(value: string): number {
   if (value === '') {return 0;}
-  if (!/^[+-]?\d+$/u.test(value)) {throw new TypeError('group_limit must be a valid number');}
+  if (!/^[+-]?\d+$/u.test(value)) {throw badRequest('group_limit must be a valid number');}
   const parsed = BigInt(value);
   if (parsed < 0n || parsed > 2_147_483_647n) {
-    throw new TypeError('group_limit must be a non-negative 32-bit integer');
+    throw badRequest('group_limit must be a non-negative 32-bit integer');
   }
   return Number(parsed);
 }
@@ -402,7 +403,7 @@ async function buildRulesPage(
     }
     pageGroups.push(await serializeRuleGroup(group, matching, query.excludeAlerts, signal, progress));
   }
-  if (!foundGroupStart) {throw new TypeError('group_next_token no longer matches the loaded rule groups');}
+  if (!foundGroupStart) {throw badRequest('group_next_token no longer matches the loaded rule groups');}
   return { groups: pageGroups, ...(nextGroupToken === undefined ? {} : { nextGroupToken }) };
 }
 

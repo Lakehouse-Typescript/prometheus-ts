@@ -78,6 +78,7 @@ export async function formatPromQLNativeHistogramAsync(
 }
 
 export function formatOpenMetricsFloat(value: number): string {
+  if (Object.is(value, -0)) {return '-0.0';}
   if (value === 0) {return '0.0';}
   if (value === 1) {return '1.0';}
   if (value === -1) {return '-1.0';}

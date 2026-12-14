@@ -1,6 +1,6 @@
 import type { DatabaseCompactCommitContext } from '../runtime.js';
 import { open } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { Sample } from '../../../model/sample.js';
 import { compactionSampleKey, type CompactionSampleKey } from '../compaction-helpers.js';
@@ -19,15 +19,48 @@ export class DatabaseCompactCommitService {
     const firstUnseenIndex = currentWalPreservesSnapshot ? state.walSamplesStagedThroughLength : 0;
     const catchupSamples = await this.retainCurrentWalSamples(state, currentWalSamples, firstUnseenIndex);
     state.walSampleIndexByKeyAtSnapshot.clear();
+    state.compactionSampleIndexes.length = 0;
     state.retainedCatchupKeys.clear();
     const replacementNeeded = await this.isWalReplacementNeeded(state, currentWalSamples, currentWalPreservesSnapshot);
+    if (replacementNeeded) {
+      await this.prepareWalReplacementForCommit(state, catchupSamples, currentWalPreservesSnapshot);
+    }
     if (!replacementNeeded && state.createdBlocks.length === 0 && state.directoriesToRemove.length === 0) {
       await this.finishNoopCompaction(state);
       return Object.freeze([]);
     }
-    if (replacementNeeded) {await this.commitWalReplacement(state, catchupSamples);}
+    const retainedCreatedBlocks = state.createdBlocks.filter((block) => state.retainedBlockUlids.has(block.meta.ulid));
+    const committedParentUlids = [...new Set(retainedCreatedBlocks.flatMap((block) =>
+      block.meta.compaction.parents?.map((parent) => parent.ulid) ?? []))];
+    const supersededBlockUlids = [...new Set([
+      ...committedParentUlids,
+      ...state.directoriesToRemove
+        .map((directory) => basename(directory))
+        .filter((ulid) => /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(ulid)),
+    ])];
+    state.directoriesToRemove = [...new Set([
+      ...state.directoriesToRemove,
+      ...supersededBlockUlids.map((ulid) => join(this.runtime.state.blockDirectory, ulid)),
+    ])];
+    const walReplacementStage = replacementNeeded ? state.preparedWalReplacement : undefined;
+    const hasCommitJournal = supersededBlockUlids.length > 0
+      || retainedCreatedBlocks.length > 0
+      || walReplacementStage !== undefined;
+    if (hasCommitJournal) {
+      await this.runtime.storageState.writeCompactionCommitJournal(
+        retainedCreatedBlocks.map((block) => block.meta.ulid),
+        committedParentUlids,
+        supersededBlockUlids,
+        walReplacementStage,
+      );
+    }
+    if (replacementNeeded) {await this.commitWalReplacement(state, hasCommitJournal);}
     await this.installCompactionState(state);
     await this.removeObsoleteDirectories(state);
+    await this.runtime.storageState.cleanPendingCompactionOutputs();
+    if (hasCommitJournal) {
+      await this.runtime.storageState.clearCompactionCommitJournal();
+    }
     if (state.sizeExpiredBlocks.length > 0) {this.runtime.state.sizeRetentionsTotal += 1;}
     await this.clearDeletionJournal(state);
     this.scheduleCompactionAfterCommit(state);
@@ -89,25 +122,44 @@ export class DatabaseCompactCommitService {
       await this.runtime.storageState.writeDeletionJournal([]);
       this.runtime.state.deletions = [];
     }
+    await this.runtime.storageState.cleanPendingCompactionOutputs();
     this.scheduleCompactionAfterCommit(state);
   }
 
-  async commitWalReplacement(state: BlockCompactionState, catchupSamples: readonly Sample[]): Promise<void> {
-    if (state.preparedWalReplacement !== undefined) {
-      const metadataDelta = this.runtime.headRead.allMetricMetadataRecords().filter((entry) =>
-        !state.preparedWalMetadataKeys.has(this.runtime.headRead.metricMetadataKey(entry)));
-      const replacement = state.preparedWalReplacement;
-      await this.runtime.state.wal.appendPreparedReplacement(
-        replacement,
-        catchupSamples,
-        this.runtime.headRead.exemplarValues(),
-        metadataDelta,
-      );
-      await this.runtime.state.wal.commitPreparedReplacement(replacement);
-      state.preparedWalReplacement = undefined;
-    } else {
-      await this.runtime.state.wal.replace(state.retainedWalSamples, this.runtime.headRead.exemplarValues(), this.runtime.headRead.allMetricMetadataRecords());
+  async prepareWalReplacementForCommit(
+    state: BlockCompactionState,
+    catchupSamples: readonly Sample[],
+    currentWalPreservesSnapshot: boolean,
+  ): Promise<void> {
+    const metadata = this.runtime.headRead.allMetricMetadataRecords();
+    const exemplars = this.runtime.headRead.exemplarValues();
+    const replacement = state.preparedWalReplacement;
+    if (replacement === undefined || !currentWalPreservesSnapshot) {
+      if (replacement !== undefined) {
+        await this.runtime.state.wal.discardPreparedReplacement(replacement);
+        state.preparedWalReplacement = undefined;
+      }
+      const stage = await this.runtime.state.wal.prepareReplacement(state.retainedWalSamples, metadata);
+      state.preparedWalReplacement = stage;
+      state.preparedWalMetadataKeys = new Set(metadata.map((entry) => this.runtime.headRead.metricMetadataKey(entry)));
+      await this.runtime.state.wal.appendPreparedReplacement(stage, [], exemplars, []);
+      return;
     }
+    const metadataDelta = metadata.filter((entry) =>
+      !state.preparedWalMetadataKeys.has(this.runtime.headRead.metricMetadataKey(entry)));
+    await this.runtime.state.wal.appendPreparedReplacement(
+      replacement,
+      catchupSamples,
+      exemplars,
+      metadataDelta,
+    );
+  }
+
+  async commitWalReplacement(state: BlockCompactionState, preserveStageOnFailure: boolean): Promise<void> {
+    const replacement = state.preparedWalReplacement;
+    if (replacement === undefined) {throw new Error('Missing prepared WAL replacement during compaction');}
+    await this.runtime.state.wal.commitPreparedReplacement(replacement, { preserveStageOnFailure });
+    state.preparedWalReplacement = undefined;
     this.runtime.state.exemplarCheckpointNeeded = false;
     this.runtime.state.walCheckpointNeeded = false;
   }
@@ -169,12 +221,46 @@ export class DatabaseCompactCommitService {
     const recoveryGate = state.releaseCommitGate ? undefined : this.runtime.storageState.holdAppendQueue();
     try {
       if (recoveryGate) {await recoveryGate.preceding;}
-      const blocks = await this.runtime.storageState.readBlocks();
-      const head = await this.runtime.headState.buildHeadState(blocks, this.runtime.state.walSamples, this.runtime.state.walSamples.length);
-      await this.runtime.storageState.setBlocks(blocks, { rebuildBlockSeriesFingerprints: true });
-      this.runtime.headState.installHeadState(head);
-    } catch {
-      return;
+      let pendingCommit: Awaited<ReturnType<typeof this.runtime.storageState.readCompactionCommitJournal>>;
+      try {
+        pendingCommit = await this.runtime.storageState.readCompactionCommitJournal();
+      } catch (error) {
+        this.runtime.state.compactionCommitRecoveryRequired = true;
+        throw error;
+      }
+      try {
+        let recoverySamples: Iterable<Sample> = this.runtime.state.walSamples;
+        if (pendingCommit?.walReplacementStage) {
+          const stage = join(
+            this.runtime.state.storageDirectory,
+            pendingCommit.walReplacementStage,
+          );
+          if (state.preparedWalReplacement !== undefined
+            && (basename(state.preparedWalReplacement) !== pendingCommit.walReplacementStage
+              || dirname(state.preparedWalReplacement) !== dirname(stage))) {
+            throw new Error('The committed compaction WAL replacement is unavailable for recovery');
+          }
+          await this.runtime.state.wal.commitPreparedReplacement(
+            stage,
+            { preserveStageOnFailure: true },
+          );
+          state.preparedWalReplacement = undefined;
+          this.runtime.state.exemplarCheckpointNeeded = false;
+          this.runtime.state.walCheckpointNeeded = false;
+          recoverySamples = (await this.runtime.state.wal.read()).samples;
+        } else if (this.runtime.state.compactionCommitRecoveryRequired) {
+          recoverySamples = (await this.runtime.state.wal.read()).samples;
+        }
+        await this.runtime.storageState.cleanInterruptedBlockDirectories();
+        const blocks = await this.runtime.storageState.readBlocks();
+        const head = await this.runtime.headState.buildHeadState(blocks, recoverySamples);
+        await this.runtime.storageState.setBlocks(blocks, { rebuildBlockSeriesFingerprints: true });
+        this.runtime.headState.installHeadState(head);
+        this.runtime.state.compactionCommitRecoveryRequired = false;
+      } catch (error) {
+        if (pendingCommit) {this.runtime.state.compactionCommitRecoveryRequired = true;}
+        throw error;
+      }
     } finally {
       recoveryGate?.release();
     }

@@ -7,6 +7,7 @@ import { resolveFilePatterns } from '../util/glob.js';
 import type { HttpClient } from '../util/http-client.js';
 import { log } from '../util/logger.js';
 import { collectDiscoveredGroups } from './manager-utils.js';
+import { providerDiscoveryDefinitions } from './manager-provider-registry.js';
 import type { DiscoveredGroup } from './targets.js';
 import { ScrapeManagerTargetOps } from './manager-target-ops.js';
 
@@ -40,7 +41,7 @@ export abstract class ScrapeManagerRefresh extends ScrapeManagerTargetOps {
       if (!signal.aborted) {
         await this.enqueueRefresh(async () => {
           if (signal.aborted) {return;}
-          this.dnsGroups.set(key, groups);
+          this.providerGroupsFor('dns').set(key, groups);
           await this.reconcileTargets();
         });
       }
@@ -64,7 +65,7 @@ export abstract class ScrapeManagerRefresh extends ScrapeManagerTargetOps {
       if (!signal.aborted) {
         await this.enqueueRefresh(async () => {
           if (signal.aborted) {return;}
-          this.httpGroups.set(key, groups);
+          this.providerGroupsFor('http').set(key, groups);
           await this.reconcileTargets();
         });
       }
@@ -88,7 +89,7 @@ export abstract class ScrapeManagerRefresh extends ScrapeManagerTargetOps {
       if (!signal.aborted) {
         await this.enqueueRefresh(async () => {
           if (signal.aborted) {return;}
-          this.consulGroups.set(key, groups);
+          this.providerGroupsFor('consul').set(key, groups);
           await this.reconcileTargets();
         });
       }
@@ -132,43 +133,13 @@ export abstract class ScrapeManagerRefresh extends ScrapeManagerTargetOps {
 
   protected discoveredProviderGroups(): DiscoveredGroup[] {
     const jobs = this.config.scrapeConfigs;
-    return [
-      ...collectDiscoveredGroups(jobs, this.dnsGroups, (job) => job.dnsSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.httpGroups, (job) => job.httpSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.consulGroups, (job) => job.consulSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.kubernetesGroups, (job) => job.kubernetesSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.ec2Groups, (job) => job.ec2SdConfigs),
-      ...collectDiscoveredGroups(jobs, this.ecsGroups, (job) => job.ecsSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.lightsailGroups, (job) => job.lightsailSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.elasticacheGroups, (job) => job.elasticacheSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.mskGroups, (job) => job.mskSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.mqGroups, (job) => job.mqSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.rdsGroups, (job) => job.rdsSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.digitalOceanGroups, (job) => job.digitalOceanSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.gceGroups, (job) => job.gceSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.azureGroups, (job) => job.azureSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.hetznerGroups, (job) => job.hetznerSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.ionosGroups, (job) => job.ionosSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.vultrGroups, (job) => job.vultrSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.linodeGroups, (job) => job.linodeSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.scalewayGroups, (job) => job.scalewaySdConfigs),
-      ...collectDiscoveredGroups(jobs, this.nomadGroups, (job) => job.nomadSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.eurekaGroups, (job) => job.eurekaSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.marathonGroups, (job) => job.marathonSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.openstackGroups, (job) => job.openstackSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.puppetDbGroups, (job) => job.puppetDbSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.uyuniGroups, (job) => job.uyuniSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.ovhCloudGroups, (job) => job.ovhCloudSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.outscaleGroups, (job) => job.outscaleSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.tritonGroups, (job) => job.tritonSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.stackitGroups, (job) => job.stackitSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.kumaGroups, (job) => job.kumaSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.ociGroups, (job) => job.ociSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.nerveGroups, (job) => job.nerveSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.serversetGroups, (job) => job.serversetSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.dockerGroups, (job) => job.dockerSdConfigs),
-      ...collectDiscoveredGroups(jobs, this.dockerSwarmGroups, (job) => job.dockerSwarmSdConfigs),
-    ];
+    return providerDiscoveryDefinitions.flatMap(({ key, configsForJob }) =>
+      collectDiscoveredGroups(
+        jobs,
+        this.providerGroupsFor(key),
+        configsForJob,
+      ),
+    );
   }
 
 }

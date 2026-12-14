@@ -5,8 +5,10 @@ import { decodeOtlpMetricsRequestJson } from './json.js';
 import { decodeOtlpMetricsRequestProtobuf } from './protobuf.js';
 import { translateOtlpMetrics } from './translate.js';
 import type { OtlpMetricData } from './types.js';
+import { OtlpRequestError, parseOtlpInput } from './errors.js';
 
 export type OtlpEncoding = 'json' | 'protobuf';
+export { OtlpRequestError } from './errors.js';
 
 export type OtlpReceiverMetrics = Readonly<{
   requests: number;
@@ -36,7 +38,13 @@ export class OtlpMetricsReceiver {
     private readonly enableDeltaToCumulative = false,
     private readonly enableNativeDeltaIngestion = false,
     private readonly enableTypeAndUnitLabels = false,
+    readonly maxRequestBytes = maxOtlpRequestBytes,
   ) {
+    if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
+      throw new RangeError(
+        'OTLP request limit must be a positive safe integer',
+      );
+    }
     if (enableDeltaToCumulative && enableNativeDeltaIngestion) {
       throw new TypeError('OTLP delta conversion and native delta ingestion cannot be enabled together');
     }
@@ -47,18 +55,24 @@ export class OtlpMetricsReceiver {
     this.requests += 1;
     const startedAt = performance.now();
     try {
-      if (payload.length > maxOtlpRequestBytes) {
-        throw new RangeError(`OTLP request exceeds ${maxOtlpRequestBytes} bytes`);
+      if (payload.length > this.maxRequestBytes) {
+        throw new RangeError(
+          `OTLP request exceeds ${this.maxRequestBytes} bytes`,
+        );
       }
-      const request = encoding === 'json'
-        ? decodeOtlpMetricsRequestJson(payload)
-        : decodeOtlpMetricsRequestProtobuf(payload);
-      const normalized = this.enableDeltaToCumulative ? this.deltaProcessor.transform(request) : request;
+      const request = parseOtlpInput(() => encoding === 'json'
+          ? decodeOtlpMetricsRequestJson(payload)
+          : decodeOtlpMetricsRequestProtobuf(payload));
+      const normalized = this.enableDeltaToCumulative
+        ? this.deltaProcessor.transform(request)
+        : request;
       const maxTimestamp = Date.now() + maxOtlpTimestampAheadMs;
       const translated = translateOtlpMetrics(
         normalized,
         config,
-        this.enableDeltaToCumulative ? (point) => this.deltaProcessor.getRejection(point) : undefined,
+        this.enableDeltaToCumulative
+          ? (point) => this.deltaProcessor.getRejection(point)
+          : undefined,
         this.enableNativeDeltaIngestion,
         this.enableTypeAndUnitLabels,
       );
@@ -73,7 +87,9 @@ export class OtlpMetricsReceiver {
         0,
       );
       if (translated.samples.some((sample) => sample.timestamp > maxTimestamp)) {
-        throw new RangeError('OTLP sample timestamp is too far in the future');
+        throw new OtlpRequestError(
+          'OTLP sample timestamp is too far in the future',
+        );
       }
       const exemplars = translated.exemplars.filter((exemplar) => exemplar.timestamp <= maxTimestamp);
       await this.database.appendWithData(translated.samples, exemplars, translated.metadata, 'otlp');

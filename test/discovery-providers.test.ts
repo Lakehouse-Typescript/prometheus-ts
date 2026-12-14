@@ -76,7 +76,7 @@ function mockResponses(handler: (url: URL, init: RequestInit) => Response | Prom
 }
 
 describe('Consul discovery API', () => {
-  test('lists selected services and builds IPv6 target labels from health entries', async () => {
+  test('uses service addresses and wraps tags while building labels from health entries', async () => {
     const config = sdConfig('consul_sd_configs', {
       server: 'consul.example:8500', path_prefix: '/proxy/', token: 'secret',
       services: [], filter: 'Service == api', health_filter: 'Checks passing',
@@ -99,8 +99,20 @@ describe('Consul discovery API', () => {
       expect(url.searchParams.getAll('node-meta')).toEqual(['rack:r1']);
       return response(JSON.stringify([
         {
-          Node: { Address: '2001:db8::1', Node: 'node-a', Datacenter: 'dc1', Meta: { 'rack/name': 'r1', ignored: 3 }, TaggedAddresses: { lan: '192.0.2.1', wan: { Address: '198.51.100.1' }, invalid: {} } },
-          Service: { Address: '192.0.2.2', Port: 9090, ID: 'api-1', Service: 'api', Partition: 'p2', Tags: ['metrics', 1, 'ready'], Meta: { owner: 'platform' } },
+          Node: {
+            Address: '192.0.2.2', Node: 'node-a', Datacenter: 'dc1',
+            Meta: { 'rack/name': 'r1', ignored: 3 },
+            TaggedAddresses: {
+              lan: '192.0.2.1',
+              wan: { Address: '198.51.100.1' },
+              invalid: {},
+            },
+          },
+          Service: {
+            Address: '2001:db8::1', Port: 9090, ID: 'api-1', Service: 'api',
+            Partition: 'p2', Tags: ['metrics', 1, 'ready'],
+            Meta: { owner: 'platform' },
+          },
           Checks: [{ Status: 'warning' }],
         },
         { Node: { Address: '192.0.2.10' }, Service: { Port: 80 }, Checks: [{ Status: 'critical' }] },
@@ -113,7 +125,7 @@ describe('Consul discovery API', () => {
     expect(groups[0]?.labels).toMatchObject({
       __meta_consul_health: 'warning',
       __meta_consul_partition: 'p2',
-      __meta_consul_tags: 'metrics|ready',
+      __meta_consul_tags: '|metrics|ready|',
       __meta_consul_metadata_rack_name: 'r1',
       __meta_consul_service_metadata_owner: 'platform',
       __meta_consul_tagged_address_wan: '198.51.100.1',

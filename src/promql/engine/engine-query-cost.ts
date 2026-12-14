@@ -73,6 +73,10 @@ export type PromQLQueryBudget = { samples: number; peakSamples: number; subquery
 
 export type CachedAggregateLabel = Readonly<{ labels: readonly Label[]; key: string }>;
 export type CachedAggregateLabelPlan = WeakMap<readonly Label[], CachedAggregateLabel>;
+export type LabelTransformationCache = WeakMap<
+  readonly Label[],
+  Map<string, readonly Label[] | null>
+>;
 
 export type PromQLRangeEvaluationState = {
   rateCall?: CachedRateRangeCall;
@@ -81,6 +85,7 @@ export type PromQLRangeEvaluationState = {
   simpleRangeCall?: CachedSimpleRangeCall;
   rangeSelectors?: WeakMap<SelectorExpression, CachedRangeSelector>;
   aggregateLabelPlans?: WeakMap<AggregateExpression, CachedAggregateLabelPlan>;
+  labelTransformations?: LabelTransformationCache;
   costTracker?: PromQLQueryCostTracker;
 };
 
@@ -100,6 +105,16 @@ export type PromQLQueryContext = Readonly<{
   budget: PromQLQueryBudget;
   rangeEvaluation?: PromQLRangeEvaluationState;
 }>;
+
+export function labelTransformationCache(
+  context: PromQLQueryContext,
+): LabelTransformationCache | undefined {
+  const rangeEvaluation = context.rangeEvaluation;
+  if (!rangeEvaluation) {
+    return undefined;
+  }
+  return (rangeEvaluation.labelTransformations ??= new WeakMap());
+}
 
 export type CachedRateRangeSeries = {
   readonly labels: readonly Label[];
@@ -195,6 +210,7 @@ export type CachedRangeSelectorSeries = {
   readonly samples: readonly Sample[];
   startIndex: number;
   endIndex: number;
+  changesPrefix?: Uint32Array;
   extremeQueue?: number[];
   extremeQueueHead?: number;
   extremeQueueNextIndex?: number;
@@ -212,6 +228,7 @@ export type CachedRangeSelector = {
   readonly expression: SelectorExpression;
   readonly series: readonly CachedRangeSelectorSeries[];
   readonly containsHistograms: boolean;
+  readonly totalSamples?: number;
 };
 
 export type CachedRegressionRangeCall = {

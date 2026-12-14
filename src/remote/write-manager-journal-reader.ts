@@ -60,6 +60,15 @@ export async function scanRemoteWriteJournal(
   if (fileSize === 0) {return result;}
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for await (const record of readJournalLines(path)) {
+    if (record.oversized) {
+      recordJournalCorruption(
+        result,
+        record.offset,
+        'Journal record exceeds the maximum allowed size',
+        new RangeError('Remote write queue journal record is too large'),
+      );
+      continue;
+    }
     let payload = record.bytes;
     if (record.terminated && payload[payload.length - 1] === 0x0d) {payload = payload.subarray(0, payload.length - 1);}
     if (payload.length === 0) {continue;}
@@ -69,6 +78,9 @@ export async function scanRemoteWriteJournal(
       continue;
     }
     try {
+      if (parsed.entry.type === 'enqueue' && enqueued.has(parsed.entry.id)) {
+        throw new TypeError('Duplicate remote write queue request ID');
+      }
       applyEntry(parsed.entry, record.offset, record.bytes.length + (record.terminated ? 1 : 0));
       result.validRecordCount += 1;
       result.needsTerminator = !record.terminated;

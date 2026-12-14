@@ -49,10 +49,22 @@ export class RemoteWriteManager {
    * directory, which is what config-reload validation needs.
    */
   async validate(): Promise<void> {
-    for (const config of this.configs) {
+    await this.validateConfigs(this.configs);
+  }
+
+  private async validateConfigs(configs: readonly RemoteWriteConfig[]): Promise<void> {
+    for (const config of configs) {
       const settings = await requestSettings(config);
       await settings.client.close();
     }
+  }
+
+  private async stopAndCloseQueues(queues: readonly RemoteWriteQueue[]): Promise<unknown[]> {
+    const stopped = await Promise.allSettled(queues.map((queue) => queue.stopWorker()));
+    const closed = await Promise.allSettled(queues.map((queue) => queue.close()));
+    return [...stopped, ...closed]
+      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      .map((result) => result.reason);
   }
 
   async prepare(): Promise<void> {
@@ -118,22 +130,69 @@ export class RemoteWriteManager {
       releaseGate = resolve;
     });
     this.appendQueue = previousAppends.then(() => gate);
+    let previousQueues: RemoteWriteQueue[] = [];
+    let previousConfigs: readonly RemoteWriteConfig[] = [];
+    let previousExternalLabels: Readonly<Record<string, string>> = {};
+    let previousPrepared = false;
     let nextQueues: RemoteWriteQueue[] = [];
+    let previousWorkersStopped = false;
     try {
       await previousAppends;
+      previousQueues = this.queues;
+      previousConfigs = this.configs;
+      previousExternalLabels = this.externalLabels;
+      previousPrepared = this.prepared;
+      await this.validateConfigs(configs);
+      const stopped = await Promise.allSettled(previousQueues.map((queue) => queue.stopWorker()));
+      previousWorkersStopped = true;
+      const stopFailure = stopped.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (stopFailure) {throw stopFailure.reason;}
+      const closeFailure = await Promise.allSettled(previousQueues.map((queue) => queue.close()))
+        .then((results) => results.find((result): result is PromiseRejectedResult => result.status === 'rejected'));
+      if (closeFailure) {throw closeFailure.reason;}
       nextQueues = this.createQueues(configs, externalLabels);
       for (const queue of nextQueues) {await queue.prepare({ cleanInterruptedCompactions: false });}
-      await Promise.all(this.queues.map((queue) => queue.stop()));
-      if (this.running) {
-        for (const queue of nextQueues) { queue.start(); }
-      }
       if (replayData) {await Promise.all(nextQueues.map((queue) => queue.bootstrap(replayData)));}
+      if (this.running) {for (const queue of nextQueues) {queue.start();}}
       this.queues = nextQueues;
       this.configs = configs;
       this.externalLabels = externalLabels;
       this.prepared = true;
     } catch (error) {
-      await Promise.allSettled(nextQueues.map((queue) => queue.stop()));
+      const cleanupErrors = await this.stopAndCloseQueues(nextQueues);
+      let recoveryError: unknown;
+      if (previousWorkersStopped) {
+        cleanupErrors.push(...await this.stopAndCloseQueues(previousQueues));
+        if (previousPrepared) {
+          const recoveredQueues = this.createQueues(previousConfigs, previousExternalLabels);
+          try {
+            for (const queue of recoveredQueues) {await queue.prepare({ cleanInterruptedCompactions: false });}
+            if (this.running) {for (const queue of recoveredQueues) {queue.start();}}
+            this.queues = recoveredQueues;
+            this.configs = previousConfigs;
+            this.externalLabels = previousExternalLabels;
+            this.prepared = true;
+          } catch (cause) {
+            cleanupErrors.push(...await this.stopAndCloseQueues(recoveredQueues));
+            recoveryError = cause;
+            this.queues = previousQueues;
+            this.configs = previousConfigs;
+            this.externalLabels = previousExternalLabels;
+            this.prepared = false;
+          }
+        } else {
+          this.queues = previousQueues;
+          this.configs = previousConfigs;
+          this.externalLabels = previousExternalLabels;
+          this.prepared = false;
+        }
+      }
+      if (recoveryError !== undefined || cleanupErrors.length > 0) {
+        throw new AggregateError(
+          [error, ...(recoveryError === undefined ? [] : [recoveryError]), ...cleanupErrors],
+          'Remote write queue reload failed and cleanup or recovery was incomplete',
+        );
+      }
       throw error;
     } finally {
       releaseGate();
@@ -151,6 +210,10 @@ export class RemoteWriteManager {
       pendingMemorySamples: queues.reduce((total, metrics) => total + metrics.pendingMemorySamples, 0),
       pendingMemoryBytes: queues.reduce((total, metrics) => total + metrics.pendingMemoryBytes, 0),
       inFlightRequestBytes: queues.reduce((total, metrics) => total + metrics.inFlightRequestBytes, 0),
+      inFlightRequestBytesLimit: queues.reduce(
+        (total, metrics) => total + metrics.inFlightRequestBytesLimit,
+        0,
+      ),
       memoryBytesLimit: queues.reduce((total, metrics) => total + metrics.memoryBytesLimit, 0),
       queueCapacity: queues.reduce((total, metrics) => total + metrics.queueCapacity, 0),
       metadataCatalogFamilies: queues.reduce((total, metrics) => total + metrics.metadataCatalogFamilies, 0),
@@ -185,9 +248,21 @@ export class RemoteWriteManager {
 
   async stop(): Promise<void> {
     this.running = false;
-    await Promise.all(this.queues.map((queue) => queue.stopWorker()));
+    const queuesAtStop = this.queues;
+    const stopped = await Promise.allSettled(queuesAtStop.map((queue) => queue.stopWorker()));
     await this.appendQueue;
-    await Promise.all(this.queues.map((queue) => queue.close()));
+    const currentQueues = this.queues;
+    const currentStopped = currentQueues === queuesAtStop
+      ? []
+      : await Promise.allSettled(currentQueues.map((queue) => queue.stopWorker()));
+    const queuesToClose = [...new Set([...queuesAtStop, ...currentQueues])];
+    const closed = await Promise.allSettled(queuesToClose.map((queue) => queue.close()));
     this.prepared = false;
+    const errors = [...stopped, ...currentStopped, ...closed]
+      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      .map((result) => result.reason);
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'Remote write manager shutdown did not complete cleanly');
+    }
   }
 }

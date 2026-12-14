@@ -1,11 +1,18 @@
-import { handleOtlpMetrics, handleRemoteRead, handleRemoteWrite } from './http-remote-handlers.js';
+import {
+  handleOtlpMetrics,
+  handleRemoteRead,
+  handleRemoteWrite,
+} from './http-remote-handlers.js';
 import { sendJson, sendJsonAsync, sendText, serveNotificationStream, statusResponse } from './http-response.js';
 import { renderRuntimeMetrics } from './http-runtime-metrics.js';
 import { parseSelfMetricFamilies } from './self-metrics.js';
 import { requestQueryContext } from './http-secured-server.js';
 import type { HttpCoreRequest } from './http-core-types.js';
+import { badRequest } from './http-errors.js';
 
-export async function handleIoRoutes(context: HttpCoreRequest): Promise<boolean> {
+export async function handleIORoutes(
+  context: HttpCoreRequest,
+): Promise<boolean> {
   if (await handleRuntimeMetrics(context)) {return true;}
   if (await handleNotifications(context)) {return true;}
   return handleRemoteProtocol(context);
@@ -38,7 +45,7 @@ async function handleRuntimeMetrics(context: HttpCoreRequest): Promise<boolean> 
   if (url.pathname !== '/api/v1/status/self_metrics') {return false;}
   if (context.request.method !== 'GET') {sendText(response, 405, 'Method not allowed'); return true;}
   const patterns = url.searchParams.getAll('metric_name_pattern');
-  if (patterns.length > 1) {throw new TypeError('metric_name_pattern may only be specified once');}
+  if (patterns.length > 1) {throw badRequest('metric_name_pattern may only be specified once');}
   const metricFamilies = parseSelfMetrics(await renderRuntimeMetrics(
     options.database,
     options.notifier,
@@ -94,7 +101,14 @@ async function handleRemoteProtocol(context: HttpCoreRequest): Promise<boolean> 
     return true;
   }
   if (url.pathname === '/api/v1/read') {
-    await handleRemoteRead(request, response, options.database, options.config.externalLabels, requestSignal);
+    await handleRemoteRead(
+      request,
+      response,
+      options.database,
+      options.config.externalLabels,
+      requestSignal,
+      options.remoteReadMaxRequestBytes,
+    );
     return true;
   }
   return false;

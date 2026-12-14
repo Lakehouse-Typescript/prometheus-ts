@@ -12,6 +12,7 @@ import { createSample, type Sample } from '../src/model/sample.js';
 import { readMemorySnapshot, type MemorySnapshot } from '../src/tsdb/memory-snapshot.js';
 import { WalReplayStatus } from '../src/tsdb/wal-replay-status.js';
 import { TimeSeriesDatabase } from '../src/tsdb/database.js';
+import { readNativeWal } from '../src/tsdb/prometheus-wal-replay.js';
 import {
   PrometheusWriteAheadLog,
   recoverPrometheusWalDirectory,
@@ -1114,6 +1115,91 @@ describe('Prometheus WAL framing', () => {
     const tombstone = Buffer.concat([Buffer.from([3]), bigEndian64(1), signedVarint(100), signedVarint(100)]);
     await writeFile(segmentPath, Buffer.concat([original, frameWalRecord(tombstone, 0)]));
     expect((await readPrometheusWriteAheadLog(directory)).replay).toEqual([]);
+
+    const compactReplay: Sample[] = [];
+    const compactResult = await readNativeWal(
+      directory,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      (entry) => compactReplay.push(entry),
+    );
+    expect(compactResult.replay).toEqual([]);
+    expect(compactReplay).toEqual([]);
+  });
+
+  test('replays compact WAL samples through the callback and yields at the batch boundary', async () => {
+    const directory = await temporaryDirectory();
+    const samples = Array.from({ length: 1_025 }, (_, index) =>
+      sample('compact_replay', index, index, { series: String(index) }),
+    );
+    await writePrometheusWriteAheadLog(directory, samples);
+
+    const replayed: Sample[] = [];
+    const result = await readNativeWal(
+      directory,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      (entry) => replayed.push(entry),
+    );
+
+    expect(result.replay).toEqual([]);
+    expect(replayed).toHaveLength(samples.length);
+    expect(replayed[0]).toMatchObject({ timestamp: 0, value: 0 });
+    expect(replayed.at(-1)).toMatchObject({ timestamp: 1_024, value: 1_024 });
+  });
+
+  test('falls back from invalid snapshots and rebuilds state before a damaged record', async () => {
+    const directory = await temporaryDirectory();
+    const stored = sample('replay_before_invalid_record', 100, 7);
+    await writePrometheusWriteAheadLog(directory, [stored]);
+    const segmentPath = join(directory, '00000000');
+    const original = await readFile(segmentPath);
+    const snapshot: MemorySnapshot = {
+      version: 1,
+      generation: 'replay-coverage',
+      segmentIndex: 0,
+      offset: original.length,
+      segmentChecksum: createHash('sha256').update(original).digest('hex'),
+      nextSeriesRef: '2',
+      series: [],
+      samples: [stored],
+      exemplars: [],
+      metadata: [],
+    };
+
+    const invalidSnapshotFallback = await readNativeWal(
+      directory, false, undefined, snapshot, 'replay-coverage',
+    );
+    expect(invalidSnapshotFallback.replay).toEqual([stored]);
+
+    await writeFile(
+      segmentPath,
+      Buffer.concat([original, frameWalRecord(Buffer.from([6, 1]), 0)]),
+    );
+    await expect(readNativeWal(directory, false)).rejects.toThrow();
+    const repairedWithoutSnapshot = await readNativeWal(directory, true);
+    expect(repairedWithoutSnapshot.replay).toEqual([stored]);
+    expect(repairedWithoutSnapshot.repair).toMatchObject({
+      size: original.length,
+      segmentIndex: 0,
+    });
+
+    const resumableSnapshot: MemorySnapshot = {
+      ...snapshot,
+      series: [{ ref: '1', labels: stored.labels }],
+    };
+    const repairedFromSnapshot = await readNativeWal(
+      directory, true, undefined, resumableSnapshot, 'replay-coverage',
+    );
+    expect(repairedFromSnapshot.replay).toEqual([stored]);
+    expect(repairedFromSnapshot.repair).toMatchObject({
+      size: original.length,
+      segmentIndex: 0,
+    });
   });
 
   test('rejects invalid compressed records and unsigned varints', async () => {

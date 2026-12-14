@@ -31,6 +31,7 @@ export type ListenAddress = Readonly<{
 export type PrometheusHttpServer = Server | Http2SecureServer;
 
 export const serverGroups = new WeakMap<PrometheusHttpServer, readonly PrometheusHttpServer[]>();
+export const serverStatusNotifications = new WeakMap<PrometheusHttpServer, StatusNotifications>();
 
 export type PrometheusHttpServerOptions = {
   agentMode?: boolean;
@@ -57,6 +58,7 @@ export type PrometheusHttpServerOptions = {
   remoteWriteManager?: RemoteWriteManager;
   remoteReadManager?: RemoteReadManager;
   otlpReceiver?: OtlpMetricsReceiver;
+  remoteReadMaxRequestBytes?: number;
   tracingManager?: PrometheusTracingManager;
   enableOtlpReceiver?: boolean;
   enableOtlpNativeDeltaIngestion?: boolean;
@@ -179,5 +181,6 @@ async function closeOneHttpServer(server: PrometheusHttpServer): Promise<void> {
 }
 
 export async function closeHttpServer(server: PrometheusHttpServer): Promise<void> {
+  serverStatusNotifications.get(server)?.close();
   await closeOneHttpServer(server);
 }

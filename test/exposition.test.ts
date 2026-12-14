@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   convertClassicHistogramsToNHCB,
+  convertClassicHistogramsToNHCBAsync,
   createScrapeAcceptHeader,
   encodeOpenMetrics2,
   parseFederationMatcherSets,
@@ -154,7 +155,10 @@ describe('Prometheus text exposition', () => {
       { text: 'U__name_D800 1', options: { metricNameEscapingScheme: 'values' }, message: 'Invalid values-escaped name' },
       { text: 'metric{label=bare} 1', message: 'Expected a quoted string' },
       { text: 'metric{label="bad\\', message: 'Unsupported escape sequence' },
-      { text: 'metric{label="line\rcarriage"} 1', message: 'Line breaks must be escaped' },
+      {
+        text: String.raw`metric{label="line\rcarriage"} 1`,
+        message: 'Unsupported escape sequence',
+      },
       { text: 'metric', message: 'Expected a sample value' },
       { text: '{=} 1', message: 'Expected a name' },
       { text: 'metric{label "value"} 1', message: 'Expected \'=\' after label' },
@@ -1172,6 +1176,121 @@ describe('OpenMetrics 2 exposition', () => {
 });
 
 describe('histogram conversion and federation', () => {
+  test('converts classic histogram groups cooperatively and updates related series references', async () => {
+    const parsed = {
+      samples: [
+        float('duration_bucket', 1, { job: 'api', le: '0.5' }),
+        float('duration_bucket', 3, { job: 'api', le: '+Inf' }),
+        float('duration_sum', 2, { job: 'api' }),
+        float('duration_count', 3, { job: 'api' }),
+      ],
+      exemplars: [
+        createExemplar({
+          seriesLabels: normalizeLabels([
+            { name: '__name__', value: 'duration_bucket' },
+            { name: 'job', value: 'api' },
+            { name: 'le', value: '+Inf' },
+          ]),
+          labels: [{ name: 'trace_id', value: 'classic' }],
+          value: 1,
+          timestamp,
+        }),
+      ],
+      metadata: [
+        createMetricMetadata({
+          metricFamilyName: 'duration',
+          type: 'histogram',
+          help: '',
+          unit: '',
+        }),
+      ],
+      explicitTimestampSeries: [
+        labelsFingerprint(
+          normalizeLabels([
+            { name: '__name__', value: 'duration_bucket' },
+            { name: 'job', value: 'api' },
+            { name: 'le', value: '+Inf' },
+          ]),
+        ),
+      ],
+    };
+    const converted = await convertClassicHistogramsToNHCBAsync(parsed, {
+      keepClassicHistograms: false,
+    });
+    expect(converted.samples).toHaveLength(1);
+    expect(converted.samples[0]).toMatchObject({ kind: 'histogram' });
+    expect(converted.samples[0]?.labels).toContainEqual({
+      name: '__name__',
+      value: 'duration',
+    });
+    expect(converted.exemplars[0]?.seriesLabels).toEqual(
+      converted.samples[0]?.labels,
+    );
+    expect(converted.explicitTimestampSeries).toContain(
+      labelsFingerprint(converted.samples[0]!.labels),
+    );
+
+    const kept = await convertClassicHistogramsToNHCBAsync(parsed, {
+      keepClassicHistograms: true,
+    });
+    expect(kept.samples).toHaveLength(parsed.samples.length + 1);
+    expect(kept.samples).toContain(parsed.samples[0]);
+
+    const nativeDuplicate = createNativeHistogramSample({
+      labels: normalizeLabels([
+        { name: '__name__', value: 'duration' },
+        { name: 'job', value: 'api' },
+      ]),
+      timestamp,
+      histogram: histogram.histogram,
+    });
+    const duplicate = await convertClassicHistogramsToNHCBAsync({
+      ...parsed,
+      samples: [...parsed.samples, nativeDuplicate],
+    }, { keepClassicHistograms: false });
+    expect(duplicate.samples).toEqual([...parsed.samples, nativeDuplicate]);
+  });
+
+  test('keeps unrelated samples and checks cancellation at cooperative checkpoints', async () => {
+    const samples = [float('unrelated_metric', 1)];
+    const parsed = {
+      samples,
+      exemplars: [],
+      metadata: [] as ReturnType<typeof createMetricMetadata>[],
+    };
+    const unchanged = await convertClassicHistogramsToNHCBAsync(parsed, {
+      keepClassicHistograms: false,
+    });
+    expect(unchanged.samples).toBe(samples);
+
+    const controller = new AbortController();
+    controller.abort(new Error('conversion cancelled'));
+    await expect(
+      convertClassicHistogramsToNHCBAsync(
+        parsed,
+        { keepClassicHistograms: false },
+        controller.signal,
+      ),
+    ).rejects.toThrow('conversion cancelled');
+
+    const explicitTimestampSeries = Array.from(
+      { length: 1_024 },
+      (_, index) => `series-${index}`,
+    );
+    const pending = convertClassicHistogramsToNHCBAsync({
+      samples: [], exemplars: [], metadata: [], explicitTimestampSeries,
+    }, { keepClassicHistograms: false });
+    const checkpointAbort = new AbortController();
+    const aborting = convertClassicHistogramsToNHCBAsync({
+      samples: [], exemplars: [], metadata: [], explicitTimestampSeries,
+    }, { keepClassicHistograms: false }, checkpointAbort.signal);
+    setImmediate(() =>
+      checkpointAbort.abort(new Error('checkpoint cancelled')),
+    );
+    await expect(aborting).rejects.toThrow('checkpoint cancelled');
+    await expect(pending).resolves.toMatchObject({ explicitTimestampSeries });
+  });
+
   test('converts classic histogram components into native custom buckets', () => {
     const parsed = {
       samples: [

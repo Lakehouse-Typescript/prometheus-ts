@@ -40,8 +40,6 @@ export const durationPrecedence: Readonly<Record<string, number>> = {
 };
 
 export const reservedMetricNames = new Set(['bool', 'group_left', 'group_right', 'ignoring', 'on']);
-export const legacyUnquotedLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
-export const utf8UnquotedLabelName = /^[\p{L}_][\p{L}0-9_.]*$/u;
 
 export type PromQLParserOptions = Readonly<{
   allowUnquotedUTF8Names?: boolean;

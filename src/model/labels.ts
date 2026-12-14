@@ -16,11 +16,13 @@ export type LabelMatcher = Readonly<{
   value: string;
 }>;
 
-// oxlint-disable-next-line no-control-regex -- Prometheus labels reject ASCII control characters.
-const controlCharacters = /[\u0000-\u001f\u007f]/u;
 const legacyMetricName = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/u;
 const legacyLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
-const normalizedLabelSets = new WeakSet<readonly Label[]>();
+const normalizedLabelSets = new WeakMap<
+  readonly Label[],
+  MetricNameValidationScheme
+>();
+const immutableLabelSets = new WeakSet<readonly Label[]>();
 const normalizedLabelFingerprints = new WeakMap<readonly Label[], string>();
 
 function isWellFormedUnicode(value: string): boolean {
@@ -38,7 +40,7 @@ function isWellFormedUnicode(value: string): boolean {
 }
 
 function isValidQuotedName(name: string): boolean {
-  return name.length > 0 && !controlCharacters.test(name) && isWellFormedUnicode(name);
+  return name.length > 0 && isWellFormedUnicode(name);
 }
 
 export function validateMetricName(name: string, scheme: MetricNameValidationScheme = 'utf8'): void {
@@ -62,7 +64,9 @@ export function validateLabelNames(
 ): void {
   for (const { name, value } of labels) {
     validateLabelName(name, scheme);
-    if (!isWellFormedUnicode(value)) {throw new TypeError(`Invalid value for label ${JSON.stringify(name)}`);}
+    if (typeof value !== 'string' || !isWellFormedUnicode(value)) {
+      throw new TypeError(`Invalid value for label ${JSON.stringify(name)}`);
+    }
     if (name === '__name__') {validateMetricName(value, scheme);}
   }
 }
@@ -71,11 +75,11 @@ export function normalizeLabels(
   labels: readonly Label[],
   scheme: MetricNameValidationScheme = 'utf8',
 ): readonly Label[] {
-  if (normalizedLabelSets.has(labels)) {return labels;}
+  if (normalizedLabelSets.get(labels) === scheme) {return labels;}
   const names = new Set<string>();
   const normalized = labels.map(({ name, value }) => {
     validateLabelName(name, scheme);
-    if (typeof value !== 'string' || !isWellFormedUnicode(value) || controlCharacters.test(value.replaceAll('\n', ''))) {
+    if (typeof value !== 'string' || !isWellFormedUnicode(value)) {
       throw new TypeError(`Invalid value for label ${JSON.stringify(name)}`);
     }
     if (names.has(name)) {throw new TypeError(`Duplicate label name: ${JSON.stringify(name)}`);}
@@ -84,16 +88,17 @@ export function normalizeLabels(
   });
   normalized.sort((left, right) => compareUtf8Strings(left.name, right.name));
   const result = Object.freeze(normalized);
-  normalizedLabelSets.add(result);
+  normalizedLabelSets.set(result, scheme);
+  immutableLabelSets.add(result);
   return result;
 }
 
 // Like Prometheus labels.WithoutEmpty: a label with an empty value is the same as an
-// absent label. A set whose labels are all empty is returned unchanged.
+// absent label.
 export function withoutEmptyLabels(labels: readonly Label[]): readonly Label[] {
   if (!labels.some(({ value }) => value === '')) {return labels;}
   const kept = labels.filter(({ value }) => value !== '');
-  return kept.length === 0 ? labels : normalizeLabels(kept);
+  return normalizeLabels(kept);
 }
 
 export function replaceLabel(
@@ -103,11 +108,11 @@ export function replaceLabel(
   scheme: MetricNameValidationScheme = 'utf8',
 ): readonly Label[] {
   validateLabelName(name, scheme);
-  if (typeof value !== 'string' || !isWellFormedUnicode(value) || controlCharacters.test(value.replaceAll('\n', ''))) {
+  if (typeof value !== 'string' || !isWellFormedUnicode(value)) {
     throw new TypeError(`Invalid value for label ${JSON.stringify(name)}`);
   }
   if (name === '__name__' && value !== '') {validateMetricName(value, scheme);}
-  if (!normalizedLabelSets.has(labels)) {
+  if (normalizedLabelSets.get(labels) !== scheme) {
     return normalizeLabels([
       ...labels.filter((label) => label.name !== name),
       ...(value === '' ? [] : [{ name, value }]),
@@ -128,7 +133,7 @@ export function replaceLabel(
   }
   if (value !== '' && !inserted) {result.push(Object.freeze({ name, value }));}
   const normalized = Object.freeze(result);
-  normalizedLabelSets.add(normalized);
+  normalizedLabelSets.set(normalized, scheme);
   return normalized;
 }
 
@@ -159,7 +164,13 @@ export function labelsToObject(labels: readonly Label[]): Record<string, string>
 
 export function labelsFingerprint(labels: readonly Label[]): string {
   if (labels.length === 0) {return '[]';}
-  if (normalizedLabelSets.has(labels)) {
+  let cacheable =
+    normalizedLabelSets.has(labels) || immutableLabelSets.has(labels);
+  if (!cacheable && Object.isFrozen(labels) && labels.every(Object.isFrozen)) {
+    immutableLabelSets.add(labels);
+    cacheable = true;
+  }
+  if (cacheable) {
     const cached = normalizedLabelFingerprints.get(labels);
     if (cached !== undefined) {return cached;}
     const fingerprint = JSON.stringify(labels.map(({ name, value }) => [name, value]));

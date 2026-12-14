@@ -78,19 +78,21 @@ matchingSeries(matchers: readonly LabelMatcher[], context?: QueryExecutionContex
   }
 
 *iterateMatchingSeries(matchers: readonly LabelMatcher[], context?: QueryExecutionContext): IterableIterator<HeadSeries> {
+    const seriesByKey = this.runtime.state.series;
+    const labelIndex = this.runtime.state.labelIndex;
     let candidates: Set<string> | undefined;
     for (const matcher of matchers) {
       context?.checkTimeout();
       if (matcher.operator !== '=' || matcher.value === '') {continue;}
-      const indexed = this.runtime.state.labelIndex.get(matcher.name)?.get(matcher.value);
+      const indexed = labelIndex.get(matcher.name)?.get(matcher.value);
       if (!indexed) {return [];}
       if (!candidates || indexed.size < candidates.size) {candidates = indexed;}
     }
-    const keys = candidates ?? this.runtime.state.series.keys();
+    const keys = candidates ?? seriesByKey.keys();
     for (const key of keys) {
       context?.checkTimeout();
-      const series = this.runtime.state.series.get(key)!;
-      if (matchesLabels(series.labels, matchers)) {yield series;}
+      const series = seriesByKey.get(key);
+      if (series && matchesLabels(series.labels, matchers)) {yield series;}
     }
   }
 
@@ -104,6 +106,8 @@ hasSampleInRange(series: MutableSeries, range: TimeRange): boolean {
   }
 
 *iterateSeriesLabels(matchers: readonly LabelMatcher[]): IterableIterator<readonly Label[]> {
+    const blocks = this.runtime.state.blocks;
+    const blockIndexes = this.runtime.state.blockIndexes;
     const seen = new Set<string>();
     for (const series of this.iterateMatchingSeries(matchers)) {
       const key = labelsFingerprint(series.labels);
@@ -111,8 +115,8 @@ hasSampleInRange(series: MutableSeries, range: TimeRange): boolean {
       seen.add(key);
       yield series.labels;
     }
-    for (const block of this.runtime.state.blocks) {
-      const index = this.runtime.state.blockIndexes.get(block.meta.ulid);
+    for (const block of blocks) {
+      const index = blockIndexes.get(block.meta.ulid);
       if (!index) {throw new Error(`Missing query index for TSDB block ${block.meta.ulid}`);}
       for (const series of index.series) {
         if (!matchesLabels(series.labels, matchers)) {continue;}

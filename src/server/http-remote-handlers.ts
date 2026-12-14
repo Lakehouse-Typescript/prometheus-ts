@@ -8,45 +8,50 @@ import {
   decodeRemoteReadRequest,
   encodeRemoteReadSamplesBodyAsync,
   iterateRemoteReadChunkFramesAsync,
-  MAX_REMOTE_WRITE_REQUEST_BYTES,
+  MAX_REMOTE_READ_REQUEST_BYTES,
   RemoteWritePayloadTooLargeError,
   RemoteWriteUnsupportedError,
   RemoteReadUnsupportedError,
   selectRemoteReadResponseType,
   type RemoteWriteV2Mode,
 } from '../remote/index.js';
-import { MAX_OTLP_REQUEST_BYTES, type OtlpMetricsReceiver, type OtlpEncoding } from '../otlp/index.js';
-import { closeOversizedRequestAfterResponse, sendText, writeResponseChunk } from './http-response.js';
-
-class RemoteWriteHttpError extends Error {
-  constructor(readonly statusCode: number, message: string) {
-    super(message);
-    this.name = 'RemoteWriteHttpError';
-  }
-}
-
-class RemoteReadHttpError extends Error {
-  constructor(readonly statusCode: number, message: string) {
-    super(message);
-    this.name = 'RemoteReadHttpError';
-  }
-}
-
-class OtlpHttpError extends Error {
-  constructor(readonly statusCode: number, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'OtlpHttpError';
-  }
-}
-
-class OtlpPayloadTooLargeError extends OtlpHttpError {
-  constructor(message: string) {
-    super(413, message);
-    this.name = 'OtlpPayloadTooLargeError';
-  }
-}
+import {
+  OtlpRequestError,
+  type OtlpMetricsReceiver,
+  type OtlpEncoding,
+} from '../otlp/receiver.js';
+import {
+  closeIncompleteRequestAfterResponse,
+  closeOversizedRequestAfterResponse,
+  sendText,
+  writeResponseChunk,
+} from './http-response.js';
+import { readRemoteReadBody } from './http-remote-read-body.js';
+import { readRemoteWriteBody } from './http-remote-write-body.js';
+import { log } from '../util/logger.js';
+import {
+  OtlpHttpError,
+  OtlpPayloadTooLargeError,
+  RemoteReadHttpError,
+  RemoteWriteHttpError,
+} from './http-remote-errors.js';
 
 type RemoteWriteNegotiation = Readonly<{ protocol: 'v1' } | { protocol: 'v2'; mode: RemoteWriteV2Mode }>;
+
+async function decodeRemoteWritePayload<T>(decode: () => Promise<T>): Promise<T> {
+  try {
+    return await decode();
+  } catch (error) {
+    if (
+      error instanceof SyntaxError
+      || error instanceof TypeError
+      || error instanceof RangeError
+    ) {
+      throw new RemoteWriteHttpError(400, error.message, { cause: error });
+    }
+    throw error;
+  }
+}
 
 const remoteWriteAccept = [
   'application/x-protobuf;proto=io.prometheus.write.v2.Request;mode=none',
@@ -116,43 +121,10 @@ function validateRemoteWriteHeaders(request: IncomingMessage): RemoteWriteNegoti
   return remoteWriteProtocol(proto, mode, version);
 }
 
-async function readRemoteWriteBody(request: IncomingMessage): Promise<Buffer> {
-  const contentLength = request.headers['content-length'];
-  if (contentLength !== undefined && Number(contentLength) > MAX_REMOTE_WRITE_REQUEST_BYTES) {
-    throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${MAX_REMOTE_WRITE_REQUEST_BYTES} bytes`);
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const part of request.iterator({ destroyOnReturn: false })) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
-    size += chunk.length;
-    if (size > MAX_REMOTE_WRITE_REQUEST_BYTES) {
-      throw new RemoteWritePayloadTooLargeError(`Remote write request exceeds ${MAX_REMOTE_WRITE_REQUEST_BYTES} bytes`);
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, size);
-}
-
-async function readRemoteReadBody(request: IncomingMessage): Promise<Buffer> {
-  const contentLength = request.headers['content-length'];
-  if (contentLength !== undefined && Number(contentLength) > MAX_REMOTE_WRITE_REQUEST_BYTES) {
-    throw new RemoteWritePayloadTooLargeError(`Remote read request exceeds ${MAX_REMOTE_WRITE_REQUEST_BYTES} bytes`);
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const part of request.iterator({ destroyOnReturn: false })) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
-    size += chunk.length;
-    if (size > MAX_REMOTE_WRITE_REQUEST_BYTES) {
-      throw new RemoteWritePayloadTooLargeError(`Remote read request exceeds ${MAX_REMOTE_WRITE_REQUEST_BYTES} bytes`);
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, size);
-}
-
-async function readOtlpBody(request: IncomingMessage): Promise<Buffer> {
+async function readOtlpBody(
+  request: IncomingMessage,
+  maxRequestBytes: number,
+): Promise<Buffer> {
   const contentEncoding = request.headers['content-encoding']?.toLowerCase().trim();
   if (contentEncoding !== undefined && contentEncoding !== '' && contentEncoding !== 'identity' && contentEncoding !== 'gzip') {
     request.resume();
@@ -163,30 +135,36 @@ async function readOtlpBody(request: IncomingMessage): Promise<Buffer> {
     request.resume();
     throw new OtlpHttpError(400, 'OTLP Content-Length must be a non-negative integer');
   }
-  if (contentLength !== undefined && Number(contentLength) > MAX_OTLP_REQUEST_BYTES) {
-    throw new OtlpPayloadTooLargeError(`OTLP request exceeds ${MAX_OTLP_REQUEST_BYTES} bytes`);
+  if (contentLength !== undefined && Number(contentLength) > maxRequestBytes) {
+    throw new OtlpPayloadTooLargeError(
+      `OTLP request exceeds ${maxRequestBytes} bytes`,
+    );
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const part of request.iterator({ destroyOnReturn: false })) {
     const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
     size += chunk.length;
-    if (size > MAX_OTLP_REQUEST_BYTES) {
-      throw new OtlpPayloadTooLargeError(`OTLP request exceeds ${MAX_OTLP_REQUEST_BYTES} bytes`);
+    if (size > maxRequestBytes) {
+      throw new OtlpPayloadTooLargeError(
+        `OTLP request exceeds ${maxRequestBytes} bytes`,
+      );
     }
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks, size);
   if (contentEncoding === undefined || contentEncoding === '' || contentEncoding === 'identity') {return body;}
   const decompressed = await new Promise<Buffer>((resolve, reject) => {
-    gunzip(body, { maxOutputLength: MAX_OTLP_REQUEST_BYTES }, (error, result) => {
+    gunzip(body, { maxOutputLength: maxRequestBytes }, (error, result) => {
       if (error) {reject(error);}
       else {resolve(result);}
     });
   }).catch((error: unknown) => {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
-      throw new OtlpPayloadTooLargeError(`OTLP request exceeds ${MAX_OTLP_REQUEST_BYTES} bytes`);
+      throw new OtlpPayloadTooLargeError(
+        `OTLP request exceeds ${maxRequestBytes} bytes`,
+      );
     }
     throw new OtlpHttpError(400, 'OTLP gzip body could not be decompressed', { cause: error });
   });
@@ -203,10 +181,19 @@ function acceptsGzip(header: string | undefined): boolean {
     if (!coding) {continue;}
     let quality = 1;
     for (const parameter of parameters) {
-      const [name, rawValue] = parameter.trim().split('=', 2);
+      const rawParameter = parameter.trim();
+      const separator = rawParameter.indexOf('=');
+      const name = separator === -1
+        ? rawParameter
+        : rawParameter.slice(0, separator);
+      const rawValue = separator === -1
+        ? undefined
+        : rawParameter.slice(separator + 1);
       if (name?.trim().toLowerCase() !== 'q') {continue;}
       const value = rawValue?.trim();
-      quality = value && /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/u.test(value) ? Number(value) : 0;
+      quality = value && /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/u.test(value)
+        ? Number(value)
+        : 0;
       break;
     }
     if (coding === 'gzip') {gzipQuality = quality;}
@@ -286,10 +273,12 @@ export async function handleOtlpMetrics(
   config: PrometheusConfig,
 ): Promise<void> {
   if (!enabled || !receiver) {
+    closeIncompleteRequestAfterResponse(request, response);
     await writeOtlpFailure(response, 404, 'OTLP metrics receiver is disabled. Enable --web.enable-otlp-receiver to accept requests.');
     return;
   }
   if (request.method !== 'POST') {
+    closeIncompleteRequestAfterResponse(request, response);
     response.setHeader('allow', 'POST');
     await writeOtlpFailure(response, 405, 'OTLP metrics requests use POST');
     return;
@@ -305,28 +294,47 @@ export async function handleOtlpMetrics(
     protocolHeaderValid = false;
   }
   if (!protocolHeaderValid) {
-    request.resume();
+    closeIncompleteRequestAfterResponse(request, response);
     await writeOtlpFailure(response, 415, 'Content-Type must be application/x-protobuf or application/json');
     return;
   }
   try {
-    const body = await readOtlpBody(request);
+    const body = await readOtlpBody(request, receiver.maxRequestBytes);
     const result = await receiver.ingest(body, encoding, config.otlp);
     const errorMessage = result.warnings.join('; ');
     const payload = encodeOtlpResponse(encoding, result.rejectedDataPoints, errorMessage);
     await writeOtlpBody(response, payload, encoding, acceptsGzip(request.headers['accept-encoding']));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (error instanceof OtlpPayloadTooLargeError) {closeOversizedRequestAfterResponse(request, response);}
+    if (error instanceof OtlpPayloadTooLargeError) {
+      closeOversizedRequestAfterResponse(request, response);
+    } else {
+      closeIncompleteRequestAfterResponse(request, response);
+    }
     let statusCode = 500;
     if (error instanceof OtlpHttpError) {
       statusCode = error.statusCode;
-    } else if (error instanceof RangeError && message.includes('exceeds')) {
-      statusCode = 413;
-    } else if (error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError) {
+    } else if (
+      error instanceof OtlpRequestError
+      || error instanceof DuplicateSampleError
+      || error instanceof OutOfOrderSampleError
+    ) {
       statusCode = 400;
     }
-    await writeOtlpFailure(response, statusCode, message);
+    if (statusCode >= 500) {
+      const errorName = error instanceof Error ? error.name : typeof error;
+      log(
+        'error',
+        `Unhandled OTLP metrics failure: ${request.method ?? 'UNKNOWN'} `
+        + '/api/v1/otlp/v1/metrics '
+        + `(${errorName})`,
+      );
+    }
+    await writeOtlpFailure(
+      response,
+      statusCode,
+      statusCode >= 500 ? 'Internal server error' : message,
+    );
   }
 }
 
@@ -334,8 +342,9 @@ function validateRemoteReadHeaders(request: IncomingMessage): void {
   if (request.headers['content-encoding']?.toLowerCase().trim() !== 'snappy') {
     throw new RemoteReadHttpError(415, 'Content-Encoding must be snappy');
   }
-  const contentType = request.headers['content-type']?.toLowerCase() ?? '';
-  if (!contentType.startsWith('application/x-protobuf')) {
+  const contentType = request.headers['content-type'] ?? '';
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase();
+  if (mediaType !== 'application/x-protobuf') {
     throw new RemoteReadHttpError(415, 'Content-Type must be application/x-protobuf');
   }
   const rawVersion = request.headers['x-prometheus-remote-read-version'];
@@ -389,7 +398,6 @@ function remoteReadErrorStatus(error: unknown): number {
   if (error instanceof RemoteReadHttpError) {return error.statusCode;}
   if (error instanceof RemoteReadUnsupportedError) {return 415;}
   if (error instanceof RemoteWritePayloadTooLargeError) {return 413;}
-  if (error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError) {return 400;}
   return 500;
 }
 
@@ -400,12 +408,28 @@ async function handleRemoteReadError(
   error: unknown,
 ): Promise<void> {
   if (signal.aborted || response.destroyed) {return;}
+  const statusCode = remoteReadErrorStatus(error);
+  if (statusCode >= 500) {
+    const errorName = error instanceof Error ? error.name : typeof error;
+    log(
+      'error',
+      `Unhandled remote read failure: ${request.method ?? 'UNKNOWN'} `
+      + `/api/v1/read (${errorName})`,
+    );
+  }
   if (response.headersSent) {
     response.destroy(error instanceof Error ? error : undefined);
     return;
   }
-  if (error instanceof RemoteWritePayloadTooLargeError) {closeOversizedRequestAfterResponse(request, response);}
-  sendText(response, remoteReadErrorStatus(error), `${error instanceof Error ? error.message : String(error)}\n`);
+  if (error instanceof RemoteWritePayloadTooLargeError) {
+    closeOversizedRequestAfterResponse(request, response);
+  } else {
+    closeIncompleteRequestAfterResponse(request, response);
+  }
+  const message = statusCode >= 500
+    ? 'Internal server error'
+    : error instanceof Error ? error.message : String(error);
+  sendText(response, statusCode, `${message}\n`);
 }
 
 export async function handleRemoteRead(
@@ -414,15 +438,35 @@ export async function handleRemoteRead(
   database: TimeSeriesDatabase,
   externalLabels: Readonly<Record<string, string>>,
   requestSignal: AbortSignal,
+  maxRequestBytes = MAX_REMOTE_READ_REQUEST_BYTES,
 ): Promise<void> {
   if (request.method !== 'POST') {
+    closeIncompleteRequestAfterResponse(request, response);
     response.writeHead(405, { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' });
     response.end('Method not allowed\n');
     return;
   }
   try {
     validateRemoteReadHeaders(request);
-    const decoded = decodeRemoteReadRequest(await readRemoteReadBody(request));
+    if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
+      throw new RangeError(
+        'Remote read request limit must be a positive safe integer',
+      );
+    }
+    const body = await readRemoteReadBody(request, maxRequestBytes);
+    let decoded: ReturnType<typeof decodeRemoteReadRequest>;
+    try {
+      decoded = decodeRemoteReadRequest(body, maxRequestBytes);
+    } catch (error) {
+      if (
+        error instanceof SyntaxError
+        || error instanceof TypeError
+        || error instanceof RangeError
+      ) {
+        throw new RemoteReadHttpError(400, error.message, { cause: error });
+      }
+      throw error;
+    }
     if (requestSignal.aborted) {return;}
     await sendRemoteReadResponse(response, database, decoded, externalLabels, requestSignal);
   } catch (error) {
@@ -438,10 +482,12 @@ export async function handleRemoteWrite(
   enableTypeAndUnitLabels: boolean,
 ): Promise<void> {
   if (!enabled) {
+    closeIncompleteRequestAfterResponse(request, response);
     sendText(response, 404, 'Remote write receiver is disabled. Enable --web.enable-remote-write-receiver to accept writes.\n');
     return;
   }
   if (request.method !== 'POST') {
+    closeIncompleteRequestAfterResponse(request, response);
     response.writeHead(405, { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' });
     response.end('Method not allowed\n');
     return;
@@ -456,11 +502,13 @@ export async function handleRemoteWrite(
     negotiation = validateRemoteWriteHeaders(request);
     const body = await readRemoteWriteBody(request);
     if (negotiation.protocol === 'v2') {
-      const decoded = await decodeRemoteWriteV2Async(
-        body,
-        negotiation.mode,
-        enableTypeAndUnitLabels,
-        checkRequestActive,
+      const decoded = await decodeRemoteWritePayload(
+        () => decodeRemoteWriteV2Async(
+          body,
+          negotiation.mode,
+          enableTypeAndUnitLabels,
+          checkRequestActive,
+        ),
       );
       checkRequestActive();
       const exemplarsWritten = await database.appendWithData(decoded.samples, decoded.exemplars, decoded.metadata);
@@ -472,14 +520,24 @@ export async function handleRemoteWrite(
       });
       response.end();
     } else {
-      const decoded = await decodeRemoteWriteV1RequestAsync(body, checkRequestActive);
+      const decoded = await decodeRemoteWritePayload(
+        () => decodeRemoteWriteV1RequestAsync(body, checkRequestActive),
+      );
       checkRequestActive();
-      await database.appendWithData(decoded.samples, decoded.exemplars, decoded.metadata);
+      await database.appendWithData(
+        [...decoded.samples, ...decoded.histograms],
+        decoded.exemplars,
+        decoded.metadata,
+      );
       sendText(response, 200, '');
     }
   } catch (error) {
     if (request.aborted || response.destroyed) {return;}
-    if (error instanceof RemoteWritePayloadTooLargeError) {closeOversizedRequestAfterResponse(request, response);}
+    if (error instanceof RemoteWritePayloadTooLargeError) {
+      closeOversizedRequestAfterResponse(request, response);
+    } else {
+      closeIncompleteRequestAfterResponse(request, response);
+    }
     let statusCode = 500;
     if (error instanceof RemoteWriteHttpError) {
       statusCode = error.statusCode;
@@ -487,11 +545,23 @@ export async function handleRemoteWrite(
       statusCode = 415;
     } else if (error instanceof RemoteWritePayloadTooLargeError) {
       statusCode = 413;
-    } else if (error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError
-      || error instanceof DuplicateSampleError || error instanceof OutOfOrderSampleError) {
+    } else if (
+      error instanceof DuplicateSampleError || error instanceof OutOfOrderSampleError
+    ) {
       statusCode = 400;
     }
-    const message = `${error instanceof Error ? error.message : String(error)}\n`;
+    if (statusCode >= 500) {
+      const errorName = error instanceof Error ? error.name : typeof error;
+      log(
+        'error',
+        `Unhandled remote write failure: ${request.method ?? 'UNKNOWN'} `
+        + `/api/v1/write (${errorName})`,
+      );
+    }
+    const detail = statusCode >= 500
+      ? 'Internal server error'
+      : error instanceof Error ? error.message : String(error);
+    const message = `${detail}\n`;
     const headers: Record<string, string> = {
       'content-type': 'text/plain; charset=utf-8',
       'content-length': String(Buffer.byteLength(message)),

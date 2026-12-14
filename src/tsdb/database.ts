@@ -12,6 +12,7 @@ import { headSampleStoreIndexes } from './database/bounded-set.js';
 import { composeDatabaseRuntime } from './database/composition.js';
 import type { DatabaseRuntime } from './database/runtime.js';
 import { DatabaseState } from './database/state.js';
+import { recoverPendingCompactionWalReplacement } from './database/services/storage-state.js';
 
 export { DEFAULT_BLOCK_DURATION_MS, DEFAULT_RETENTION_DURATION_MS, DEFAULT_MAX_EXEMPLARS, AGENT_WAL_BUCKET_DURATION_MS } from './database/early.js';
 export { OutOfOrderSampleError, DuplicateSampleError } from './database/options.js';
@@ -128,11 +129,13 @@ function createWalOpenOptions(
 
 async function openWalWithLocks(
   walPath: string,
+  blockDirectory: string,
   options: TimeSeriesDatabaseOptions,
   storageLocks: readonly StorageLock[],
   walOptions: ReturnType<typeof createWalOpenOptions>,
 ): Promise<OpenedWal> {
   try {
+    await recoverPendingCompactionWalReplacement(blockDirectory, walPath);
     return await WriteAheadLog.open(walPath, options.walReplayStatus, walOptions);
   } catch (error) {
     const cleanupErrors = await releaseStorageLocks(storageLocks);
@@ -171,6 +174,7 @@ export class TimeSeriesDatabase implements Storage {
     const replaySampleStore = normalized.agentMode ? undefined : new HeadSampleStore();
     const wal = await openWalWithLocks(
       join(options.directory, 'wal'),
+      blockDirectory,
       options,
       storageLocks,
       createWalOpenOptions(options, normalized.agentMode, replaySampleStore),

@@ -25,6 +25,7 @@ export {
   encodeRemoteReadSamplesResponseAsync,
   iterateRemoteReadChunkFrames,
   iterateRemoteReadChunkFramesAsync,
+  MAX_REMOTE_READ_REQUEST_BYTES,
   MAX_REMOTE_READ_RESPONSE_BYTES,
   RemoteReadUnsupportedError,
   selectRemoteReadResponseType,

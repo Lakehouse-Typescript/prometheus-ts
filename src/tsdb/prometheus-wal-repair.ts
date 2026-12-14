@@ -183,7 +183,10 @@ export async function replacePrometheusWalDirectory(directory: string, stage: st
   }
 }
 
-export async function recoverPrometheusWalDirectory(directory: string): Promise<void> {
+export async function recoverPrometheusWalDirectory(
+  directory: string,
+  options: Readonly<{ preserveStages?: boolean }> = {},
+): Promise<void> {
   const parent = dirname(directory);
   const name = basename(directory);
   let entries;
@@ -208,7 +211,43 @@ export async function recoverPrometheusWalDirectory(directory: string): Promise<
     exists = true;
   }
   const cleanup = entries.filter((entry) => entry.isDirectory()
-    && (entry.name.startsWith(name + '.stage-') || (exists && entry.name.startsWith(name + '.backup-'))));
+    && ((!options.preserveStages && entry.name.startsWith(name + '.stage-'))
+      || (exists && entry.name.startsWith(name + '.backup-'))));
   await Promise.all(cleanup.map((entry) => rm(join(parent, entry.name), { recursive: true, force: true })));
   if (cleanup.length > 0) {await syncDirectory(parent);}
+}
+
+export async function recoverCommittedPrometheusWalReplacement(
+  directory: string,
+  stageName: string,
+): Promise<void> {
+  const stagePrefix = basename(directory) + '.stage-';
+  const stageId = stageName.startsWith(stagePrefix) ? stageName.slice(stagePrefix.length) : '';
+  if (basename(stageName) !== stageName
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(stageId)) {
+    throw new TypeError('The TSDB compaction journal contains an invalid WAL replacement stage');
+  }
+  const stage = join(dirname(directory), stageName);
+  let stageExists = true;
+  try {
+    const stageStat = await stat(stage);
+    if (!stageStat.isDirectory()) {throw new TypeError('The committed WAL replacement stage is not a directory');}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error;}
+    stageExists = false;
+  }
+  if (stageExists) {
+    await replacePrometheusWalDirectory(directory, stage);
+    return;
+  }
+  try {
+    const destination = await stat(directory);
+    if (!destination.isDirectory()) {throw new TypeError('The active WAL path is not a directory');}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error('The committed WAL replacement stage and active WAL are both missing', { cause: error });
+    }
+    throw error;
+  }
+  await recoverPrometheusWalDirectory(directory);
 }

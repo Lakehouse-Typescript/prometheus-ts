@@ -38,9 +38,11 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     while (!signal.aborted) {
       const start = Date.now();
       const cycle = await this.scrapeTarget(target, signal);
+      if (signal.aborted) {return;}
       const end = Date.now();
       const succeeded = cycle.errorText === undefined;
-      const errorText = await this.recordScrapeCycle(target, cycle, start, end, succeeded);
+      const errorText = await this.recordScrapeCycle(target, cycle, start, end, succeeded, signal);
+      if (signal.aborted) {return;}
       if (errorText !== undefined) {
         this.scrapeFailureLog.log(this.scrapeFailureLogPath(target.job), {
           time: new Date(end).toISOString(),
@@ -110,12 +112,16 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     start: number,
     end: number,
     succeeded: boolean,
+    signal: AbortSignal,
   ): Promise<string | undefined> {
     const previous = this.previousSamples.get(target.id) ?? new Map<string, Sample>();
     const seriesAdded = await this.countSeriesAdded(cycle.samples, previous, succeeded);
+    if (signal.aborted) {return undefined;}
     const generated = this.generatedScrapeSamples(target, cycle, start, end, seriesAdded);
     const current = await this.currentScrapeSamples(cycle.samples, generated);
+    if (signal.aborted) {return undefined;}
     const stale = await this.staleScrapeSamples(target, current, previous, end);
+    if (signal.aborted) {return undefined;}
     try {
       await this.appendScrapeSamples(cycle, stale, generated);
       this.previousSamples.set(target.id, current);

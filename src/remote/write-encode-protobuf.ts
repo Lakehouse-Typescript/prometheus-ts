@@ -4,6 +4,26 @@ import { metricTypeToNumber, type MetricMetadata } from '../model/metadata.js';
 import { isNativeHistogramSample, type Sample } from '../model/sample.js';
 import { metadataForOutgoingSeries, metadataForSeriesName, matchingMetadataForOutgoingSeries, nativeHistogramMetadataTypes } from './write-encode-metadata.js';
 import type { EncodedRemoteWriteRequest, RemoteWriteAppend } from './write-encode.js';
+import { decodeRemoteWriteV1RequestAsync, decompressSnappyBlockAsync } from './write-v1.js';
+import {
+  assertRemoteWriteRequestSize,
+  MAX_REMOTE_WRITE_DECOMPRESSED_BYTES,
+  snappyBlockDecompressedLength,
+} from './write-v1-snappy.js';
+import { readExemplarAsync, readRequestAsync } from './write-v2-wire-series.js';
+import { maxSamplesPerRequest, maxSeriesPerRequest, maxSymbolsPerRequest } from './write-v2-types.js';
+import { maxLabelsPerRequest } from './write-limits.js';
+
+type EncodedRemoteWriteBatchInput = Readonly<{
+  body: Buffer;
+  samples: number;
+  histograms: number;
+  exemplars: number;
+  minTimestamp?: number;
+  maxTimestamp?: number;
+  protobufMessage: 'prometheus.WriteRequest' | 'io.prometheus.write.v2.Request';
+  mode: 'none' | 'stateless' | 'stateless-st';
+}>;
 
 type OutgoingSeries = {
   labels: readonly Label[];
@@ -155,6 +175,176 @@ function snappyLiteralBlock(bytes: Buffer): Buffer {
     offset += length;
   }
   return Buffer.concat(output);
+}
+
+class RemoteWriteBatchLimitError extends Error {}
+
+function mergedTimeRange(
+  encoded: EncodedRemoteWriteRequest,
+  requests: readonly EncodedRemoteWriteBatchInput[],
+): EncodedRemoteWriteRequest {
+  let minTimestamp: number | undefined;
+  let maxTimestamp: number | undefined;
+  for (const request of requests) {
+    if (request.minTimestamp !== undefined) {
+      minTimestamp = minTimestamp === undefined ? request.minTimestamp : Math.min(minTimestamp, request.minTimestamp);
+    }
+    if (request.maxTimestamp !== undefined) {
+      maxTimestamp = maxTimestamp === undefined ? request.maxTimestamp : Math.max(maxTimestamp, request.maxTimestamp);
+    }
+  }
+  return Object.freeze({
+    ...encoded,
+    ...(minTimestamp === undefined ? {} : { minTimestamp }),
+    ...(maxTimestamp === undefined ? {} : { maxTimestamp }),
+  });
+}
+
+function rawV2ExemplarMessage(labelRefs: readonly number[], timestamp: number, value: number): Buffer {
+  return Buffer.concat([
+    packedVarints(1, labelRefs.map(BigInt)),
+    doubleField(2, value),
+    varintField(3, timestamp),
+  ]);
+}
+
+async function mergeRemoteWriteV2Requests(
+  requests: readonly EncodedRemoteWriteBatchInput[],
+  decompressedBytes: readonly number[],
+  checkTimeout?: () => void,
+): Promise<EncodedRemoteWriteRequest | undefined> {
+  const symbolTable = [''];
+  const symbolRefs = new Map([['', 0]]);
+  const symbol = (value: string): number => {
+    const previous = symbolRefs.get(value);
+    if (previous !== undefined) {return previous;}
+    if (symbolTable.length >= maxSymbolsPerRequest) {throw new RemoteWriteBatchLimitError();}
+    const reference = symbolTable.length;
+    symbolTable.push(value);
+    symbolRefs.set(value, reference);
+    return reference;
+  };
+  const remapReferences = (references: readonly number[], sourceSymbols: readonly string[]): number[] => references.map((reference) => {
+    const value = sourceSymbols[reference];
+    if (value === undefined) {throw new RangeError('Remote write v2 label reference is outside the symbol table');}
+    return symbol(value);
+  });
+  const encodedSeries: Buffer[] = [];
+  let itemCount = 0;
+  let sampleCount = 0;
+  let histogramCount = 0;
+  let exemplarCount = 0;
+  let labelCount = 0;
+  try {
+    for (const [index, request] of requests.entries()) {
+      assertRemoteWriteRequestSize(request.body);
+      const source = await readRequestAsync(
+        await decompressSnappyBlockAsync(request.body, checkTimeout, decompressedBytes[index]!),
+        checkTimeout,
+      );
+      labelCount += source.labelCount;
+      if (labelCount > maxLabelsPerRequest) {return undefined;}
+      if (encodedSeries.length + source.series.length > maxSeriesPerRequest) {return undefined;}
+      for (const series of source.series) {
+        itemCount += series.samples.length + series.histograms.length + series.exemplars.length;
+        if (itemCount > maxSamplesPerRequest) {return undefined;}
+        sampleCount += series.samples.length;
+        histogramCount += series.histograms.length;
+        exemplarCount += series.exemplars.length;
+        const parts: Buffer[] = [packedVarints(1, remapReferences(series.labelRefs, source.symbols).map(BigInt))];
+        for (const sample of series.samples) {parts.push(bytesField(2, sample));}
+        for (const histogram of series.histograms) {parts.push(bytesField(3, histogram));}
+        for (const encodedExemplar of series.exemplars) {
+          const exemplar = await readExemplarAsync(encodedExemplar, checkTimeout);
+          parts.push(bytesField(4, rawV2ExemplarMessage(
+            remapReferences(exemplar.labelRefs, source.symbols),
+            exemplar.timestamp,
+            exemplar.value,
+          )));
+        }
+        if (series.metadata) {
+          const metadataParts: Buffer[] = [];
+          if (series.metadata.type !== undefined) {metadataParts.push(varintField(1, series.metadata.type));}
+          const help = source.symbols[series.metadata.helpRef];
+          const unit = source.symbols[series.metadata.unitRef];
+          if (help === undefined || unit === undefined) {
+            throw new RangeError('Remote write v2 metadata symbol reference is outside the symbol table');
+          }
+          metadataParts.push(
+            varintField(3, symbol(help)),
+            varintField(4, symbol(unit)),
+          );
+          parts.push(bytesField(5, Buffer.concat(metadataParts)));
+        }
+        encodedSeries.push(bytesField(5, Buffer.concat(parts)));
+      }
+    }
+    const request = [
+      ...symbolTable.map((value) => stringField(4, value)),
+      ...encodedSeries,
+    ];
+    const body = snappyLiteralBlock(Buffer.concat(request));
+    assertRemoteWriteRequestSize(body);
+    return mergedTimeRange(Object.freeze({
+      body,
+      samples: sampleCount,
+      histograms: histogramCount,
+      exemplars: exemplarCount,
+    }), requests);
+  } catch (error) {
+    if (error instanceof RemoteWriteBatchLimitError) {return undefined;}
+    throw error;
+  }
+}
+
+export async function mergeRemoteWriteRequests(
+  requests: readonly EncodedRemoteWriteBatchInput[],
+  checkTimeout?: () => void,
+  maxDecompressedBytes = MAX_REMOTE_WRITE_DECOMPRESSED_BYTES,
+): Promise<EncodedRemoteWriteRequest | undefined> {
+  if (requests.length < 2) {return undefined;}
+  const first = requests[0]!;
+  if (requests.some((request) => request.protobufMessage !== first.protobufMessage || request.mode !== first.mode)) {
+    return undefined;
+  }
+  if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 0) {
+    throw new RangeError('Remote write merge decompression limit must be a non-negative safe integer');
+  }
+  const decompressedBytes: number[] = [];
+  let remainingDecompressedBytes = maxDecompressedBytes;
+  for (const request of requests) {
+    const length = snappyBlockDecompressedLength(request.body, remainingDecompressedBytes);
+    decompressedBytes.push(length);
+    remainingDecompressedBytes -= length;
+  }
+  if (first.protobufMessage === 'io.prometheus.write.v2.Request') {
+    return mergeRemoteWriteV2Requests(requests, decompressedBytes, checkTimeout);
+  }
+  let itemCount = 0;
+  const samples: Sample[] = [];
+  const exemplars: Exemplar[] = [];
+  const metadata: MetricMetadata[] = [];
+  for (const [index, request] of requests.entries()) {
+    itemCount += request.samples + request.histograms + request.exemplars;
+    if (itemCount > maxSamplesPerRequest) {return undefined;}
+    const decoded = await decodeRemoteWriteV1RequestAsync(
+      request.body,
+      checkTimeout,
+      decompressedBytes[index]!,
+    );
+    samples.push(...decoded.samples, ...decoded.histograms);
+    exemplars.push(...decoded.exemplars);
+    metadata.push(...decoded.metadata);
+  }
+  const groups = outgoingSeries({ samples, exemplars, metadata });
+  const labelCount = groups.reduce((total, group) => total + group.labels.length, 0)
+    + exemplars.reduce((total, exemplar) => total + exemplar.labels.length, 0);
+  if (groups.length > maxSeriesPerRequest || labelCount > maxLabelsPerRequest || metadata.length > 100_000) {
+    return undefined;
+  }
+  const encoded = encodeV1({ samples, exemplars, metadata });
+  assertRemoteWriteRequestSize(encoded.body);
+  return mergedTimeRange(encoded, requests);
 }
 
 function outgoingSeries(append: RemoteWriteAppend): OutgoingSeries[] {

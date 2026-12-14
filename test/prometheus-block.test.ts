@@ -62,9 +62,20 @@ import {
   readPrometheusBlock,
   readPrometheusBlockIndex,
   readPrometheusBlockSelections,
+  readPrometheusBlockRangesSync,
   readPrometheusBlockMeta,
   writePrometheusBlock,
 } from '../src/tsdb/prometheus-block.js';
+import {
+  iteratePrometheusBlockIndexSeries,
+  readIndexSeriesSync,
+  readPrometheusBlockIndexSeriesByRef,
+  visitPrometheusBlockSeriesByMatcherSets,
+} from '../src/tsdb/prometheus-block/index-postings.js';
+import {
+  forgetDecodedSeries,
+  sourceByIndex,
+} from '../src/tsdb/prometheus-block/index-cache.js';
 import { encodeNativeHistogramChunk } from '../src/tsdb/histogram-chunk.js';
 import { leadingZeros, trailingZeros } from '../src/tsdb/xor-bits.js';
 
@@ -344,12 +355,335 @@ describe('Prometheus block chunks and indexes', () => {
     expect(exact).toHaveLength(1);
     expect(exact[0]?.labels).toEqual(series[129]?.labels);
 
+    const broadExact = await select([
+      { name: 'job', operator: '=', value: 'api' },
+    ]);
+    expect(broadExact).toHaveLength(130);
+    expect(
+      await select([{ name: 'job', operator: '=', value: 'missing' }]),
+    ).toEqual([]);
+
+    const reversed = await readPrometheusBlockSelections(
+      block.directory,
+      index,
+      [
+        {
+          matchers: [{ name: 'pod', operator: '=', value: 'pod-129' }],
+          ranges: [{ minTime: 1_000, maxTime: 1_000 }],
+        },
+        {
+          matchers: [{ name: 'pod', operator: '=', value: 'pod-000' }],
+          ranges: [{ minTime: 1_000, maxTime: 1_000 }],
+        },
+      ],
+    );
+    expect(
+      reversed.map(
+        ({ labels }) => labels.find(({ name }) => name === 'pod')?.value,
+      ),
+    ).toEqual(['pod-000', 'pod-129']);
+
+    const visitedMatcherSets: number[] = [];
+    await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory,
+      index,
+      [
+        [{ name: 'pod', operator: '=', value: 'pod-000' }],
+        [{ name: 'pod', operator: '=', value: 'pod-129' }],
+      ],
+      (_entry, matcherSetIndex) => {
+        visitedMatcherSets.push(matcherSetIndex);
+        return true;
+      },
+    );
+    expect(visitedMatcherSets).toEqual([0]);
+    expect(await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory,
+      index,
+      [[{ name: 'pod', operator: '=', value: 'pod-129' }]],
+      () => false,
+    )).toBe(false);
+
     const regex = await select([{ name: 'pod', operator: '=~', value: 'pod-12[0-9]' }]);
     expect(regex).toHaveLength(10);
     const emptyValue = await select([{ name: 'job', operator: '=', value: '' }]);
     expect(emptyValue.map(({ labels }) => labels)).toEqual([missingJobLabels]);
     const negative = await select([{ name: 'job', operator: '!=', value: 'api' }]);
     expect(negative.map(({ labels }) => labels)).toEqual([missingJobLabels]);
+  });
+
+  test('reads lazy block series through indexed, streamed, and eager paths', async () => {
+    const parent = await temporaryDirectory();
+    const firstLabels = normalizeLabels([
+      { name: '__name__', value: 'lazy_first' },
+      { name: 'job', value: 'api' },
+    ]);
+    const secondLabels = normalizeLabels([
+      { name: '__name__', value: 'lazy_second' },
+      { name: 'job', value: 'worker' },
+    ]);
+    const block = await writePrometheusBlock(parent, [
+      { labels: firstLabels, samples: [sample(firstLabels, 1_000, 1)] },
+      { labels: secondLabels, samples: [sample(secondLabels, 1_000, 2)] },
+    ]);
+
+    const firstRef =
+      readIndexTocOffsets(await readFile(join(block.directory, 'index')))
+        .series / 16;
+    const lazyIndex = await readPrometheusBlockIndex(block.directory, {
+      lazySeries: true,
+    });
+    expect(
+      await readPrometheusBlockIndexSeriesByRef(lazyIndex, firstRef),
+    ).toMatchObject({ seriesRef: firstRef, labels: firstLabels });
+    expect(
+      await readPrometheusBlockIndexSeriesByRef(lazyIndex, firstRef),
+    ).toMatchObject({ seriesRef: firstRef, labels: firstLabels });
+    expect(
+      await readPrometheusBlockIndexSeriesByRef(lazyIndex, -1),
+    ).toBeUndefined();
+    expect(
+      await readPrometheusBlockIndexSeriesByRef(lazyIndex, 100),
+    ).toBeUndefined();
+    expect(lazyIndex.series).toHaveLength(2);
+
+    const streamingIndex = await readPrometheusBlockIndex(block.directory, {
+      lazySeries: true,
+    });
+    const streamTimeout = vi.fn();
+    const streamed: number[] = [];
+    for await (const series of iteratePrometheusBlockIndexSeries(
+      streamingIndex,
+      streamTimeout,
+    )) {
+      streamed.push(series.seriesRef);
+    }
+    expect(streamed).toEqual(
+      lazyIndex.series.map(({ seriesRef }) => seriesRef),
+    );
+    expect(streamTimeout).toHaveBeenCalledTimes(2);
+
+    const eagerIndex = {
+      directory: block.directory,
+      meta: block.meta,
+      series: lazyIndex.series,
+    } as never;
+    const eagerTimeout = vi.fn();
+    const eagerRefs: number[] = [];
+    for await (const series of iteratePrometheusBlockIndexSeries(
+      eagerIndex,
+      eagerTimeout,
+    )) {
+      eagerRefs.push(series.seriesRef);
+    }
+    expect(eagerRefs).toEqual(
+      lazyIndex.series.map(({ seriesRef }) => seriesRef),
+    );
+    expect(eagerTimeout).toHaveBeenCalledTimes(2);
+    expect(
+      await readPrometheusBlockIndexSeriesByRef(
+        eagerIndex,
+        lazyIndex.series[1]!.seriesRef,
+      ),
+    ).toMatchObject({ labels: secondLabels });
+
+    const source = sourceByIndex.get(streamingIndex)!;
+    expect(() => [...readIndexSeriesSync(join(block.directory, 'index'), {
+      ...source.toc,
+      labelIndices: source.toc.series + 1,
+    }, source.symbols)]).toThrow('Index series record exceeds its section');
+
+    const fullScanIndex = await readPrometheusBlockIndex(block.directory);
+    const matcherScan = await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory,
+      fullScanIndex,
+      [[{ name: 'job', operator: '!=', value: 'missing' }]],
+      () => false,
+    );
+    expect(matcherScan).toBe(false);
+    expect(await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory,
+      fullScanIndex,
+      [[{ name: 'job', operator: '!=', value: 'missing' }]],
+      () => true,
+    )).toBe(true);
+    const sparseScan = await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory,
+      fullScanIndex,
+      [
+        [
+          { name: 'job', operator: '=', value: 'api' },
+          { name: '__name__', operator: '=', value: 'lazy_first' },
+        ],
+      ],
+      () => false,
+    );
+    expect(sparseScan).toBe(false);
+    const manyMatcherSets = Array.from({ length: 2_048 }, () => [
+      { name: 'job', operator: '=', value: 'api' },
+    ] as const);
+    const yielded = vi.fn();
+    expect(await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory, fullScanIndex, manyMatcherSets, () => false, yielded,
+    )).toBe(false);
+    expect(yielded).toHaveBeenCalled();
+  });
+
+  test('yields while reading and visiting thousands of indexed block series', async () => {
+    const parent = await temporaryDirectory();
+    const series = Array.from({ length: 4_096 }, (_, index) => {
+      const labels = normalizeLabels([
+        { name: '__name__', value: 'many_indexed_series' },
+        { name: 'instance', value: String(index) },
+        { name: 'job', value: 'api' },
+      ]);
+      return { labels, samples: [sample(labels, 1_000, index)] };
+    });
+    const block = await writePrometheusBlock(parent, series);
+    const index = await readPrometheusBlockIndex(block.directory, {
+      lazySeries: true,
+    });
+    const source = sourceByIndex.get(index)!;
+    forgetDecodedSeries(source.cacheId);
+    const streamTimeout = vi.fn();
+    let streamed = 0;
+    for await (const entry of iteratePrometheusBlockIndexSeries(
+      index,
+      streamTimeout,
+    )) {
+      streamed += 1;
+      if (streamed === 4_096) {
+        expect(entry.labels).toContainEqual({ name: 'job', value: 'api' });
+      }
+    }
+    expect(streamed).toBe(4_096);
+    expect(streamTimeout).toHaveBeenCalled();
+
+    const eagerTimeout = vi.fn();
+    let eagerlyRead = 0;
+    for await (const _entry of iteratePrometheusBlockIndexSeries(
+      index,
+      eagerTimeout,
+    )) {
+      eagerlyRead += 1;
+    }
+    expect(eagerlyRead).toBe(4_096);
+    expect(eagerTimeout).toHaveBeenCalledTimes(4_096);
+
+    const planIndex = await readPrometheusBlockIndex(block.directory, {
+      lazySeries: true,
+    });
+    forgetDecodedSeries(sourceByIndex.get(planIndex)!.cacheId);
+    const twoMatchers = Array.from({ length: 2_048 }, () => [
+      { name: 'instance', operator: '=', value: '17' },
+      { name: 'job', operator: '=', value: 'api' },
+    ] as const);
+    const planTimeout = vi.fn();
+    expect(await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory, planIndex, twoMatchers, () => false, planTimeout,
+    )).toBe(false);
+    expect(planTimeout).toHaveBeenCalled();
+
+    const oneMatcher = Array.from({ length: 2_048 }, () => [
+      { name: 'instance', operator: '=', value: '17' },
+    ] as const);
+    const planningTimeout = vi.fn();
+    expect(await visitPrometheusBlockSeriesByMatcherSets(
+      block.directory, planIndex, oneMatcher, () => false, planningTimeout,
+    )).toBe(false);
+    expect(planningTimeout).toHaveBeenCalled();
+  });
+
+  test('merges block selection ranges, accounts reads, and reuses latest samples', async () => {
+    const parent = await temporaryDirectory();
+    const labels = normalizeLabels([
+      { name: '__name__', value: 'range_selection_metric' },
+      { name: 'job', value: 'api' },
+    ]);
+    const block = await writePrometheusBlock(parent, [
+      {
+        labels,
+        samples: [1_000, 2_000, 3_000, 4_000].map((timestamp) =>
+          sample(labels, timestamp, timestamp / 1_000),
+        ),
+      },
+    ]);
+    const index = await readPrometheusBlockIndex(block.directory);
+    const matcher = [{ name: 'job', operator: '=', value: 'api' }] as const;
+    const seriesRef = index.series[0]!.seriesRef;
+    expect(
+      await readPrometheusBlockSelections(block.directory, index, []),
+    ).toEqual([]);
+    expect(
+      await readPrometheusBlockSelections(block.directory, index, [
+        { matchers: matcher, ranges: [] },
+      ]),
+    ).toEqual([]);
+    expect(
+      await readPrometheusBlockSelections(block.directory, index, [
+        {
+          matchers: [],
+          seriesRef: seriesRef + 10,
+          ranges: [{ minTime: 1_000, maxTime: 4_000 }],
+        },
+      ]),
+    ).toEqual([]);
+
+    const prepared: number[] = [];
+    const preparedUnits: number[] = [];
+    const overlapping = await readPrometheusBlockSelections(
+      block.directory,
+      index,
+      [
+        {
+          matchers: matcher,
+          ranges: [
+            { minTime: 1_000, maxTime: 3_000 },
+            { minTime: 2_000, maxTime: 4_000 },
+          ],
+        },
+      ],
+      undefined,
+      (selected) => prepared.push(selected.timestamp),
+      (units) => preparedUnits.push(units),
+    );
+    expect(overlapping[0]?.samples.map(({ timestamp }) => timestamp)).toEqual([
+      1_000, 2_000, 3_000, 4_000,
+    ]);
+    expect(prepared).toEqual([1_000, 2_000, 3_000, 4_000]);
+    expect(preparedUnits.reduce((sum, units) => sum + units, 0)).toBe(4);
+    expect(
+      readPrometheusBlockRangesSync(
+        block.directory,
+        index,
+        [{ minTime: 2_000, maxTime: 3_000 }],
+        matcher,
+      )[0]?.samples,
+    ).toMatchObject([
+      { timestamp: 2_000, value: 2 },
+      { timestamp: 3_000, value: 3 },
+    ]);
+
+    const latest = await readPrometheusBlockSelections(block.directory, index, [
+      {
+        matchers: matcher,
+        ranges: [{ minTime: 1_000, maxTime: 4_000 }],
+        latestSampleOnly: true,
+      },
+    ]);
+    expect(latest[0]?.samples).toMatchObject([{ timestamp: 4_000, value: 4 }]);
+    const afterEnd = await readPrometheusBlockSelections(
+      block.directory,
+      index,
+      [
+        {
+          matchers: matcher,
+          ranges: [{ minTime: 5_000, maxTime: 6_000 }],
+          latestSampleOnly: true,
+        },
+      ],
+    );
+    expect(afterEnd).toEqual([]);
   });
 
   test('round trips bounded XOR chunks, start timestamps, stale markers, and native histogram indexes', async () => {
@@ -838,6 +1172,10 @@ describe('Prometheus block chunks and indexes', () => {
     shortPosting.writeUInt32BE(0, postingStart);
     shortPosting.writeUInt32BE(0, postingStart + 4);
     await rejectIndex(shortPosting, 'Index posting list is too short');
+
+    const oversizedPosting = Buffer.from(original);
+    oversizedPosting.writeUInt32BE(0xffff_ffff, postingStart);
+    await rejectIndex(oversizedPosting, 'Unexpected end of binary data');
 
     const wrongPostingLength = Buffer.from(original);
     wrongPostingLength.writeUInt32BE(1, postingBody);

@@ -142,7 +142,12 @@ describe('service discovery checker provider dispatch', () => {
       ...Object.fromEntries(providerFields.map((name) => [name, [{ refreshIntervalMs: 10_000 }]])),
     };
     const config = { ...base, scrapeConfigs: [job] } as unknown as PrometheusConfig;
-    const targets = await checkServiceDiscovery(config, 'all', process.cwd(), 20);
+    const targets = await checkServiceDiscovery(
+      config,
+      'all',
+      process.cwd(),
+      2_000,
+    );
     expect(targets.map(({ discoveredLabels }) => discoveredLabels.find(({ name }) => name === '__address__')?.value))
       .toEqual(['static:9090', 'mock:9100']);
     expect(harness.calls.runs).toBe(1);

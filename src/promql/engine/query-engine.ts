@@ -9,7 +9,7 @@ import type {
 } from './engine-query-request.js';
 import { composePromQLQueryEngine } from './engine-composition.js';
 import type { PromQLQueryEngineRuntime } from './engine-runtime.js';
-import { createPromQLQueryEngineState } from './engine-constructor-01.js';
+import { createPromQLQueryEngineState } from './engine-constructor.js';
 import type { Expression, PromQLValue } from '../ast.js';
 
 export class PromQLQueryEngine {
