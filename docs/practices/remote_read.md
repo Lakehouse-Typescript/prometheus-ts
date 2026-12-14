@@ -21,12 +21,11 @@ remote_read:
       tenant: production
     read_recent: false
     filter_external_labels: true
-    http_config:
-      basic_auth:
-        username: prometheus
-        password_file: /etc/prometheus/remote-read-password
-      tls_config:
-        ca_file: /etc/prometheus/remote-read-ca.pem
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/remote-read-password
+    tls_config:
+      ca_file: /etc/prometheus/remote-read-ca.pem
 ```
 
 | Setting | Effect |
@@ -35,8 +34,12 @@ remote_read:
 | `remote_timeout` | Deadline per request, `1m` by default. |
 | `required_matchers` | Query the endpoint only when the selector contains all listed equality matchers. |
 | `read_recent` | Defaults to `false` and reads remote data before the earliest local sample. Set `true` to read recent remote data as well. |
-| `filter_external_labels` | Defaults to `true`. Add global external labels to the remote selector and remove the added labels from returned series. |
-| `headers`, `http_config` | Add headers or configure authentication, OAuth2, TLS, HTTP/2, redirects, and proxies. |
+| `filter_external_labels` | Default `true`; adds global labels to selectors. |
+| `headers` | Set custom request headers. |
+| HTTP client | Auth, OAuth2, TLS, HTTP/2, redirects, and proxies. |
+
+When enabled, external labels added to selectors are removed from returned
+series.
 
 [Reload the configuration](../configuration.md#reload-and-check-readiness)
 to update the endpoints. Reload validates credential and certificate files.
@@ -53,5 +56,9 @@ remote requests.
 
 Check `/metrics` for remote endpoint and query counts, returned series and
 samples, request duration, and failures.
+Remote Read responses support up to 100,000 time series and 1,000,000 samples,
+with up to 10,000 labels per series and 2,000,000 series labels in a response.
+The encoded response payload supports up to 128 MiB, with streamed frames up to
+16 MiB each.
 
 For the protocol and configuration fields, see the [Remote Read API](https://prometheus.io/docs/prometheus/latest/querying/remote_read_api/) and [Prometheus configuration reference](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_read).

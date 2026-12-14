@@ -9,7 +9,8 @@ node dist/cli.js --config.file=prometheus.yml \
   --enable-feature=exemplar-storage,promql-per-step-stats
 ```
 
-Use the [quickstart](../README.md#quickstart) to build and configure the server.
+Use the [quick start](../README.md#quick-start) to build and configure the
+server.
 
 On this page
 
@@ -64,13 +65,17 @@ Pass one or more with `--enable-feature`, separated by commas.
 | --- | --- |
 | `st-storage` | Persists sample start timestamps, including those received through Prometheus protobuf, OpenMetrics 1.0, and Remote Write 2.0. |
 | `created-timestamp-zero-ingestion` | Reads start timestamps from protobuf or OpenMetrics `_created` samples and writes zero-valued samples at the start time when storage can accept them. It also handles start timestamps on received Remote Write samples. |
-| `st-synthesis` | Synthesizes a start timestamp when a scraped cumulative counter or histogram omits one. The first observation sets a baseline, and subsequent values are normalized to it. A reset begins a new baseline. |
+| `st-synthesis` | Adds start timestamps to cumulative scrape metrics. |
 | `use-start-timestamps` | Uses stored timestamps in `rate()`, `irate()`, `increase()`, and `resets()`. Also enable `promql-experimental-functions` to query `start_timestamp()`. |
 
 The ingestion flags prefer protobuf when the scrape protocol order is
 implicit. The instant and range APIs accept the
 `X-Prometheus-Use-Start-Timestamps: true` or `false` header to override the
 query setting for a single request.
+
+Synthesis supports counters, summaries, and histograms. The first observation
+sets the baseline, subsequent values are normalized to it, and a reset begins
+a new baseline.
 
 ## PromQL
 
@@ -82,14 +87,20 @@ timestamps, `@ start()`, `@ end()`, and relative offsets.
 
 | Feature | Usage |
 | --- | --- |
-| UTF-8 metric and label names | Quote names such as `{"http.server.request.duration", "service.name"="api"}`. Use `promql-unquoted-utf8-names` for unquoted Unicode letters and dots. |
+| UTF-8 names | PromQL accepts unquoted Unicode and dotted names by default. |
 | Literals | Single-quoted, double-quoted, and raw backtick strings. Decimal and hexadecimal numbers can use digit separators. Durations can combine ordered units. |
 | Duration expressions | Use arithmetic in range selectors, subquery ranges and resolutions, and offsets, such as `rate(http_requests_total[5m * 2])`. Bare numbers are seconds. |
 | Extended selectors | `anchored` uses the latest sample in the lookback window when available and the final sample in the range. It works with `rate`, `increase`, `delta`, `changes`, and `resets`. `smoothed` interpolates for `rate`, `increase`, `delta`, and instant selectors. |
 | Bitwise operators | `bitand`, `bitor`, and `bitxor` accept scalar or vector float operands that are exact non-negative integers through `2^53 - 1`. |
 | Native histogram operations | Includes compatible arithmetic, rates, quantiles and fractions, count and sum, variance and deviation, presence and over-time functions, and `count_values`. The `</` and `>/` operators trim buckets at a scalar or float-vector threshold. |
 
+Grouping and vector-matching labels follow the same unquoted label-name
+syntax as selectors.
+
 ### Opt-in query features
+
+The formatter quotes names outside the legacy syntax by default. Set
+`promql-unquoted-utf8-names` to print Unicode and dotted names as identifiers.
 
 | Feature flag | What it enables |
 | --- | --- |

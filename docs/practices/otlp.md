@@ -83,7 +83,11 @@ exponential histograms. It tracks contiguous intervals per resource, scope,
 metric, and data point attributes. Set `convert_histograms_to_nhcb: true` to
 store classic histograms as native histograms with custom bucket boundaries.
 
-The receiver accepts requests up to 64 MiB, including after gzip decompression. Request, error, accepted datapoint, rejected datapoint, and cumulative request-duration metrics are exposed at `/metrics` as `prometheus_otlp_receiver_*` series.
+The receiver accepts requests up to 64 MiB by default, including after gzip
+decompression. Set `--web.otlp.max-request-bytes` to choose another byte
+ceiling. Request, error, accepted datapoint, rejected datapoint, and cumulative
+request-duration metrics are exposed at `/metrics` as
+`prometheus_otlp_receiver_*` series.
 
 ## Protocol references
 

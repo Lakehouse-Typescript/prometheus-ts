@@ -27,13 +27,15 @@ flowchart LR
 
 ## Storage lifecycle
 
-1. Appends enter a compressed head and the write-ahead log (WAL). Full head
-   pages encode timestamp deltas and XOR-compressed float values, with packed
-   flags and checkpoints for bounded random reads; only the current page stays
-   in mutable numeric columns. Per-series row indexes use delta-coded pages
-   while preserving ordered queries and out-of-order ingestion. The WAL uses Prometheus segments with
-   32 KiB pages and CRC32C-framed records for series, float and histogram
-   samples, start timestamps, exemplars, and metadata.
+1. Appends enter an active head backed by fixed-size typed-array chunks and the
+   write-ahead log (WAL). Numeric columns hold timestamps, values, start
+   timestamps, and series IDs; packed flags track sample state, and larger
+   native histograms use compact bucket arrays. Per-series row indexes use
+   `Uint32Array` pages for 32-bit sample IDs and checkpointed delta-coded pages
+   for larger IDs, preserving timestamp-ordered queries during out-of-order
+   ingestion. The WAL uses Prometheus segments with 32 KiB pages and CRC32C-
+   framed records for series, float and histogram samples, start timestamps,
+   exemplars, and metadata.
 2. Startup replays from the latest checkpoint. Replay supports Snappy and
    Zstandard WAL records. Opening an older store migrates its JSON WAL to
    native segments. A sidecar preserves the sources of metric metadata.
@@ -80,8 +82,9 @@ chunks that overlap their selectors. Block reads keep at most 32 chunk-segment
 files open per operation. Asynchronous query reads reuse a pool of eight 64 KiB
 read-ahead windows per block read.
 Block-index parsing and checksum verification yield in bounded batches. The
-active head compresses completed sample and index pages. Each series keeps up
-to eight sample indexes inline, then grows through arrays into packed pages as
+active head stores samples in typed-array chunks and compresses sample-index
+pages. Each series keeps up to eight sample indexes inline, then grows through
+arrays into packed pages as
 its head history expands. Native histogram metadata stays with the active head;
 integer and float bucket arrays with at least eight buckets use compact
 64-bit typed storage and expand when read. A query reuses its prepared samples
@@ -124,12 +127,14 @@ larger queries complete.
 
 TSDB locks follow resolved filesystem paths. The resolved data directory and,
 when distinct, the resolved block directory each have one owning process. New
-`LOCK` records include the process ID and host name to identify the owner in
-startup diagnostics. A clean shutdown removes the lock files. For recovery
-after an unclean stop, confirm the owner process has stopped before removing
-the reported lock and reopening the directory. Older lock records may contain
-only a process ID, so confirm ownership across the systems that can access the
-directory.
+`LOCK` records include the process ID and host name. On Linux, they also record
+the boot and PID namespace identity so startup can confirm the local runtime
+before reclaiming a stopped process's lock. A clean shutdown removes the lock
+files. If an interrupted recovery leaves a `.recovery` marker, confirm its
+owner has stopped before removing the reported marker and reopening the
+directory. For lock records that include only a process ID and host name,
+confirm ownership across the systems that can access the directory before
+clearing `LOCK`.
 
 The optional shutdown snapshot preserves the head and the WAL replay
 position in a versioned, checksummed file. The next startup validates the

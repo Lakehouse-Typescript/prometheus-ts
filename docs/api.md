@@ -292,6 +292,12 @@ database. The TypeScript query API accepts instant and range requests with a
 timestamps use seconds. Pass `options.onAnnotation` to collect query
 annotations in TypeScript.
 
+`ScrapeManagerOptions.onDiscoveredGroups` receives a read-only snapshot of the
+discovered target groups during reconciliation. The manager waits for an async
+callback to finish. Run `manager.start()`, `manager.stop()`, or
+`manager.reload()` after the callback completes. A lifecycle call made from
+inside the callback returns a rejected promise with `TypeError`.
+
 ### Choose an import
 
 | Import path | Use it for |

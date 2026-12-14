@@ -114,9 +114,9 @@ scrape_configs:
 HTTP discovery retrieves Prometheus target-group JSON on a 60-second default
 refresh. Each group contains `targets` and optional string `labels`. `__meta_url`
 exposes the configured discovery URL to target relabeling. Requests include JSON
-negotiation headers and the configured refresh interval. The shared `http_config`
-supports basic authentication, authorization credentials, bearer tokens, OAuth2,
-TLS, HTTP/2, redirects, proxies, and custom request headers:
+negotiation headers and the configured refresh interval. HTTP client settings
+support basic auth, authorization, bearer tokens, OAuth2, TLS, HTTP/2,
+redirects, proxies, and custom request headers:
 
 ```yaml
 scrape_configs:
@@ -124,14 +124,13 @@ scrape_configs:
     http_sd_configs:
       - url: https://discovery.example.net/prometheus/targets
         refresh_interval: 1m
-        http_config:
-          oauth2:
-            client_id: prometheus
-            client_secret_file: /etc/prometheus/discovery-secret
-            token_url: https://auth.example.net/oauth2/token
-            scopes: [service-discovery.read]
-          tls_config:
-            ca_file: /etc/prometheus/discovery-ca.pem
+        oauth2:
+          client_id: prometheus
+          client_secret_file: /etc/prometheus/discovery-secret
+          token_url: https://auth.example.net/oauth2/token
+          scopes: [service-discovery.read]
+        tls_config:
+          ca_file: /etc/prometheus/discovery-ca.pem
 ```
 
 ## Consul service discovery
@@ -140,8 +139,8 @@ Consul service discovery polls the Catalog and Health APIs every 30 seconds by
 default. Configure a datacenter, namespace, or partition, then select services
 directly or use catalog and health filters. ACL tokens and the shared HTTP client
 settings support authenticated deployments, including TLS. Service tags, node
-metadata, health state, addresses, and service metadata are available to target
-relabeling.
+metadata, health state, addresses, namespace, and service metadata are available
+to target relabeling.
 
 ~~~yaml
 scrape_configs:
@@ -152,9 +151,8 @@ scrape_configs:
         token: YOUR_CONSUL_ACL_TOKEN
         services: [api, worker]
         refresh_interval: 30s
-        http_config:
-          tls_config:
-            ca_file: /etc/prometheus/consul-ca.pem
+        tls_config:
+          ca_file: /etc/prometheus/consul-ca.pem
 ~~~
 
 ## Containers and schedulers
@@ -719,10 +717,9 @@ scrape_configs:
     hetzner_sd_configs:
       - role: robot
         port: 9100
-        http_config:
-          basic_auth:
-            username: robot-user
-            password_file: /etc/prometheus/hetzner-robot-password
+        basic_auth:
+          username: robot-user
+          password_file: /etc/prometheus/hetzner-robot-password
 ```
 
 Both roles support shared TLS, proxies, redirects, and custom headers. See the
@@ -1092,10 +1089,9 @@ scrape_configs:
     eureka_sd_configs:
       - server: http://localhost:8761/eureka
         refresh_interval: 30s
-        http_config:
-          basic_auth:
-            username: prometheus
-            password_file: /etc/prometheus/eureka-password
+        basic_auth:
+          username: prometheus
+          password_file: /etc/prometheus/eureka-password
 ```
 
 See the [Eureka REST
@@ -1145,10 +1141,9 @@ scrape_configs:
         query: 'resources[certname, type, title] { type = "Class" }'
         port: 9100
         refresh_interval: 1m
-        http_config:
-          basic_auth:
-            username: prometheus
-            password_file: /etc/prometheus/puppetdb-password
+        basic_auth:
+          username: prometheus
+          password_file: /etc/prometheus/puppetdb-password
 ```
 
 Set `include_parameters: true` to expose scalar values, lists, and nested resource
@@ -1174,9 +1169,8 @@ scrape_configs:
         username: prometheus
         password: replace-with-password
         separator: ","
-        http_config:
-          tls_config:
-            ca_file: /etc/prometheus/uyuni-ca.pem
+        tls_config:
+          ca_file: /etc/prometheus/uyuni-ca.pem
 ```
 
 Targets expose the minion hostname, primary FQDN, system ID, system groups,

@@ -91,8 +91,8 @@ For target addresses managed outside the server, use
 | `metric_name_validation_scheme` | Uses `utf8` by default. Choose `legacy` for traditional name characters. Jobs inherit the global setting. |
 | `metric_name_escaping_scheme` | Selects the spelling requested from an exporter. The default is `allow-utf-8` with UTF-8 validation and `underscores` with legacy validation. |
 
-Use `http_config` for authentication, OAuth2, TLS, HTTP/2, redirects, proxies,
-and custom headers.
+Configure authentication, OAuth2, TLS, HTTP/2, redirects, proxies, and custom
+headers directly on a scrape job.
 
 ```yaml
 scrape_configs:
@@ -100,10 +100,9 @@ scrape_configs:
     scheme: https
     static_configs:
       - targets: ['metrics.example.net:9443']
-    http_config:
-      bearer_token_file: /etc/prometheus/application-token
-      tls_config:
-        ca_file: /etc/prometheus/application-ca.pem
+    bearer_token_file: /etc/prometheus/application-token
+    tls_config:
+      ca_file: /etc/prometheus/application-ca.pem
 ```
 
 ### Limit scrape size
@@ -168,11 +167,13 @@ the oldest eligible blocks. The size budget applies to persisted blocks.
 The head and write-ahead log (WAL) follow their own lifecycle.
 
 Run one server process per TSDB path. Clean shutdown removes the path's
-`LOCK` file. New lock records include the process ID and host name. After an
-unclean stop, use those values to identify the owner, confirm its process has
-stopped, then remove the reported lock and reopen the path. Older records may
-contain only a process ID, so confirm ownership across the systems that can
-access the path.
+`LOCK` file. New lock records include the process ID and host name. On Linux,
+they also record the boot and PID namespace identity so startup can confirm the
+local runtime before reclaiming a stopped process's lock. If startup reports
+an interrupted `.recovery` marker, confirm its owner has stopped, remove the
+reported marker, and reopen the path. For lock records that include only a
+process ID and host name, confirm ownership across the systems that can access
+the path before clearing `LOCK`.
 
 The flags `--storage.tsdb.retention.time` and `--storage.tsdb.retention.size`
 override their YAML equivalents. `storage.tsdb.out_of_order_time_window`
@@ -243,10 +244,22 @@ node dist/cli.js --config.file=prometheus.yml --web.config.file=web.yml
 The server reloads TLS material, client authentication policies, credentials,
 headers, and rate limits while running. To add Basic Auth over HTTPS, put a
 bcrypt password hash under each username in `basic_auth_users`.
+Basic Auth allows 30 failed attempts per client address per minute and up to
+eight checks from one address at a time, with up to 32 authentication checks
+across the server. The `rate_limit` setting adds a server-wide request budget.
 
 For browser API access, set `--web.cors.origin` to an RE2 expression matching
 the complete origin. It defaults to `.*`. For example, set
 `--web.cors.origin='https://grafana\.example\.com'` to allow a single origin.
+
+Set request body ceilings for the Remote Read and OTLP receivers with these
+flags. Each ceiling applies to the compressed request body and to the decoded
+payload:
+
+| Flag | Default | Receiver |
+| --- | --- | --- |
+| `--web.remote-read.max-request-bytes` | `33554432` | Remote Read body |
+| `--web.otlp.max-request-bytes` | `67108864` | OTLP metrics body |
 
 ## Reload and check readiness
 
