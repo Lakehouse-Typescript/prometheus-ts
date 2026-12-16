@@ -2,7 +2,11 @@ import { convertClassicHistogramsToNHCBAsync } from '../exposition/classic-histo
 import { parsePrometheusProtoAsync } from '../exposition/prometheus-protobuf.js';
 import { parsePrometheusTextWithMetadataAsync } from '../exposition/prometheus-text.js';
 import { parseOpenMetrics2Async } from '../exposition/openmetrics2.js';
-import { createScrapeAcceptHeader, resolveScrapeMetricNameEscapingScheme, resolveScrapeProtocol } from '../exposition/scrape-protocol.js';
+import {
+  createScrapeAcceptHeader,
+  resolveScrapeMetricNameEscapingScheme,
+  resolveScrapeProtocol,
+} from '../exposition/scrape-protocol.js';
 import {
   createExemplar,
   createStoredSample,
@@ -16,18 +20,33 @@ import {
   type Sample,
 } from '../model/index.js';
 import { addMetricTypeAndUnitLabels } from '../model/metadata.js';
-import { applyMetricRelabelConfigs, applyRelabelConfigs, findMetricMetadataForSample } from '../relabeling/index.js';
-import { enforceScrapeLimits, mergeLabels, readScrapeResponse, scrapeProcessingCheckpoint } from './manager-utils.js';
-import { synthesizeStartTimestamp, type StartTimestampSynthesisState } from './start-timestamp-synthesis.js';
+import {
+  applyMetricRelabelConfigs,
+  applyRelabelConfigs,
+  findMetricMetadataForSample,
+} from '../relabeling/index.js';
+import {
+  enforceScrapeLimits,
+  mergeLabels,
+  readScrapeResponse,
+  scrapeProcessingCheckpoint,
+} from './manager-utils.js';
+import {
+  synthesizeStartTimestamp,
+  type StartTimestampSynthesisState,
+} from './start-timestamp-synthesis.js';
 import { PROMETHEUS_TS_VERSION } from '../version.js';
 import { targetUrl as scrapeUrl, type Target } from './targets.js';
 import { ScrapeManagerLifecycle } from './manager-lifecycle.js';
 
-type ParsedScrape = Awaited<ReturnType<typeof parsePrometheusProtoAsync>>
+type ParsedScrape =
+  | Awaited<ReturnType<typeof parsePrometheusProtoAsync>>
   | Awaited<ReturnType<typeof parseOpenMetrics2Async>>
   | Awaited<ReturnType<typeof parsePrometheusTextWithMetadataAsync>>;
 
-type ConvertedScrape = Awaited<ReturnType<typeof convertClassicHistogramsToNHCBAsync>>;
+type ConvertedScrape = Awaited<
+  ReturnType<typeof convertClassicHistogramsToNHCBAsync>
+>;
 
 type TargetScrapeResponse = Readonly<{
   parsed: ParsedScrape;
@@ -57,15 +76,68 @@ type SampleTransformContext = {
 };
 
 export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycle {
-  protected async readTargetResponse(target: Target, controller: AbortController): Promise<TargetScrapeResponse> {
+  private readonly scrapeLabelCache = new Map<
+    Target,
+    Map<string, readonly Label[] | null>
+  >();
+  private cachedScrapeLabels = 0;
+
+  private targetLabelCache(
+    target: Target,
+  ): Map<string, readonly Label[] | null> {
+    let cache = this.scrapeLabelCache.get(target);
+    if (cache) {
+      this.scrapeLabelCache.delete(target);
+    } else {
+      cache = new Map();
+    }
+    this.scrapeLabelCache.set(target, cache);
+    return cache;
+  }
+
+  private cacheTargetLabels(
+    target: Target,
+    cache: Map<string, readonly Label[] | null>,
+    key: string,
+    labels: readonly Label[] | null,
+  ): void {
+    if (cache.size >= 16_384) {
+      return;
+    }
+    while (this.cachedScrapeLabels >= 65_536) {
+      const oldest = this.scrapeLabelCache.entries().next().value;
+      if (!oldest || oldest[0] === target) {
+        return;
+      }
+      this.cachedScrapeLabels -= oldest[1].size;
+      this.scrapeLabelCache.delete(oldest[0]);
+    }
+    cache.set(key, labels);
+    this.cachedScrapeLabels += 1;
+  }
+
+  protected async readTargetResponse(
+    target: Target,
+    controller: AbortController,
+  ): Promise<TargetScrapeResponse> {
     let acceptEncoding = 'identity';
-    if (target.job.enableCompression) {acceptEncoding = this.enableZstdScrape ? 'zstd,gzip' : 'gzip';}
-    const response = await this.scrapeHttpClient(target.job, target.socketPath).requestRaw(scrapeUrl(target), {
+    if (target.job.enableCompression) {
+      acceptEncoding = this.enableZstdScrape ? 'zstd,gzip' : 'gzip';
+    }
+    const response = await this.scrapeHttpClient(
+      target.job,
+      target.socketPath,
+    ).requestRaw(scrapeUrl(target), {
       headers: {
-        accept: createScrapeAcceptHeader(target.job.scrapeProtocols, target.job.metricNameEscapingScheme),
+        accept: createScrapeAcceptHeader(
+          target.job.scrapeProtocols,
+          target.job.metricNameEscapingScheme,
+        ),
         'accept-encoding': acceptEncoding,
         'user-agent': `prometheus-ts/${PROMETHEUS_TS_VERSION}`,
-        'x-prometheus-scrape-timeout-seconds': String(target.job.scrapeTimeoutMs / 1_000),
+        'x-prometheus-scrape-timeout-seconds': String(
+          target.job.scrapeTimeoutMs / 1_000,
+        ),
       },
       signal: controller.signal,
     });
@@ -77,19 +149,37 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     let protocol: ReturnType<typeof resolveScrapeProtocol>;
     let body: Uint8Array;
     try {
-      protocol = resolveScrapeProtocol(contentType, target.job.fallbackScrapeProtocol, this.enableOpenMetrics2);
-      body = await readScrapeResponse(response, target.job.bodySizeLimitBytes, this.enableZstdScrape);
+      protocol = resolveScrapeProtocol(
+        contentType,
+        target.job.fallbackScrapeProtocol,
+        this.enableOpenMetrics2,
+      );
+      body = await readScrapeResponse(
+        response,
+        target.job.bodySizeLimitBytes,
+        this.enableZstdScrape,
+      );
     } catch (error) {
       response.body.destroy();
       throw error;
     }
-    const parsed = await this.parseScrapeBody(target, protocol, contentType, body, controller.signal);
+    const parsed = await this.parseScrapeBody(
+      target,
+      protocol,
+      contentType,
+      body,
+      controller.signal,
+    );
     const scrapeResult = target.job.convertClassicHistogramsToNHCB
-      ? await convertClassicHistogramsToNHCBAsync(parsed, {
-        keepClassicHistograms: target.job.alwaysScrapeClassicHistograms,
-        bucketLimit: target.job.nativeHistogramBucketLimit,
-        minBucketFactor: target.job.nativeHistogramMinBucketFactor,
-      }, controller.signal)
+      ? await convertClassicHistogramsToNHCBAsync(
+          parsed,
+          {
+            keepClassicHistograms: target.job.alwaysScrapeClassicHistograms,
+            bucketLimit: target.job.nativeHistogramBucketLimit,
+            minBucketFactor: target.job.nativeHistogramMinBucketFactor,
+          },
+          controller.signal,
+        )
       : parsed;
     return { parsed, scrapeResult, bodySizeBytes: body.byteLength };
   }
@@ -103,41 +193,66 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
   ): Promise<ParsedScrape> {
     const timestamp = Date.now();
     if (protocol === 'PrometheusProto') {
-      return parsePrometheusProtoAsync(body, {
+      return parsePrometheusProtoAsync(
+        body,
+        {
+          timestamp,
+          metricNameValidationScheme: target.job.metricNameValidationScheme,
+          honorTimestamps: target.job.honorTimestamps,
+          scrapeNativeHistograms: target.job.scrapeNativeHistograms,
+          alwaysScrapeClassicHistograms:
+            target.job.alwaysScrapeClassicHistograms,
+          parseStartTimestamps: this.parseStartTimestamps,
+          nativeHistogramBucketLimit: target.job.nativeHistogramBucketLimit,
+          nativeHistogramMinBucketFactor:
+            target.job.nativeHistogramMinBucketFactor,
+          maxNativeHistogramSchema: MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA,
+        },
+        signal,
+      );
+    }
+    if (
+      protocol === 'OpenMetricsText2.0.0' ||
+      protocol === 'OpenMetricsText2.0.0-rc'
+    ) {
+      return parseOpenMetrics2Async(
+        body,
+        {
+          timestamp,
+          metricNameValidationScheme: target.job.metricNameValidationScheme,
+          honorTimestamps: target.job.honorTimestamps,
+          parseStartTimestamps: this.parseStartTimestamps,
+          scrapeNativeHistograms: target.job.scrapeNativeHistograms,
+          alwaysScrapeClassicHistograms:
+            target.job.alwaysScrapeClassicHistograms,
+          nativeHistogramBucketLimit: target.job.nativeHistogramBucketLimit,
+          nativeHistogramMinBucketFactor:
+            target.job.nativeHistogramMinBucketFactor,
+        },
+        signal,
+      );
+    }
+    return parsePrometheusTextWithMetadataAsync(
+      body,
+      {
         timestamp,
         metricNameValidationScheme: target.job.metricNameValidationScheme,
         honorTimestamps: target.job.honorTimestamps,
-        scrapeNativeHistograms: target.job.scrapeNativeHistograms,
-        alwaysScrapeClassicHistograms: target.job.alwaysScrapeClassicHistograms,
-        parseStartTimestamps: this.parseStartTimestamps,
-        nativeHistogramBucketLimit: target.job.nativeHistogramBucketLimit,
-        nativeHistogramMinBucketFactor: target.job.nativeHistogramMinBucketFactor,
-        maxNativeHistogramSchema: MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA,
-      }, signal);
-    }
-    if (protocol === 'OpenMetricsText2.0.0' || protocol === 'OpenMetricsText2.0.0-rc') {
-      return parseOpenMetrics2Async(body, {
-        timestamp,
-        metricNameValidationScheme: target.job.metricNameValidationScheme,
-        honorTimestamps: target.job.honorTimestamps,
-        parseStartTimestamps: this.parseStartTimestamps,
-        scrapeNativeHistograms: target.job.scrapeNativeHistograms,
-        alwaysScrapeClassicHistograms: target.job.alwaysScrapeClassicHistograms,
-        nativeHistogramBucketLimit: target.job.nativeHistogramBucketLimit,
-        nativeHistogramMinBucketFactor: target.job.nativeHistogramMinBucketFactor,
-      }, signal);
-    }
-    return parsePrometheusTextWithMetadataAsync(body, {
-      timestamp,
-      metricNameValidationScheme: target.job.metricNameValidationScheme,
-      honorTimestamps: target.job.honorTimestamps,
-      timestampUnit: protocol.startsWith('OpenMetricsText') ? 'seconds' : 'milliseconds',
-      requireEndMarker: protocol.startsWith('OpenMetricsText'),
-      parseStartTimestamps: this.parseStartTimestamps && protocol === 'OpenMetricsText1.0.0',
-      metricNameEscapingScheme: protocol.endsWith('1.0.0')
-        ? resolveScrapeMetricNameEscapingScheme(contentType, target.job.metricNameEscapingScheme)
-        : 'allow-utf-8',
-    }, signal);
+        timestampUnit: protocol.startsWith('OpenMetricsText')
+          ? 'seconds'
+          : 'milliseconds',
+        requireEndMarker: protocol.startsWith('OpenMetricsText'),
+        parseStartTimestamps:
+          this.parseStartTimestamps && protocol === 'OpenMetricsText1.0.0',
+        metricNameEscapingScheme: protocol.endsWith('1.0.0')
+          ? resolveScrapeMetricNameEscapingScheme(
+              contentType,
+              target.job.metricNameEscapingScheme,
+            )
+          : 'allow-utf-8',
+      },
+      signal,
+    );
   }
 
   protected async transformParsedScrape(
@@ -145,27 +260,52 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     parsed: ParsedScrape,
     scrapeResult: ConvertedScrape,
     signal: AbortSignal,
-  ): Promise<Readonly<{
-    samples: Sample[];
-    synthesisStateAfterScrape: Map<string, StartTimestampSynthesisState> | undefined;
-    exemplars: Exemplar[];
-    metricMetadata: readonly MetricMetadata[];
-    explicitTimestampSeries: Set<string>;
-    sampleCount: number;
-  }>> {
-    const transformed = await this.transformSamples(target, parsed, scrapeResult, signal);
+  ): Promise<
+    Readonly<{
+      samples: Sample[];
+      synthesisStateAfterScrape:
+        Map<string, StartTimestampSynthesisState> | undefined;
+      exemplars: Exemplar[];
+      metricMetadata: readonly MetricMetadata[];
+      explicitTimestampSeries: Set<string>;
+      sampleCount: number;
+    }>
+  > {
+    const transformed = await this.transformSamples(
+      target,
+      parsed,
+      scrapeResult,
+      signal,
+    );
     await enforceScrapeLimits(transformed.samples, target.job, signal);
-    const synthesis = await this.synthesizeScrapeSamples(target, parsed, transformed, signal);
-    const transformedExemplars = await this.transformScrapeExemplars(transformed.labelsByOriginalSeries, scrapeResult.exemplars, signal);
-    const exemplars = await this.selectIngestedExemplars(synthesis.samples, transformedExemplars, signal);
-    const metricMetadata = await this.scrapeMetricMetadata(parsed, transformed.transformedMetadata, signal);
+    const synthesis = await this.synthesizeScrapeSamples(
+      target,
+      parsed,
+      transformed,
+      signal,
+    );
+    const transformedExemplars = await this.transformScrapeExemplars(
+      transformed.labelsByOriginalSeries,
+      scrapeResult.exemplars,
+      signal,
+    );
+    const exemplars = await this.selectIngestedExemplars(
+      synthesis.samples,
+      transformedExemplars,
+      signal,
+    );
+    const metricMetadata = await this.scrapeMetricMetadata(
+      parsed,
+      transformed.transformedMetadata,
+      signal,
+    );
     return {
       samples: synthesis.samples,
       synthesisStateAfterScrape: synthesis.state,
       exemplars,
       metricMetadata,
       explicitTimestampSeries: transformed.transformedExplicitTimestampSeries,
-      sampleCount: scrapeResult.samples.length,
+      sampleCount: transformed.samples.length,
     };
   }
 
@@ -180,9 +320,17 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     const sourceMetadataByTransformedSeries = new Map<string, MetricMetadata>();
     const transformedMetadata = new Map<string, MetricMetadata>();
     const parsedExplicitTimestampSeries = new Set<string>();
-    for (let index = 0; index < scrapeResult.explicitTimestampSeries.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
-      parsedExplicitTimestampSeries.add(scrapeResult.explicitTimestampSeries[index]!);
+    for (
+      let index = 0;
+      index < scrapeResult.explicitTimestampSeries.length;
+      index += 1
+    ) {
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
+      parsedExplicitTimestampSeries.add(
+        scrapeResult.explicitTimestampSeries[index]!,
+      );
     }
     const context: SampleTransformContext = {
       target,
@@ -196,9 +344,16 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     };
     const samples: Sample[] = [];
     for (let index = 0; index < scrapeResult.samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
-      const transformed = this.transformSample(context, scrapeResult.samples[index]!);
-      if (transformed) {samples.push(transformed);}
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
+      const transformed = this.transformSample(
+        context,
+        scrapeResult.samples[index]!,
+      );
+      if (transformed) {
+        samples.push(transformed);
+      }
     }
     return {
       labelsByOriginalSeries,
@@ -206,55 +361,142 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       sourceMetadataByTransformedSeries,
       transformedMetadata,
       parsedExplicitTimestampSeries,
-      transformedExplicitTimestampSeries: context.transformedExplicitTimestampSeries,
+      transformedExplicitTimestampSeries:
+        context.transformedExplicitTimestampSeries,
       samples,
     };
   }
 
-  protected transformSample(context: SampleTransformContext, sample: Sample): Sample | undefined {
+  private resolveSampleLabels(
+    context: SampleTransformContext,
+    sample: Sample,
+    originalFingerprint: string,
+  ) {
     const { target, parsed } = context;
-    const originalFingerprint = labelsFingerprint(sample.labels);
-    const sourceMetadata = this.enableMetadataRelabeling || this.enableTypeAndUnitLabels
-      ? findMetricMetadataForSample(getLabel(sample.labels, '__name__') ?? '', parsed.metadata)
-      : undefined;
-    const sourceLabels = this.enableTypeAndUnitLabels
-      ? addMetricTypeAndUnitLabels(sample.labels, sourceMetadata)
-      : sample.labels;
-    const merged = createStoredSample({
-      ...sample,
-      labels: mergeLabels(sourceLabels, target.labels, target.job.honorLabels),
-    });
-    const metricRelabeling = this.enableMetadataRelabeling
-      ? applyMetricRelabelConfigs(merged.labels, sourceMetadata, target.job.metricRelabelConfigs)
-      : undefined;
-    const relabeledLabels = this.enableMetadataRelabeling
-      ? metricRelabeling?.labels
-      : applyRelabelConfigs(merged.labels, target.job.metricRelabelConfigs);
-    if (!relabeledLabels || !getLabel(relabeledLabels, '__name__')) {return undefined;}
-    const relabeled = this.enableTypeAndUnitLabels && metricRelabeling?.metadata
-      ? addMetricTypeAndUnitLabels(relabeledLabels, metricRelabeling.metadata)
-      : relabeledLabels;
-    validateLabelNames(relabeled, target.job.metricNameValidationScheme);
-    context.labelsByOriginalSeries.set(originalFingerprint, relabeled);
-    if (target.job.honorTimestamps && context.parsedExplicitTimestampSeries.has(originalFingerprint)) {
-      context.transformedExplicitTimestampSeries.add(labelsFingerprint(relabeled));
+    let sourceMetadata: MetricMetadata | undefined;
+    if (this.enableMetadataRelabeling || this.enableTypeAndUnitLabels) {
+      sourceMetadata = findMetricMetadataForSample(
+        getLabel(sample.labels, '__name__') ?? '',
+        parsed.metadata,
+      );
     }
-    const transformed = createStoredSample({ ...merged, labels: relabeled });
+
+    let sourceLabels = sample.labels;
+    if (this.enableTypeAndUnitLabels) {
+      sourceLabels = addMetricTypeAndUnitLabels(sample.labels, sourceMetadata);
+    }
+
+    let cache: Map<string, readonly Label[] | null> | undefined;
+    if (!this.enableMetadataRelabeling && !this.enableTypeAndUnitLabels) {
+      cache = this.targetLabelCache(target);
+    }
+    const cached = cache?.get(originalFingerprint);
+
+    let mergedLabels: readonly Label[] | undefined;
+    if (cached === undefined) {
+      mergedLabels = mergeLabels(
+        sourceLabels,
+        target.labels,
+        target.job.honorLabels,
+      );
+    }
+
+    let metricRelabeling: ReturnType<typeof applyMetricRelabelConfigs>;
+    if (this.enableMetadataRelabeling && mergedLabels) {
+      metricRelabeling = applyMetricRelabelConfigs(
+        mergedLabels,
+        sourceMetadata,
+        target.job.metricRelabelConfigs,
+      );
+    }
+
+    let relabeledLabels: readonly Label[] | null | undefined;
+    if (cached !== undefined) {
+      relabeledLabels = cached;
+    } else if (this.enableMetadataRelabeling) {
+      relabeledLabels = metricRelabeling?.labels;
+    } else {
+      relabeledLabels = applyRelabelConfigs(
+        mergedLabels!,
+        target.job.metricRelabelConfigs,
+      );
+    }
+
+    if (cache && cached === undefined && relabeledLabels == null) {
+      this.cacheTargetLabels(target, cache, originalFingerprint, null);
+    }
+
+    return { cache, cached, sourceMetadata, metricRelabeling, relabeledLabels };
+  }
+
+  protected transformSample(
+    context: SampleTransformContext,
+    sample: Sample,
+  ): Sample | undefined {
+    const { target } = context;
+    const originalFingerprint = labelsFingerprint(sample.labels);
+    const resolution = this.resolveSampleLabels(
+      context,
+      sample,
+      originalFingerprint,
+    );
+    const { cache, cached, metricRelabeling, relabeledLabels } = resolution;
+    if (!relabeledLabels || !getLabel(relabeledLabels, '__name__')) {
+      return undefined;
+    }
+
+    let relabeled = relabeledLabels;
+    if (this.enableTypeAndUnitLabels && metricRelabeling?.metadata) {
+      relabeled = addMetricTypeAndUnitLabels(
+        relabeledLabels,
+        metricRelabeling.metadata,
+      );
+    }
+    if (cached === undefined) {
+      validateLabelNames(relabeled, target.job.metricNameValidationScheme);
+      if (cache) {
+        this.cacheTargetLabels(target, cache, originalFingerprint, relabeled);
+      }
+    }
+
+    context.labelsByOriginalSeries.set(originalFingerprint, relabeled);
+    if (
+      target.job.honorTimestamps &&
+      context.parsedExplicitTimestampSeries.has(originalFingerprint)
+    ) {
+      context.transformedExplicitTimestampSeries.add(
+        labelsFingerprint(relabeled),
+      );
+    }
+
+    const transformed = createStoredSample({ ...sample, labels: relabeled });
     const transformedFingerprint = labelsFingerprint(transformed.labels);
     context.sourceSampleByTransformedSeries.set(transformedFingerprint, sample);
-    if (metricRelabeling?.metadata) {
-      const metadataKey = JSON.stringify([
-        metricRelabeling.metadata.metricFamilyName,
-        metricRelabeling.metadata.type,
-        metricRelabeling.metadata.help,
-        metricRelabeling.metadata.unit,
-      ]);
-      context.transformedMetadata.set(metadataKey, metricRelabeling.metadata);
-    }
-    if (metricRelabeling?.sourceMetadata) {
-      context.sourceMetadataByTransformedSeries.set(transformedFingerprint, metricRelabeling.sourceMetadata);
-    }
+    this.recordTransformedMetadata(context, resolution, transformedFingerprint);
     return transformed;
+  }
+
+  private recordTransformedMetadata(
+    context: SampleTransformContext,
+    resolution: ReturnType<ScrapeManagerTargetTransform['resolveSampleLabels']>,
+    transformedFingerprint: string,
+  ): void {
+    if (resolution.metricRelabeling?.metadata) {
+      const metadata = resolution.metricRelabeling.metadata;
+      const metadataKey = JSON.stringify([
+        metadata.metricFamilyName,
+        metadata.type,
+        metadata.help,
+        metadata.unit,
+      ]);
+      context.transformedMetadata.set(metadataKey, metadata);
+    }
+    if (resolution.metricRelabeling?.sourceMetadata) {
+      context.sourceMetadataByTransformedSeries.set(
+        transformedFingerprint,
+        resolution.metricRelabeling.sourceMetadata,
+      );
+    }
   }
 
   protected async synthesizeScrapeSamples(
@@ -262,30 +504,66 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     parsed: ParsedScrape,
     transformed: TransformedSamples,
     signal: AbortSignal,
-  ): Promise<Readonly<{ samples: Sample[]; state: Map<string, StartTimestampSynthesisState> | undefined }>> {
-    if (!this.synthesizeStartTimestamps) {return { samples: transformed.samples, state: undefined };}
-    const priorSynthesisState = this.startTimestampSynthesisByTarget.get(target.id) ?? new Map();
+  ): Promise<
+    Readonly<{
+      samples: Sample[];
+      state: Map<string, StartTimestampSynthesisState> | undefined;
+    }>
+  > {
+    if (!this.synthesizeStartTimestamps) {
+      return { samples: transformed.samples, state: undefined };
+    }
+    const priorSynthesisState =
+      this.startTimestampSynthesisByTarget.get(target.id) ?? new Map();
     const nextSynthesisState = new Map<string, StartTimestampSynthesisState>();
     const synthesizedSamples: Sample[] = [];
     for (let index = 0; index < transformed.samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
       const sample = transformed.samples[index]!;
       const fingerprint = labelsFingerprint(sample.labels);
-      const prior = nextSynthesisState.get(fingerprint) ?? priorSynthesisState.get(fingerprint);
-      const sourceSample = transformed.sourceSampleByTransformedSeries.get(fingerprint)!;
-      const synthesisMetadata = this.synthesisMetadata(parsed, transformed, fingerprint);
-      const synthesized = synthesizeStartTimestamp(sample, synthesisMetadata, prior, sourceSample);
-      if (synthesized.outOfOrder) {this.startTimestampSynthesisOutOfOrderTotal += 1;}
-      if (synthesized.state) {nextSynthesisState.set(fingerprint, synthesized.state);}
-      else {nextSynthesisState.delete(fingerprint);}
-      if (synthesized.sample) {synthesizedSamples.push(synthesized.sample);}
+      const prior =
+        nextSynthesisState.get(fingerprint) ??
+        priorSynthesisState.get(fingerprint);
+      const sourceSample =
+        transformed.sourceSampleByTransformedSeries.get(fingerprint)!;
+      const synthesisMetadata = this.synthesisMetadata(
+        parsed,
+        transformed,
+        fingerprint,
+      );
+      const synthesized = synthesizeStartTimestamp(
+        sample,
+        synthesisMetadata,
+        prior,
+        sourceSample,
+      );
+      if (synthesized.outOfOrder) {
+        this.startTimestampSynthesisOutOfOrderTotal += 1;
+      }
+      if (synthesized.state) {
+        nextSynthesisState.set(fingerprint, synthesized.state);
+      } else {
+        nextSynthesisState.delete(fingerprint);
+      }
+      if (synthesized.sample) {
+        synthesizedSamples.push(synthesized.sample);
+      }
     }
     return { samples: synthesizedSamples, state: nextSynthesisState };
   }
 
-  protected synthesisMetadata(parsed: ParsedScrape, transformed: TransformedSamples, fingerprint: string): readonly MetricMetadata[] {
-    if (!this.enableMetadataRelabeling) {return parsed.metadata;}
-    const sourceMetadata = transformed.sourceMetadataByTransformedSeries.get(fingerprint);
+  protected synthesisMetadata(
+    parsed: ParsedScrape,
+    transformed: TransformedSamples,
+    fingerprint: string,
+  ): readonly MetricMetadata[] {
+    if (!this.enableMetadataRelabeling) {
+      return parsed.metadata;
+    }
+    const sourceMetadata =
+      transformed.sourceMetadataByTransformedSeries.get(fingerprint);
     return sourceMetadata === undefined ? [] : [sourceMetadata];
   }
 
@@ -296,10 +574,16 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
   ): Promise<Exemplar[]> {
     const transformed: Exemplar[] = [];
     for (let index = 0; index < exemplars.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
       const exemplar = exemplars[index]!;
-      const seriesLabels = labelsByOriginalSeries.get(labelsFingerprint(exemplar.seriesLabels));
-      if (seriesLabels) {transformed.push(createExemplar({ ...exemplar, seriesLabels }));}
+      const seriesLabels = labelsByOriginalSeries.get(
+        labelsFingerprint(exemplar.seriesLabels),
+      );
+      if (seriesLabels) {
+        transformed.push(createExemplar({ ...exemplar, seriesLabels }));
+      }
     }
     return transformed;
   }
@@ -311,14 +595,20 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
   ): Promise<Exemplar[]> {
     const ingestedSeries = new Set<string>();
     for (let index = 0; index < samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
       ingestedSeries.add(labelsFingerprint(samples[index]!.labels));
     }
     const selected: Exemplar[] = [];
     for (let index = 0; index < exemplars.length; index += 1) {
-      if ((index + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
+      if ((index + 1) % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
       const exemplar = exemplars[index]!;
-      if (ingestedSeries.has(labelsFingerprint(exemplar.seriesLabels))) {selected.push(exemplar);}
+      if (ingestedSeries.has(labelsFingerprint(exemplar.seriesLabels))) {
+        selected.push(exemplar);
+      }
     }
     return selected;
   }
@@ -328,15 +618,18 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     transformedMetadata: ReadonlyMap<string, MetricMetadata>,
     signal: AbortSignal,
   ): Promise<readonly MetricMetadata[]> {
-    if (!this.enableMetadataRelabeling) {return parsed.metadata;}
+    if (!this.enableMetadataRelabeling) {
+      return parsed.metadata;
+    }
     const result: MetricMetadata[] = [];
     let index = 0;
     for (const metadata of transformedMetadata.values()) {
       index += 1;
-      if (index % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}
+      if (index % 1_024 === 0 || signal.aborted) {
+        await scrapeProcessingCheckpoint(signal);
+      }
       result.push(metadata);
     }
     return Object.freeze(result);
   }
-
 }

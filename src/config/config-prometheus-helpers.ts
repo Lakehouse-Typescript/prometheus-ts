@@ -22,7 +22,10 @@ import {
 } from './config-basic-parsers.js';
 import { httpClientConfigKeys, inlineHttpClientConfigFields, parseHttpClientConfigFromRecord } from './config-http-parsers.js';
 import { parseStaticConfigs } from './config-static-discovery-parsers.js';
-import { parseServiceDiscoveryConfigs, serviceDiscoveryConfigKeys } from './config-consul-kubernetes-parsers.js';
+import {
+  parseServiceDiscoveryConfigs,
+  serviceDiscoveryConfigKeys,
+} from './config-service-discovery.js';
 
 type ConfigSections = Readonly<{
   root: Record<string, unknown>;

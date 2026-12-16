@@ -1,6 +1,11 @@
 import type { Exemplar } from '../model/exemplar.js';
 import { labelsFingerprint, normalizeLabels } from '../model/labels.js';
-import { addMetricTypeAndUnitLabels, createMetricMetadata, type MetricMetadata, type MetricType } from '../model/metadata.js';
+import {
+  addMetricTypeAndUnitLabels,
+  createMetricMetadata,
+  type MetricMetadata,
+  type MetricType,
+} from '../model/metadata.js';
 import { createSample, type Sample } from '../model/sample.js';
 import type { OtlpConfig } from '../config/index.js';
 import {
@@ -19,21 +24,30 @@ import type {
   OtlpTranslationResult,
 } from './types.js';
 
-function attributeMap(attributes: readonly OtlpAttribute[]): ReadonlyMap<string, string> {
-  return new Map(attributes.map((attribute) => [attribute.key, attributeValue(attribute.value)]));
+function attributeMap(
+  attributes: readonly OtlpAttribute[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    attributes.map((attribute) => [
+      attribute.key,
+      attributeValue(attribute.value),
+    ]),
+  );
 }
 
 function escapeUnderscores(name: string): string {
-  return name.replaceAll(/[^a-zA-Z0-9_:]+/gu, '_').replace(/_+/gu, '_').replace(/^[0-9]/u, '_$&');
+  return name
+    .replaceAll(/[^a-zA-Z0-9_:]+/gu, '_')
+    .replace(/_+/gu, '_')
+    .replace(/^[0-9]/u, '_$&');
 }
 
 function translateMetricName(name: string, config: OtlpConfig): string {
-  return config.translationStrategy === 'UnderscoreEscapingWithSuffixes'
-    || config.translationStrategy === 'UnderscoreEscapingWithoutSuffixes'
+  return config.translationStrategy === 'UnderscoreEscapingWithSuffixes' ||
+    config.translationStrategy === 'UnderscoreEscapingWithoutSuffixes'
     ? escapeUnderscores(name)
     : name;
 }
-
 
 function translateUnit(unit: string, config: OtlpConfig): string {
   const standard: Readonly<Record<string, string>> = {
@@ -64,9 +78,14 @@ function translateUnit(unit: string, config: OtlpConfig): string {
     Cel: 'celsius',
     '%': 'percent',
   };
-  if (!unit || unit === '1') {return '';}
+  if (!unit || unit === '1') {
+    return '';
+  }
   const [rawMain, rawPer] = unit.split('/', 2);
-  const mainUnit = rawMain && !/[{}]/u.test(rawMain.trim()) ? (standard[rawMain.trim()] ?? rawMain.trim()) : '';
+  const mainUnit =
+    rawMain && !/[{}]/u.test(rawMain.trim())
+      ? (standard[rawMain.trim()] ?? rawMain.trim())
+      : '';
   const perUnits: Readonly<Record<string, string>> = {
     s: 'second',
     m: 'minute',
@@ -76,26 +95,45 @@ function translateUnit(unit: string, config: OtlpConfig): string {
     mo: 'month',
     y: 'year',
   };
-  const perUnit = rawPer && !/[{}]/u.test(rawPer.trim())
-    ? perUnits[rawPer.trim()] ?? rawPer.trim()
-    : '';
-  let translated = [mainUnit, perUnit && `per_${perUnit}`].filter(Boolean).join('_');
-  if (config.translationStrategy === 'UnderscoreEscapingWithSuffixes'
-    || config.translationStrategy === 'UnderscoreEscapingWithoutSuffixes') {
+  const perUnit =
+    rawPer && !/[{}]/u.test(rawPer.trim())
+      ? (perUnits[rawPer.trim()] ?? rawPer.trim())
+      : '';
+  let translated = [mainUnit, perUnit && `per_${perUnit}`]
+    .filter(Boolean)
+    .join('_');
+  if (
+    config.translationStrategy === 'UnderscoreEscapingWithSuffixes' ||
+    config.translationStrategy === 'UnderscoreEscapingWithoutSuffixes'
+  ) {
     translated = escapeUnderscores(translated).replace(/^_|_$/gu, '');
   }
   return translated;
 }
 
-function appendSuffix(name: string, suffix: string, removePrevious = false): string {
-  if (!suffix) {return name;}
+function appendSuffix(
+  name: string,
+  suffix: string,
+  removePrevious = false,
+): string {
+  if (!suffix) {
+    return name;
+  }
   const base = removePrevious
-    ? name.split('_').filter((token) => token !== suffix).join('_')
+    ? name
+        .split('_')
+        .filter((token) => token !== suffix)
+        .join('_')
     : name;
-  return base === suffix || base.endsWith(`_${suffix}`) ? base : `${base}_${suffix}`;
+  return base === suffix || base.endsWith(`_${suffix}`)
+    ? base
+    : `${base}_${suffix}`;
 }
 
-function translatedMetricNames(metric: OtlpMetric, config: OtlpConfig): Readonly<{
+function translatedMetricNames(
+  metric: OtlpMetric,
+  config: OtlpConfig,
+): Readonly<{
   familyName: string;
   metricName: string;
   metricType: MetricType;
@@ -104,15 +142,19 @@ function translatedMetricNames(metric: OtlpMetric, config: OtlpConfig): Readonly
   let type: MetricType;
   if (metric.data.kind === 'sum') {
     type = metric.data.isMonotonic ? 'counter' : 'gauge';
-  } else if (metric.data.kind === 'histogram' || metric.data.kind === 'exponentialHistogram') {
+  } else if (
+    metric.data.kind === 'histogram' ||
+    metric.data.kind === 'exponentialHistogram'
+  ) {
     type = 'histogram';
   } else if (metric.data.kind === 'summary') {
     type = 'summary';
   } else {
     type = 'gauge';
   }
-  const strategyAddsSuffixes = config.translationStrategy === 'UnderscoreEscapingWithSuffixes'
-    || config.translationStrategy === 'NoUTF8EscapingWithSuffixes';
+  const strategyAddsSuffixes =
+    config.translationStrategy === 'UnderscoreEscapingWithSuffixes' ||
+    config.translationStrategy === 'NoUTF8EscapingWithSuffixes';
   const unit = strategyAddsSuffixes ? translateUnit(metric.unit, config) : '';
   const familyName = appendSuffix(base, unit);
   let fullMetricName = familyName;
@@ -121,12 +163,17 @@ function translatedMetricNames(metric: OtlpMetric, config: OtlpConfig): Readonly
   } else if (type === 'gauge' && metric.unit === '1' && strategyAddsSuffixes) {
     fullMetricName = appendSuffix(familyName, 'ratio', true);
   }
-  return Object.freeze({ familyName, metricName: fullMetricName, metricType: type });
+  return Object.freeze({
+    familyName,
+    metricName: fullMetricName,
+    metricType: type,
+  });
 }
 
-
-
-function translateResourceAttributes(resource: OtlpResourceMetrics, config: OtlpConfig): Readonly<{
+function translateResourceAttributes(
+  resource: OtlpResourceMetrics,
+  config: OtlpConfig,
+): Readonly<{
   labels: ReadonlyMap<string, string>;
   targetInfoLabels: ReadonlyMap<string, string>;
 }> {
@@ -135,38 +182,66 @@ function translateResourceAttributes(resource: OtlpResourceMetrics, config: Otlp
   const serviceNamespace = attributes.get('service.namespace');
   const serviceInstanceId = attributes.get('service.instance.id');
   const identify = new Map<string, string>();
-  if (serviceName) {identify.set('job', serviceNamespace ? `${serviceNamespace}/${serviceName}` : serviceName);}
-  if (serviceInstanceId) {identify.set('instance', serviceInstanceId);}
-  const promoted = new Map<string, string>();
+  if (serviceName) {
+    identify.set(
+      'job',
+      serviceNamespace ? `${serviceNamespace}/${serviceName}` : serviceName,
+    );
+  }
+  if (serviceInstanceId) {
+    identify.set('instance', serviceInstanceId);
+  }
+  const promoted = new Map(identify);
   const targetInfo = new Map<string, string>();
   const specific = new Set(config.promoteResourceAttributes);
   const ignored = new Set(config.ignoreResourceAttributes);
   for (const [name, value] of attributes) {
-    const isIdentifying = name === 'service.name' || name === 'service.namespace' || name === 'service.instance.id';
-    if (config.promoteAllResourceAttributes
-      ? !ignored.has(name)
-      : specific.has(name)) {
+    const isIdentifying =
+      name === 'service.name' ||
+      name === 'service.namespace' ||
+      name === 'service.instance.id';
+    if (
+      config.promoteAllResourceAttributes
+        ? !ignored.has(name)
+        : specific.has(name)
+    ) {
       promoted.set(labelName(name, config), value);
     } else if (!isIdentifying || config.keepIdentifyingResourceAttributes) {
       targetInfo.set(labelName(name, config), value);
     }
   }
-  for (const [name, value] of identify) {targetInfo.set(name, value);}
+  for (const [name, value] of identify) {
+    promoted.set(name, value);
+    targetInfo.set(name, value);
+  }
   return Object.freeze({ labels: promoted, targetInfoLabels: targetInfo });
 }
 
-function translateScopeAttributes(scope: OtlpScope, config: OtlpConfig): ReadonlyMap<string, string> {
-  if (!config.promoteScopeMetadata) {return new Map();}
+function translateScopeAttributes(
+  scope: OtlpScope,
+  config: OtlpConfig,
+): ReadonlyMap<string, string> {
+  if (!config.promoteScopeMetadata) {
+    return new Map();
+  }
   const labels = new Map<string, string>();
-  if (scope.name) {labels.set('otel_scope_name', scope.name);}
-  if (scope.version) {labels.set('otel_scope_version', scope.version);}
-  if (scope.schemaUrl) {labels.set('otel_scope_schema_url', scope.schemaUrl);}
+  if (scope.name) {
+    labels.set('otel_scope_name', scope.name);
+  }
+  if (scope.version) {
+    labels.set('otel_scope_version', scope.version);
+  }
+  if (scope.schemaUrl) {
+    labels.set('otel_scope_schema_url', scope.schemaUrl);
+  }
   for (const attribute of scope.attributes) {
-    labels.set(labelName(`otel_scope_${attribute.key}`, config), attributeValue(attribute.value));
+    labels.set(
+      labelName(`otel_scope_${attribute.key}`, config),
+      attributeValue(attribute.value),
+    );
   }
   return labels;
 }
-
 
 function metadataFor(
   names: Readonly<{ familyName: string; metricType: MetricType }>,
@@ -180,14 +255,21 @@ function metadataFor(
   });
 }
 
-
 function addMetadata(
   output: Map<string, MetricMetadata>,
   names: Readonly<{ familyName: string; metricType: MetricType }>,
   metric: OtlpMetric,
 ): void {
   const entry = metadataFor(names, metric);
-  output.set(JSON.stringify([entry.metricFamilyName, entry.type, entry.help, entry.unit]), entry);
+  output.set(
+    JSON.stringify([
+      entry.metricFamilyName,
+      entry.type,
+      entry.help,
+      entry.unit,
+    ]),
+    entry,
+  );
 }
 
 function addTargetInfo(
@@ -201,18 +283,22 @@ function addTargetInfo(
   const { targetInfoLabels } = translateResourceAttributes(resource, config);
   const job = targetInfoLabels.get('job');
   const instance = targetInfoLabels.get('instance');
-  if (!job && !instance) {return;}
+  if (!job && !instance) {
+    return;
+  }
   const labels = new Map<string, string>([['__name__', 'target_info']]);
-  for (const [name, value] of targetInfoLabels) {labels.set(name, value);}
+  for (const [name, value] of targetInfoLabels) {
+    labels.set(name, value);
+  }
   const entry = createMetricMetadata({
     metricFamilyName: 'target_info',
     type: 'info',
     help: 'Target metadata',
     unit: '',
   });
-  const normalized = parseOtlpInput(() => normalizeLabels(
-    [...labels].map(([name, value]) => ({ name, value })),
-  ));
+  const normalized = parseOtlpInput(() =>
+    normalizeLabels([...labels].map(([name, value]) => ({ name, value }))),
+  );
   const outputLabels = enableTypeAndUnitLabels
     ? addMetricTypeAndUnitLabels(normalized, entry)
     : normalized;
@@ -220,7 +306,15 @@ function addTargetInfo(
     timestampMilliseconds(latestTime, 'OTLP target_info timestamp'),
   );
   output.push(createSample({ labels: outputLabels, timestamp, value: 1 }));
-  metadata.set(JSON.stringify([entry.metricFamilyName, entry.type, entry.help, entry.unit]), entry);
+  metadata.set(
+    JSON.stringify([
+      entry.metricFamilyName,
+      entry.type,
+      entry.help,
+      entry.unit,
+    ]),
+    entry,
+  );
 }
 
 function latestResourceTimestamp(resource: OtlpResourceMetrics): bigint {
@@ -228,7 +322,9 @@ function latestResourceTimestamp(resource: OtlpResourceMetrics): bigint {
   for (const scope of resource.scopeMetrics) {
     for (const metric of scope.metrics) {
       for (const point of metric.data.dataPoints) {
-        if (point.timeUnixNano > latest) {latest = point.timeUnixNano;}
+        if (point.timeUnixNano > latest) {
+          latest = point.timeUnixNano;
+        }
       }
     }
   }
@@ -254,17 +350,24 @@ function processMetric(
 ): number {
   const names = translatedMetricNames(metric, config);
   const data = metric.data;
-  const isNativeDelta = options.enableNativeDeltaIngestion
-    && (data.kind === 'sum' || data.kind === 'histogram' || data.kind === 'exponentialHistogram')
-    && data.aggregationTemporality === 1;
-  const effectiveNames = isNativeDelta ? { ...names, metricType: 'unknown' as const } : names;
+  const isNativeDelta =
+    options.enableNativeDeltaIngestion &&
+    (data.kind === 'sum' ||
+      data.kind === 'histogram' ||
+      data.kind === 'exponentialHistogram') &&
+    data.aggregationTemporality === 1;
+  const effectiveNames = isNativeDelta
+    ? { ...names, metricType: 'unknown' as const }
+    : names;
   const pointMetadata = metadataFor(effectiveNames, metric);
   addMetadata(output.metadata, effectiveNames, metric);
   return processMetricPoints(metric, names, pointMetadata, {
     resourceLabels,
     scopeLabels,
     config,
-    ...(options.getPointRejection === undefined ? {} : { getPointRejection: options.getPointRejection }),
+    ...(options.getPointRejection === undefined
+      ? {}
+      : { getPointRejection: options.getPointRejection }),
     enableNativeDeltaIngestion: options.enableNativeDeltaIngestion,
     enableTypeAndUnitLabels: options.enableTypeAndUnitLabels,
     samples: output.samples,
@@ -285,17 +388,37 @@ export function translateOtlpMetrics(
   const metadata = new Map<string, MetricMetadata>();
   const rejectedMessages: string[] = [];
   let rejectedDataPoints = 0;
-  const options = { getPointRejection, enableNativeDeltaIngestion, enableTypeAndUnitLabels };
+  const options = {
+    getPointRejection,
+    enableNativeDeltaIngestion,
+    enableTypeAndUnitLabels,
+  };
   const output = { samples, exemplars, metadata, rejectedMessages };
 
   for (const resource of request.resourceMetrics) {
     const translatedResource = translateResourceAttributes(resource, config);
     const latestTime = latestResourceTimestamp(resource);
-    if (latestTime > 0n) {addTargetInfo(samples, metadata, resource, latestTime, config, enableTypeAndUnitLabels);}
+    if (latestTime > 0n) {
+      addTargetInfo(
+        samples,
+        metadata,
+        resource,
+        latestTime,
+        config,
+        enableTypeAndUnitLabels,
+      );
+    }
     for (const scope of resource.scopeMetrics) {
       const scopeLabels = translateScopeAttributes(scope.scope, config);
       for (const metric of scope.metrics) {
-        rejectedDataPoints += processMetric(metric, translatedResource.labels, scopeLabels, config, options, output);
+        rejectedDataPoints += processMetric(
+          metric,
+          translatedResource.labels,
+          scopeLabels,
+          config,
+          options,
+          output,
+        );
       }
     }
   }

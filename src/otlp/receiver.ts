@@ -18,7 +18,7 @@ export type OtlpReceiverMetrics = Readonly<{
   requestDurationSeconds: number;
 }>;
 
-const maxOtlpRequestBytes = 64 * 1024 * 1024;
+const maxOtlpRequestBytes = 8 * 1024 * 1024;
 const maxOtlpTimestampAheadMs = 10 * 60 * 1_000;
 
 function dataPointCount(data: OtlpMetricData): number {
@@ -27,6 +27,22 @@ function dataPointCount(data: OtlpMetricData): number {
 
 export class OtlpMetricsReceiver {
   private readonly deltaProcessor: OtlpDeltaToCumulativeProcessor;
+  private deltaQueue: Promise<void> = Promise.resolve();
+  private activeRequests = 0;
+
+  tryAcquireRequest(): (() => void) | undefined {
+    if (this.activeRequests >= this.maxConcurrentRequests) {
+      return undefined;
+    }
+    this.activeRequests += 1;
+    let released = false;
+    return () => {
+      if (!released) {
+        this.activeRequests -= 1;
+        released = true;
+      }
+    };
+  }
   private requests = 0;
   private errors = 0;
   private acceptedDataPoints = 0;
@@ -39,19 +55,49 @@ export class OtlpMetricsReceiver {
     private readonly enableNativeDeltaIngestion = false,
     private readonly enableTypeAndUnitLabels = false,
     readonly maxRequestBytes = maxOtlpRequestBytes,
+    readonly maxConcurrentRequests = 2,
   ) {
     if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
       throw new RangeError(
         'OTLP request limit must be a positive safe integer',
       );
     }
+    if (
+      !Number.isSafeInteger(maxConcurrentRequests) ||
+      maxConcurrentRequests <= 0
+    ) {
+      throw new RangeError(
+        'OTLP concurrency limit must be a positive safe integer',
+      );
+    }
     if (enableDeltaToCumulative && enableNativeDeltaIngestion) {
-      throw new TypeError('OTLP delta conversion and native delta ingestion cannot be enabled together');
+      throw new TypeError(
+        'OTLP delta conversion and native delta ' +
+          'ingestion cannot be enabled together',
+      );
     }
     this.deltaProcessor = new OtlpDeltaToCumulativeProcessor();
   }
 
-  async ingest(payload: Buffer, encoding: OtlpEncoding, config: OtlpConfig) {
+  ingest(payload: Buffer, encoding: OtlpEncoding, config: OtlpConfig) {
+    if (!this.enableDeltaToCumulative) {
+      return this.ingestRequest(payload, encoding, config);
+    }
+    const operation = this.deltaQueue.then(() =>
+      this.ingestRequest(payload, encoding, config),
+    );
+    this.deltaQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private async ingestRequest(
+    payload: Buffer,
+    encoding: OtlpEncoding,
+    config: OtlpConfig,
+  ) {
     this.requests += 1;
     const startedAt = performance.now();
     try {
@@ -60,12 +106,15 @@ export class OtlpMetricsReceiver {
           `OTLP request exceeds ${this.maxRequestBytes} bytes`,
         );
       }
-      const request = parseOtlpInput(() => encoding === 'json'
+      const request = parseOtlpInput(() =>
+        encoding === 'json'
           ? decodeOtlpMetricsRequestJson(payload)
-          : decodeOtlpMetricsRequestProtobuf(payload));
-      const normalized = this.enableDeltaToCumulative
-        ? this.deltaProcessor.transform(request)
-        : request;
+          : decodeOtlpMetricsRequestProtobuf(payload),
+      );
+      const transaction = this.enableDeltaToCumulative
+        ? this.deltaProcessor.stage(request)
+        : undefined;
+      const normalized = transaction?.request ?? request;
       const maxTimestamp = Date.now() + maxOtlpTimestampAheadMs;
       const translated = translateOtlpMetrics(
         normalized,
@@ -77,23 +126,41 @@ export class OtlpMetricsReceiver {
         this.enableTypeAndUnitLabels,
       );
       const totalDataPoints = normalized.resourceMetrics.reduce(
-        (total, resource) => total + resource.scopeMetrics.reduce(
-          (scopeTotal, scope) => scopeTotal + scope.metrics.reduce(
-            (metricTotal, metric) => metricTotal + dataPointCount(metric.data),
+        (total, resource) =>
+          total +
+          resource.scopeMetrics.reduce(
+            (scopeTotal, scope) =>
+              scopeTotal +
+              scope.metrics.reduce(
+                (metricTotal, metric) =>
+                  metricTotal + dataPointCount(metric.data),
+                0,
+              ),
             0,
           ),
-          0,
-        ),
         0,
       );
-      if (translated.samples.some((sample) => sample.timestamp > maxTimestamp)) {
+      if (
+        translated.samples.some((sample) => sample.timestamp > maxTimestamp)
+      ) {
         throw new OtlpRequestError(
           'OTLP sample timestamp is too far in the future',
         );
       }
-      const exemplars = translated.exemplars.filter((exemplar) => exemplar.timestamp <= maxTimestamp);
-      await this.database.appendWithData(translated.samples, exemplars, translated.metadata, 'otlp');
-      this.acceptedDataPoints += Math.max(0, totalDataPoints - translated.rejectedDataPoints);
+      const exemplars = translated.exemplars.filter(
+        (exemplar) => exemplar.timestamp <= maxTimestamp,
+      );
+      await this.database.appendWithData(
+        translated.samples,
+        exemplars,
+        translated.metadata,
+        'otlp',
+      );
+      transaction?.commit();
+      this.acceptedDataPoints += Math.max(
+        0,
+        totalDataPoints - translated.rejectedDataPoints,
+      );
       this.rejectedDataPoints += translated.rejectedDataPoints;
       return exemplars.length === translated.exemplars.length
         ? translated

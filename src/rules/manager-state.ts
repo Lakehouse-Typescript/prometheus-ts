@@ -1,7 +1,10 @@
 import type { Appendable } from '../storage/interfaces.js';
 import type { PromQLQueryEngine } from '../promql/engine.js';
 import type { RuleGroup } from './parser.js';
-import { planRuleEvaluationBatches, type RuleEvaluationBatch } from './dependencies.js';
+import {
+  planRuleEvaluationBatches,
+  type RuleEvaluationBatch,
+} from './dependencies.js';
 import { createSample } from '../model/sample.js';
 import type { Label } from '../model/labels.js';
 import {
@@ -11,15 +14,24 @@ import {
   type MutableGroupStatus,
   type RuleManagerOptions,
 } from './manager-types.js';
-import { alertingRuleKey, recordingRuleKey, ruleGroupKey, staleMetric, ruleName } from './manager-utils.js';
+import {
+  alertingRuleKey,
+  recordingRuleKey,
+  ruleGroupKey,
+  staleMetric,
+  ruleName,
+} from './manager-utils.js';
 import { log } from '../util/logger.js';
 
 export abstract class RuleManagerState {
   protected readonly alerts = new Map<string, MutableAlert>();
-  protected readonly recordingRuleSeries = new Map<string, {
-    labels: Map<string, readonly Label[]>;
-    lastEvaluation: number;
-  }>();
+  protected readonly recordingRuleSeries = new Map<
+    string,
+    {
+      labels: Map<string, readonly Label[]>;
+      lastEvaluation: number;
+    }
+  >();
   protected readonly groupStates = new Map<string, MutableGroupStatus>();
   protected groups: readonly RuleGroup[] = [];
   protected queryEngine: PromQLQueryEngine;
@@ -31,10 +43,18 @@ export abstract class RuleManagerState {
   protected readonly enableTypeAndUnitLabels: boolean;
   readonly autoRecordingMetadata: boolean;
   protected readonly storage: Appendable;
-  protected readonly onAlertsChanged: ((alerts: readonly AlertStatus[], timestamp: number) => void | Promise<void>) | undefined;
+  protected readonly onAlertsChanged:
+    | ((
+        alerts: readonly AlertStatus[],
+        timestamp: number,
+      ) => void | Promise<void>)
+    | undefined;
   protected readonly externalUrl: string;
   protected readonly ruleEvaluationLimiter: RuleEvaluationLimiter | undefined;
-  protected ruleEvaluationBatches = new Map<string, readonly RuleEvaluationBatch[]>();
+  protected ruleEvaluationBatches = new Map<
+    string,
+    readonly RuleEvaluationBatch[]
+  >();
   protected templateExpansions = 0;
   protected templateExpansionFailures = 0;
   protected alertNotificationQueue: Promise<void> = Promise.resolve();
@@ -47,7 +67,12 @@ export abstract class RuleManagerState {
     queryEngine: PromQLQueryEngine,
     storage: Appendable,
     externalLabels: Readonly<Record<string, string>> = {},
-    onAlertsChanged: ((alerts: readonly AlertStatus[], timestamp: number) => void | Promise<void>) | undefined = undefined,
+    onAlertsChanged:
+      | ((
+          alerts: readonly AlertStatus[],
+          timestamp: number,
+        ) => void | Promise<void>)
+      | undefined = undefined,
     externalUrl = '',
     options: RuleManagerOptions = {},
   ) {
@@ -65,9 +90,13 @@ export abstract class RuleManagerState {
     this.autoRecordingMetadata = options.autoRecordingMetadata ?? false;
     const maxConcurrentEvals = options.maxConcurrentEvals ?? 4;
     if (!Number.isSafeInteger(maxConcurrentEvals) || maxConcurrentEvals <= 0) {
-      throw new RangeError('Maximum concurrent rule evaluations must be a positive safe integer');
+      throw new RangeError(
+        'Maximum concurrent rule evaluations must be a positive safe integer',
+      );
     }
-    this.ruleEvaluationLimiter = this.enableConcurrentRuleEval ? new RuleEvaluationLimiter(maxConcurrentEvals) : undefined;
+    this.ruleEvaluationLimiter = this.enableConcurrentRuleEval
+      ? new RuleEvaluationLimiter(maxConcurrentEvals)
+      : undefined;
     this.forOutageToleranceMs = options.forOutageToleranceMs ?? 3_600_000;
     this.forGracePeriodMs = options.forGracePeriodMs ?? 600_000;
     for (const [name, value] of [
@@ -75,12 +104,16 @@ export abstract class RuleManagerState {
       ['grace period', this.forGracePeriodMs],
     ] as const) {
       if (!Number.isSafeInteger(value) || value < 0) {
-        throw new RangeError(`Alert for-state ${name} must be a non-negative safe integer`);
+        throw new RangeError(
+          `Alert for-state ${name} must be a non-negative safe integer`,
+        );
       }
     }
     this.configureGroups(groups);
     if (options.restoreForState) {
-      for (const group of groups) {this.forStateRestorePending.add(ruleGroupKey(group));}
+      for (const group of groups) {
+        this.forStateRestorePending.add(ruleGroupKey(group));
+      }
     }
   }
 
@@ -93,19 +126,26 @@ export abstract class RuleManagerState {
         lastEvaluation: undefined,
         evaluationDurationSeconds: undefined,
         lastError: undefined,
-        ruleHealth: new Map(group.rules.map((rule) => [ruleName(rule), 'unknown'])),
+        ruleHealth: new Map(
+          group.rules.map((rule) => [ruleName(rule), 'unknown']),
+        ),
         ruleLastEvaluation: new Map(),
         ruleEvaluationDurationSeconds: new Map(),
         ruleLastError: new Map(),
       });
       if (this.enableConcurrentRuleEval) {
-        this.ruleEvaluationBatches.set(ruleGroupKey(group), planRuleEvaluationBatches(group.rules, this.allowUnquotedUTF8Names));
+        this.ruleEvaluationBatches.set(
+          ruleGroupKey(group),
+          planRuleEvaluationBatches(group.rules, this.allowUnquotedUTF8Names),
+        );
       }
     }
   }
 
   start(): void {
-    if (this.controller) {return;}
+    if (this.controller) {
+      return;
+    }
     this.controller = new AbortController();
     const signal = this.controller.signal;
     this.loops = this.groups.map((group) => this.runGroup(group, signal));
@@ -119,12 +159,29 @@ export abstract class RuleManagerState {
   }
 
   async evaluateAt(timestamp: number): Promise<void> {
-    if (!Number.isSafeInteger(timestamp)) {throw new RangeError('Rule evaluation timestamp must be safe integer milliseconds');}
-    if (this.controller) {throw new Error('Cannot evaluate rules manually while the rule manager is running');}
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new RangeError(
+        'Rule evaluation timestamp must be safe integer milliseconds',
+      );
+    }
+    if (this.controller) {
+      throw new Error(
+        'Cannot evaluate rules manually while the rule manager is running',
+      );
+    }
     for (const group of this.groups) {
       await this.evaluateGroup(group, timestamp);
       const error = this.groupStates.get(ruleGroupKey(group))?.lastError;
-      if (error) {throw new Error(`Rule group ${JSON.stringify(group.name)} failed at ${timestamp}: ${error}`);}
+      if (error) {
+        throw new Error(
+          'Rule group ' +
+            `${JSON.stringify(group.name)}` +
+            ' failed at ' +
+            `${timestamp}` +
+            ': ' +
+            `${error}`,
+        );
+      }
     }
   }
 
@@ -135,55 +192,97 @@ export abstract class RuleManagerState {
   ): Promise<void> {
     const wasRunning = this.controller !== undefined;
     await this.stop();
-    const activeRecordingRules = new Set(groups.flatMap((group) => group.rules
-      .filter((rule) => rule.kind === 'recording')
-      .map((rule) => recordingRuleKey(ruleGroupKey(group), rule.record))));
-    const activeRules = new Set(groups.flatMap((group) => group.rules
-      .filter((rule) => rule.kind === 'alerting')
-      .map((rule) => alertingRuleKey(ruleGroupKey(group), rule.alert))));
-    const removed = [...this.alerts].filter(([, alert]) => !activeRules.has(alertingRuleKey(alert.group, alert.name)));
-    const timestamp = removed.reduce((latest, [, alert]) => Math.max(latest, alert.lastActiveAt + 1), Date.now());
+    const activeRecordingRules = new Set(
+      groups.flatMap((group) =>
+        group.rules
+          .filter((rule) => rule.kind === 'recording')
+          .map((rule) => recordingRuleKey(ruleGroupKey(group), rule)),
+      ),
+    );
+    const activeRules = new Set(
+      groups.flatMap((group) =>
+        group.rules
+          .filter((rule) => rule.kind === 'alerting')
+          .map((rule) => alertingRuleKey(ruleGroupKey(group), rule.alert)),
+      ),
+    );
+    const removed = [...this.alerts].filter(
+      ([, alert]) => !activeRules.has(alertingRuleKey(alert.group, alert.name)),
+    );
+    const timestamp = removed.reduce(
+      (latest, [, alert]) => Math.max(latest, alert.lastActiveAt + 1),
+      Date.now(),
+    );
     const staleAlertSamples = removed.flatMap(([, alert]) => [
-      staleMetric('ALERTS', { ...alert.labels, alertstate: alert.state }, timestamp),
+      staleMetric(
+        'ALERTS',
+        { ...alert.labels, alertstate: alert.state },
+        timestamp,
+      ),
       staleMetric('ALERTS_FOR_STATE', alert.labels, timestamp),
     ]);
-    const removedRecordings = [...this.recordingRuleSeries]
-      .filter(([key]) => !activeRecordingRules.has(key));
+    const removedRecordings = [...this.recordingRuleSeries].filter(
+      ([key]) => !activeRecordingRules.has(key),
+    );
     const staleRecordingSamples = removedRecordings.flatMap(([, recorded]) => {
       const staleTimestamp = Math.max(timestamp, recorded.lastEvaluation + 1);
-      return [...recorded.labels.values()].map((labels) => createSample({
-        labels,
-        timestamp: staleTimestamp,
-        value: Number.NaN,
-        stale: true,
-      }));
+      return [...recorded.labels.values()].map((labels) =>
+        createSample({
+          labels,
+          timestamp: staleTimestamp,
+          value: Number.NaN,
+          stale: true,
+        }),
+      );
     });
     try {
       const staleSamples = [...staleAlertSamples, ...staleRecordingSamples];
-      if (staleSamples.length > 0) {await this.storage.append(staleSamples);}
+      if (staleSamples.length > 0) {
+        await this.storage.append(staleSamples);
+      }
     } catch (error) {
-      if (wasRunning) {this.start();}
+      if (wasRunning) {
+        this.start();
+      }
       throw error;
     }
-    for (const [key] of removed) {this.alerts.delete(key);}
-    for (const [key] of removedRecordings) {this.recordingRuleSeries.delete(key);}
+    for (const [key] of removed) {
+      this.alerts.delete(key);
+    }
+    for (const [key] of removedRecordings) {
+      this.recordingRuleSeries.delete(key);
+    }
 
     this.queryEngine = queryEngine;
     this.externalLabels = externalLabels;
     this.configureGroups(groups);
     const groupKeys = new Set(groups.map((group) => ruleGroupKey(group)));
     for (const key of this.forStateRestorePending) {
-      if (!groupKeys.has(key)) {this.forStateRestorePending.delete(key);}
+      if (!groupKeys.has(key)) {
+        this.forStateRestorePending.delete(key);
+      }
     }
-    if (wasRunning) {this.start();}
+    if (wasRunning) {
+      this.start();
+    }
     try {
       await this.notifyAlertsChanged(timestamp);
     } catch (error) {
-      log('warn', `Alert notification update failed: ${error instanceof Error ? error.message : String(error)}`);
+      log(
+        'warn',
+        'Alert notification update failed: ' +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 
-  protected abstract runGroup(group: RuleGroup, signal: AbortSignal): Promise<void>;
-  protected abstract evaluateGroup(group: RuleGroup, timestamp: number): Promise<void>;
+  protected abstract runGroup(
+    group: RuleGroup,
+    signal: AbortSignal,
+  ): Promise<void>;
+  protected abstract evaluateGroup(
+    group: RuleGroup,
+    timestamp: number,
+  ): Promise<void>;
   protected abstract notifyAlertsChanged(timestamp: number): Promise<void>;
 }

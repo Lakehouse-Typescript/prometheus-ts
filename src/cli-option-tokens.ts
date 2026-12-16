@@ -5,7 +5,6 @@ export type ParsedCliTokens = Readonly<{
 }>;
 
 export function parseCliTokens(args: readonly string[]): ParsedCliTokens {
-
   const values = new Map<string, string>();
   const flags = new Set<string>();
   const listenAddressValues: string[] = [];
@@ -40,6 +39,7 @@ export function parseCliTokens(args: readonly string[]): ParsedCliTokens {
     'web.max-notifications-subscribers',
     'web.remote-read.max-request-bytes',
     'web.otlp.max-request-bytes',
+    'web.otlp.max-concurrent-requests',
     'web.cors.origin',
     'storage.tsdb.out-of-order-time-window',
     'storage.tsdb.retention.time',
@@ -48,30 +48,53 @@ export function parseCliTokens(args: readonly string[]): ParsedCliTokens {
   ]);
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
-    if (!argument?.startsWith('--')) {throw new TypeError(`Unexpected argument ${JSON.stringify(argument)}`);}
+    if (!argument?.startsWith('--')) {
+      throw new TypeError(`Unexpected argument ${JSON.stringify(argument)}`);
+    }
     const separator = argument.indexOf('=', 2);
     const name = argument.slice(2, separator === -1 ? undefined : separator);
-    const inlineValue = separator === -1
-      ? undefined
-      : argument.slice(separator + 1);
-    if (!name) {throw new TypeError('Flag name is empty');}
+    const inlineValue =
+      separator === -1 ? undefined : argument.slice(separator + 1);
+    if (!name) {
+      throw new TypeError('Flag name is empty');
+    }
     if (name === 'help' || name === 'version') {
-      if (inlineValue !== undefined) {throw new TypeError(`Flag --${name} does not accept a value`);}
+      if (inlineValue !== undefined) {
+        throw new TypeError(`Flag --${name} does not accept a value`);
+      }
       flags.add(name);
       continue;
     }
     if (booleanFlags.has(name)) {
-      if (inlineValue === undefined || inlineValue === 'true') {flags.add(name);}
-      else if (inlineValue === 'false') {flags.delete(name);}
-      else {throw new TypeError(`Flag --${name} must be true or false`);}
+      if (inlineValue === undefined || inlineValue === 'true') {
+        flags.add(name);
+      } else if (inlineValue === 'false') {
+        flags.delete(name);
+      } else {
+        throw new TypeError(`Flag --${name} must be true or false`);
+      }
       continue;
     }
-    if (!valueFlags.has(name)) {throw new TypeError(`Unknown flag --${name}`);}
+    if (!valueFlags.has(name)) {
+      throw new TypeError(`Unknown flag --${name}`);
+    }
     const value = inlineValue ?? args[index + 1];
-    if (value === undefined || value.startsWith('--')) {throw new TypeError(`Flag --${name} needs a value`);}
-    if (name === 'web.listen-address') {listenAddressValues.push(value);}
-    else {values.set(name, name === 'enable-feature' && values.has(name) ? `${values.get(name)},${value}` : value);}
-    if (inlineValue === undefined) {index += 1;}
+    if (value === undefined || value.startsWith('--')) {
+      throw new TypeError(`Flag --${name} needs a value`);
+    }
+    if (name === 'web.listen-address') {
+      listenAddressValues.push(value);
+    } else {
+      values.set(
+        name,
+        name === 'enable-feature' && values.has(name)
+          ? `${values.get(name)},${value}`
+          : value,
+      );
+    }
+    if (inlineValue === undefined) {
+      index += 1;
+    }
   }
   return { values, flags, listenAddressValues };
 }

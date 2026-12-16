@@ -6,11 +6,12 @@ import type {
   OtlpRequest,
 } from './types.js';
 import { OtlpRequestError } from './errors.js';
+import { createHash } from 'node:crypto';
 
 const uint64Max = (1n << 64n) - 1n;
 const noRecordedValueMask = 1;
 
-type DeltaState =
+type DeltaState = (
   | Readonly<{ kind: 'sum'; startTime: bigint; endTime: bigint; value: number }>
   | Readonly<{
       kind: 'histogram';
@@ -32,37 +33,81 @@ type DeltaState =
       zeroCount: bigint;
       positive: ReadonlyMap<number, bigint>;
       negative: ReadonlyMap<number, bigint>;
-    }>;
+    }>
+) &
+  Readonly<{ inputStart: bigint; inputFingerprint: string }>;
+
+type DeltaPoint =
+  OtlpNumberPoint | OtlpHistogramPoint | OtlpExponentialHistogramPoint;
+
+function pointFingerprint(point: DeltaPoint): string {
+  const { attributes: _attributes, exemplars: _exemplars, ...data } = point;
+  return createHash('sha256')
+    .update(
+      JSON.stringify(data, (_key, value: unknown) => {
+        if (typeof value === 'bigint') {
+          return `${value}n`;
+        }
+        if (typeof value === 'number' && !Number.isFinite(value)) {
+          return String(value);
+        }
+        return value;
+      }),
+    )
+    .digest('hex');
+}
 
 function attributeValue(value: unknown): string {
-  if (typeof value === 'string') {return value;}
-  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'bigint') {return String(value);}
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    typeof value === 'boolean' ||
+    typeof value === 'number' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
   return JSON.stringify(value) ?? String(value);
 }
 
 function labelsKey(attributes: OtlpNumberPoint['attributes']): string {
-  return JSON.stringify(attributes.map(({ key, value }) => [key, attributeValue(value)]).sort(([a], [b]) => String(a).localeCompare(String(b))));
+  return JSON.stringify(
+    attributes
+      .map(({ key, value }) => [key, attributeValue(value)])
+      .sort(([a], [b]) => String(a).localeCompare(String(b))),
+  );
 }
 
-function bucketMap(input: Readonly<{ offset: number; bucketCounts: readonly bigint[] }>, sourceScale: number, targetScale: number): Map<number, bigint> {
+function bucketMap(
+  input: Readonly<{ offset: number; bucketCounts: readonly bigint[] }>,
+  sourceScale: number,
+  targetScale: number,
+): Map<number, bigint> {
   const downscaleShift = sourceScale - targetScale;
   const result = new Map<number, bigint>();
   input.bucketCounts.forEach((count, index) => {
-    if (count === 0n) {return;}
+    if (count === 0n) {
+      return;
+    }
     const originalIndex = input.offset + index;
     let bucket: number;
     if (downscaleShift >= 53) {
       bucket = originalIndex < 0 ? -1 : 0;
     } else {
-      bucket = Math.floor(originalIndex / (2 ** downscaleShift));
+      bucket = Math.floor(originalIndex / 2 ** downscaleShift);
     }
     result.set(bucket, (result.get(bucket) ?? 0n) + count);
   });
   return result;
 }
 
-function denseBuckets(buckets: ReadonlyMap<number, bigint>): Readonly<{ offset: number; bucketCounts: readonly bigint[] }> {
-  if (buckets.size === 0) {return Object.freeze({ offset: 0, bucketCounts: Object.freeze([]) });}
+function denseBuckets(
+  buckets: ReadonlyMap<number, bigint>,
+): Readonly<{ offset: number; bucketCounts: readonly bigint[] }> {
+  if (buckets.size === 0) {
+    return Object.freeze({ offset: 0, bucketCounts: Object.freeze([]) });
+  }
   const indices = [...buckets.keys()].sort((left, right) => left - right);
   const offset = indices[0] ?? 0;
   const end = indices[indices.length - 1] ?? offset;
@@ -71,23 +116,44 @@ function denseBuckets(buckets: ReadonlyMap<number, bigint>): Readonly<{ offset: 
       'OTLP exponential histogram span exceeds one million buckets',
     );
   }
-  const bucketCounts = Array.from({ length: end - offset + 1 }, (_, index) => buckets.get(offset + index) ?? 0n);
+  const bucketCounts = Array.from(
+    { length: end - offset + 1 },
+    (_, index) => buckets.get(offset + index) ?? 0n,
+  );
   return Object.freeze({ offset, bucketCounts: Object.freeze(bucketCounts) });
 }
 
-function mergeCounts(left: ReadonlyMap<number, bigint>, right: ReadonlyMap<number, bigint>): Map<number, bigint> {
+function mergeCounts(
+  left: ReadonlyMap<number, bigint>,
+  right: ReadonlyMap<number, bigint>,
+): Map<number, bigint> {
   const merged = new Map(left);
-  for (const [index, count] of right) {merged.set(index, (merged.get(index) ?? 0n) + count);}
+  for (const [index, count] of right) {
+    merged.set(index, (merged.get(index) ?? 0n) + count);
+  }
   return merged;
 }
 
-function isContiguous(previous: DeltaState | undefined, startTime: bigint): previous is DeltaState {
+function isContiguous(
+  previous: DeltaState | undefined,
+  startTime: bigint,
+): previous is DeltaState {
   return previous !== undefined && previous.endTime === startTime;
 }
 
-function validInterval(point: Readonly<{ startTimeUnixNano: bigint; timeUnixNano: bigint; flags: number }>): boolean {
-  return point.timeUnixNano > 0n
-    && (isStale(point.flags) || point.startTimeUnixNano === 0n || point.startTimeUnixNano <= point.timeUnixNano);
+function validInterval(
+  point: Readonly<{
+    startTimeUnixNano: bigint;
+    timeUnixNano: bigint;
+    flags: number;
+  }>,
+): boolean {
+  return (
+    point.timeUnixNano > 0n &&
+    (isStale(point.flags) ||
+      point.startTimeUnixNano === 0n ||
+      point.startTimeUnixNano <= point.timeUnixNano)
+  );
 }
 
 function isStale(flags: number): boolean {
@@ -95,64 +161,183 @@ function isStale(flags: number): boolean {
 }
 
 function validateDeltaSumPoint(point: OtlpNumberPoint): string | undefined {
-  if (!validInterval(point)) {return 'OTLP delta datapoint must have a valid time interval';}
-  if (!isStale(point.flags) && point.value === undefined) {return 'OTLP NumberDataPoint is missing a value';}
+  if (!validInterval(point)) {
+    return 'OTLP delta datapoint must have a valid time interval';
+  }
+  if (!isStale(point.flags) && point.value === undefined) {
+    return 'OTLP NumberDataPoint is missing a value';
+  }
   return undefined;
 }
 
-function validateDeltaHistogramPoint(point: OtlpHistogramPoint): string | undefined {
-  if (!validInterval(point)) {return 'OTLP delta histogram must have a valid time interval';}
-  if (isStale(point.flags)) {return undefined;}
-  if (point.bucketCounts.length > 1_000_000) {return 'OTLP HistogramDataPoint exceeds one million buckets';}
-  if (point.count < 0n || point.count > uint64Max || point.bucketCounts.some((count) => count < 0n || count > uint64Max)) {
+function validateDeltaHistogramPoint(
+  point: OtlpHistogramPoint,
+): string | undefined {
+  if (!validInterval(point)) {
+    return 'OTLP delta histogram must have a valid time interval';
+  }
+  if (isStale(point.flags)) {
+    return undefined;
+  }
+  if (point.bucketCounts.length > 1_000_000) {
+    return 'OTLP HistogramDataPoint exceeds one million buckets';
+  }
+  if (
+    point.count < 0n ||
+    point.count > uint64Max ||
+    point.bucketCounts.some((count) => count < 0n || count > uint64Max)
+  ) {
     return 'OTLP HistogramDataPoint counts must be uint64';
   }
-  if (point.count === 0n && point.sum !== 0) {return 'OTLP HistogramDataPoint sum must be zero when count is zero';}
-  if (point.bucketCounts.length !== 0 && point.bucketCounts.length !== point.explicitBounds.length + 1) {
-    return 'OTLP HistogramDataPoint bucketCounts must have one more entry than explicitBounds';
+  if (point.count === 0n && point.sum !== 0) {
+    return 'OTLP HistogramDataPoint sum must be zero when count is zero';
+  }
+  if (
+    point.bucketCounts.length !== 0 &&
+    point.bucketCounts.length !== point.explicitBounds.length + 1
+  ) {
+    return (
+      'OTLP HistogramDataPoint bucketCounts ' +
+      'must have one more entry than ' +
+      'explicitBounds'
+    );
   }
   if (point.bucketCounts.length === 0 && point.explicitBounds.length !== 0) {
     return 'OTLP HistogramDataPoint explicitBounds require bucketCounts';
   }
   for (let index = 0; index < point.explicitBounds.length; index += 1) {
     const bound = point.explicitBounds[index];
-    if (bound === undefined || !Number.isFinite(bound)
-      || (index > 0 && bound <= (point.explicitBounds[index - 1] ?? Number.NEGATIVE_INFINITY))) {
-      return 'OTLP HistogramDataPoint explicitBounds must be finite and strictly increasing';
+    if (
+      bound === undefined ||
+      !Number.isFinite(bound) ||
+      (index > 0 &&
+        bound <= (point.explicitBounds[index - 1] ?? Number.NEGATIVE_INFINITY))
+    ) {
+      return (
+        'OTLP HistogramDataPoint explicitBounds ' +
+        'must be finite and strictly increasing'
+      );
     }
   }
-  const bucketTotal = point.bucketCounts.reduce((total, count) => total + count, 0n);
+  const bucketTotal = point.bucketCounts.reduce(
+    (total, count) => total + count,
+    0n,
+  );
   if (point.bucketCounts.length > 0 && bucketTotal !== point.count) {
     return 'OTLP HistogramDataPoint bucket counts must equal count';
   }
   return undefined;
 }
 
-function validateDeltaExponentialPoint(point: OtlpExponentialHistogramPoint): string | undefined {
-  if (!validInterval(point)) {return 'OTLP delta exponential histogram must have a valid time interval';}
-  if (isStale(point.flags)) {return undefined;}
+function validateDeltaExponentialPoint(
+  point: OtlpExponentialHistogramPoint,
+): string | undefined {
+  if (!validInterval(point)) {
+    return 'OTLP delta exponential histogram must have a valid time interval';
+  }
+  if (isStale(point.flags)) {
+    return undefined;
+  }
   if (!Number.isInteger(point.scale) || point.scale < -4) {
-    return `OTLP ExponentialHistogramDataPoint scale ${point.scale} is below the Prometheus minimum -4`;
+    return (
+      'OTLP ExponentialHistogramDataPoint ' +
+      'scale ' +
+      `${point.scale}` +
+      ' is below the Prometheus minimum -4'
+    );
   }
   if (!Number.isFinite(point.zeroThreshold) || point.zeroThreshold < 0) {
-    return 'OTLP ExponentialHistogramDataPoint zeroThreshold must be finite and non-negative';
+    return (
+      'OTLP ExponentialHistogramDataPoint ' +
+      'zeroThreshold must be finite and ' +
+      'non-negative'
+    );
   }
-  if (point.positive.bucketCounts.length + point.negative.bucketCounts.length > 1_000_000) {
+  if (
+    point.positive.bucketCounts.length + point.negative.bucketCounts.length >
+    1_000_000
+  ) {
     return 'OTLP ExponentialHistogramDataPoint exceeds one million buckets';
   }
-  const counts = [point.zeroCount, ...point.positive.bucketCounts, ...point.negative.bucketCounts];
-  if (point.count < 0n || point.count > uint64Max || counts.some((count) => count < 0n || count > uint64Max)) {
+  const counts = [
+    point.zeroCount,
+    ...point.positive.bucketCounts,
+    ...point.negative.bucketCounts,
+  ];
+  if (
+    point.count < 0n ||
+    point.count > uint64Max ||
+    counts.some((count) => count < 0n || count > uint64Max)
+  ) {
     return 'OTLP ExponentialHistogramDataPoint counts must be uint64';
   }
-  if (point.count === 0n && point.sum !== 0) {return 'OTLP ExponentialHistogramDataPoint sum must be zero when count is zero';}
+  if (point.count === 0n && point.sum !== 0) {
+    return (
+      'OTLP ExponentialHistogramDataPoint sum ' +
+      'must be zero when count is zero'
+    );
+  }
   const bucketTotal = counts.reduce((total, count) => total + count, 0n);
-  if (bucketTotal !== point.count) {return 'OTLP ExponentialHistogramDataPoint bucket counts must equal count';}
+  if (bucketTotal !== point.count) {
+    return 'OTLP ExponentialHistogramDataPoint bucket counts must equal count';
+  }
   return undefined;
 }
 
 export class OtlpDeltaToCumulativeProcessor {
   private readonly states = new Map<string, DeltaState>();
   private readonly rejections = new WeakMap<object, string>();
+  private staged: Map<string, DeltaState> | undefined;
+
+  stage(
+    request: OtlpRequest,
+  ): Readonly<{ request: OtlpRequest; commit: () => void }> {
+    const staged = new Map<string, DeltaState>();
+    if (this.staged) {
+      throw new Error('An OTLP delta transaction is already active');
+    }
+    this.staged = staged;
+    try {
+      const transformed = this.transform(request);
+      return Object.freeze({
+        request: transformed,
+        commit: () => {
+          for (const [key, state] of staged) {
+            this.remember(key, state);
+          }
+        },
+      });
+    } finally {
+      this.staged = undefined;
+    }
+  }
+
+  private previous(key: string): DeltaState | undefined {
+    return this.staged?.get(key) ?? this.states.get(key);
+  }
+
+  private replay(
+    key: string,
+    point: DeltaPoint,
+  ): 'duplicate' | 'overlap' | undefined {
+    const previous = this.previous(key);
+    if (
+      !previous ||
+      (point.timeUnixNano > previous.endTime &&
+        (point.startTimeUnixNano === 0n ||
+          point.startTimeUnixNano >= previous.endTime))
+    ) {
+      return undefined;
+    }
+    if (
+      point.timeUnixNano === previous.endTime &&
+      point.startTimeUnixNano === previous.inputStart &&
+      pointFingerprint(point) === previous.inputFingerprint
+    ) {
+      return 'duplicate';
+    }
+    return 'overlap';
+  }
 
   getRejection(point: object): string | undefined {
     return this.rejections.get(point);
@@ -163,18 +348,24 @@ export class OtlpDeltaToCumulativeProcessor {
       const resourceKey = labelsKey(resource.resourceAttributes);
       return Object.freeze({
         ...resource,
-        scopeMetrics: Object.freeze(resource.scopeMetrics.map((scope) => {
-          const scopeKey = JSON.stringify([
-            scope.scope.name,
-            scope.scope.version,
-            scope.scope.schemaUrl,
-            labelsKey(scope.scope.attributes),
-          ]);
-          return Object.freeze({
-            ...scope,
-            metrics: Object.freeze(scope.metrics.map((metric) => this.transformMetric(metric, `${resourceKey}:${scopeKey}`))),
-          });
-        })),
+        scopeMetrics: Object.freeze(
+          resource.scopeMetrics.map((scope) => {
+            const scopeKey = JSON.stringify([
+              scope.scope.name,
+              scope.scope.version,
+              scope.scope.schemaUrl,
+              labelsKey(scope.scope.attributes),
+            ]);
+            return Object.freeze({
+              ...scope,
+              metrics: Object.freeze(
+                scope.metrics.map((metric) =>
+                  this.transformMetric(metric, `${resourceKey}:${scopeKey}`),
+                ),
+              ),
+            });
+          }),
+        ),
       });
     });
     return Object.freeze({ resourceMetrics: Object.freeze(resourceMetrics) });
@@ -182,80 +373,216 @@ export class OtlpDeltaToCumulativeProcessor {
 
   private transformMetric(metric: OtlpMetric, prefix: string): OtlpMetric {
     switch (metric.data.kind) {
-      case 'sum': {
-        const data = metric.data;
-        if (data.aggregationTemporality !== 1) {return metric;}
-        const dataPoints = data.dataPoints.map((point) => {
-          const invalid = validateDeltaSumPoint(point);
-          if (invalid) {return this.reject(point, invalid);}
-          if (isStale(point.flags)) {return point;}
-          if (point.value === undefined) {return this.reject(point, 'OTLP NumberDataPoint is missing a value');}
-          const key = `${prefix}:${metric.name}:${metric.unit}:sum:${data.isMonotonic}:${labelsKey(point.attributes)}`;
-          const previous = this.states.get(key);
-          const contiguous = isContiguous(previous, point.startTimeUnixNano) && previous.kind === 'sum';
-          const state: DeltaState = Object.freeze({
-            kind: 'sum',
-            startTime: contiguous ? previous.startTime : point.startTimeUnixNano,
-            endTime: point.timeUnixNano,
-            value: (contiguous ? previous.value : 0) + point.value,
-          });
-          this.remember(key, state);
-          return Object.freeze({ ...point, startTimeUnixNano: state.startTime, value: state.value });
-        });
-        return Object.freeze({
-          ...metric,
-          data: Object.freeze({ ...data, aggregationTemporality: 2, dataPoints: Object.freeze(dataPoints) }),
-        });
-      }
-      case 'histogram': {
-        const data = metric.data;
-        if (data.aggregationTemporality !== 1) {return metric;}
-        const dataPoints = data.dataPoints.map((point) => {
-          const invalid = validateDeltaHistogramPoint(point);
-          if (invalid) {return this.reject(point, invalid);}
-          if (isStale(point.flags)) {return point;}
-          const key = `${prefix}:${metric.name}:${metric.unit}:histogram:${labelsKey(point.attributes)}`;
-          const previous = this.states.get(key);
-          const contiguous = isContiguous(previous, point.startTimeUnixNano)
-            && previous.kind === 'histogram'
-            && previous.bounds.length === point.explicitBounds.length
-            && previous.bounds.every((bound, index) => bound === point.explicitBounds[index]);
-          const state: DeltaState = Object.freeze({
-            kind: 'histogram',
-            startTime: contiguous ? previous.startTime : point.startTimeUnixNano,
-            endTime: point.timeUnixNano,
-            count: (contiguous ? previous.count : 0n) + point.count,
-            sum: (contiguous ? previous.sum : 0) + point.sum,
-            bounds: point.explicitBounds,
-            bucketCounts: Object.freeze(point.bucketCounts.map((count, index) => count + (contiguous ? previous.bucketCounts[index] ?? 0n : 0n))),
-          });
-          if (state.count > uint64Max || state.bucketCounts.some((count) => count > uint64Max)) {
-            return this.reject(point, 'Cumulative OTLP HistogramDataPoint counts exceed uint64');
-          }
-          this.remember(key, state);
-          return Object.freeze({ ...point, startTimeUnixNano: state.startTime, count: state.count, sum: state.sum, bucketCounts: state.bucketCounts });
-        });
-        return Object.freeze({
-          ...metric,
-          data: Object.freeze({ ...data, aggregationTemporality: 2, dataPoints: Object.freeze(dataPoints) }),
-        });
-      }
-      case 'exponentialHistogram': {
-        const data = metric.data;
-        if (data.aggregationTemporality !== 1) {return metric;}
-        const dataPoints = data.dataPoints.map((point) => {
-          const invalid = validateDeltaExponentialPoint(point);
-          return invalid ? this.reject(point, invalid) : this.transformExponentialPoint(metric.name, metric.unit, prefix, point);
-        });
-        return Object.freeze({
-          ...metric,
-          data: Object.freeze({ ...data, aggregationTemporality: 2, dataPoints: Object.freeze(dataPoints) }),
-        });
-      }
+      case 'sum':
+        return this.transformSumMetric(metric, prefix);
+      case 'histogram':
+        return this.transformHistogramMetric(metric, prefix);
+      case 'exponentialHistogram':
+        return this.transformExponentialHistogramMetric(metric, prefix);
       case 'gauge':
       case 'summary':
         return metric;
     }
+  }
+
+  private transformSumMetric(metric: OtlpMetric, prefix: string): OtlpMetric {
+    const data = metric.data;
+    if (data.kind !== 'sum' || data.aggregationTemporality !== 1) {
+      return metric;
+    }
+    const dataPoints = data.dataPoints
+      .map((point): OtlpNumberPoint | undefined => {
+        const invalid = validateDeltaSumPoint(point);
+        if (invalid) {
+          return this.reject(point, invalid);
+        }
+        if (isStale(point.flags)) {
+          return point;
+        }
+        if (point.value === undefined) {
+          return this.reject(
+            point,
+            'OTLP NumberDataPoint is missing a value',
+          );
+        }
+        const key =
+          `${prefix}` +
+          ':' +
+          `${metric.name}` +
+          ':' +
+          `${metric.unit}` +
+          ':sum:' +
+          `${data.isMonotonic}` +
+          ':' +
+          `${labelsKey(point.attributes)}`;
+        const replay = this.replay(key, point);
+        if (replay === 'duplicate') {
+          return undefined;
+        }
+        if (replay === 'overlap') {
+          return this.reject(
+            point,
+            'OTLP delta interval overlaps a previously processed interval',
+          );
+        }
+        const previous = this.previous(key);
+        const contiguous =
+          isContiguous(previous, point.startTimeUnixNano) &&
+          previous.kind === 'sum';
+        const state: DeltaState = Object.freeze({
+          kind: 'sum',
+          startTime: contiguous
+            ? previous.startTime
+            : point.startTimeUnixNano,
+          endTime: point.timeUnixNano,
+          inputStart: point.startTimeUnixNano,
+          inputFingerprint: pointFingerprint(point),
+          value: (contiguous ? previous.value : 0) + point.value,
+        });
+        this.remember(key, state);
+        return Object.freeze({
+          ...point,
+          startTimeUnixNano: state.startTime,
+          value: state.value,
+        });
+      })
+      .filter((point): point is OtlpNumberPoint => point !== undefined);
+    return Object.freeze({
+      ...metric,
+      data: Object.freeze({
+        ...data,
+        aggregationTemporality: 2,
+        dataPoints: Object.freeze(dataPoints),
+      }),
+    });
+  }
+
+  private transformHistogramMetric(
+    metric: OtlpMetric,
+    prefix: string,
+  ): OtlpMetric {
+    const data = metric.data;
+    if (data.kind !== 'histogram' || data.aggregationTemporality !== 1) {
+      return metric;
+    }
+    const dataPoints = data.dataPoints
+      .map((point): OtlpHistogramPoint | undefined => {
+        const invalid = validateDeltaHistogramPoint(point);
+        if (invalid) {
+          return this.reject(point, invalid);
+        }
+        if (isStale(point.flags)) {
+          return point;
+        }
+        const key =
+          `${prefix}` +
+          ':' +
+          `${metric.name}` +
+          ':' +
+          `${metric.unit}` +
+          ':histogram:' +
+          `${labelsKey(point.attributes)}`;
+        const replay = this.replay(key, point);
+        if (replay === 'duplicate') {
+          return undefined;
+        }
+        if (replay === 'overlap') {
+          return this.reject(
+            point,
+            'OTLP delta interval overlaps a previously processed interval',
+          );
+        }
+        const previous = this.previous(key);
+        const contiguous =
+          isContiguous(previous, point.startTimeUnixNano) &&
+          previous.kind === 'histogram' &&
+          previous.bounds.length === point.explicitBounds.length &&
+          previous.bounds.every(
+            (bound, index) => bound === point.explicitBounds[index],
+          );
+        const state: DeltaState = Object.freeze({
+          kind: 'histogram',
+          startTime: contiguous
+            ? previous.startTime
+            : point.startTimeUnixNano,
+          endTime: point.timeUnixNano,
+          inputStart: point.startTimeUnixNano,
+          inputFingerprint: pointFingerprint(point),
+          count: (contiguous ? previous.count : 0n) + point.count,
+          sum: (contiguous ? previous.sum : 0) + point.sum,
+          bounds: point.explicitBounds,
+          bucketCounts: Object.freeze(
+            point.bucketCounts.map(
+              (count, index) =>
+                count +
+                (contiguous ? (previous.bucketCounts[index] ?? 0n) : 0n),
+            ),
+          ),
+        });
+        if (
+          state.count > uint64Max ||
+          state.bucketCounts.some((count) => count > uint64Max)
+        ) {
+          return this.reject(
+            point,
+            'Cumulative OTLP HistogramDataPoint counts exceed uint64',
+          );
+        }
+        this.remember(key, state);
+        return Object.freeze({
+          ...point,
+          startTimeUnixNano: state.startTime,
+          count: state.count,
+          sum: state.sum,
+          bucketCounts: state.bucketCounts,
+        });
+      })
+      .filter((point): point is OtlpHistogramPoint => point !== undefined);
+    return Object.freeze({
+      ...metric,
+      data: Object.freeze({
+        ...data,
+        aggregationTemporality: 2,
+        dataPoints: Object.freeze(dataPoints),
+      }),
+    });
+  }
+
+  private transformExponentialHistogramMetric(
+    metric: OtlpMetric,
+    prefix: string,
+  ): OtlpMetric {
+    const data = metric.data;
+    if (
+      data.kind !== 'exponentialHistogram' ||
+      data.aggregationTemporality !== 1
+    ) {
+      return metric;
+    }
+    const dataPoints = data.dataPoints
+      .map((point): OtlpExponentialHistogramPoint | undefined => {
+        const invalid = validateDeltaExponentialPoint(point);
+        return invalid
+          ? this.reject(point, invalid)
+          : this.transformExponentialPoint(
+              metric.name,
+              metric.unit,
+              prefix,
+              point,
+            );
+      })
+      .filter(
+        (point): point is OtlpExponentialHistogramPoint =>
+          point !== undefined,
+      );
+    return Object.freeze({
+      ...metric,
+      data: Object.freeze({
+        ...data,
+        aggregationTemporality: 2,
+        dataPoints: Object.freeze(dataPoints),
+      }),
+    });
   }
 
   private transformExponentialPoint(
@@ -263,17 +590,41 @@ export class OtlpDeltaToCumulativeProcessor {
     unit: string,
     prefix: string,
     point: OtlpExponentialHistogramPoint,
-  ): OtlpExponentialHistogramPoint {
-    if (isStale(point.flags)) {return point;}
-    const key = `${prefix}:${metricName}:${unit}:exponentialHistogram:${labelsKey(point.attributes)}`;
-    const previous = this.states.get(key);
-    const contiguous = isContiguous(previous, point.startTimeUnixNano)
-      && previous.kind === 'exponentialHistogram'
-      && previous.zeroThreshold === point.zeroThreshold;
+  ): OtlpExponentialHistogramPoint | undefined {
+    if (isStale(point.flags)) {
+      return point;
+    }
+    const key =
+      `${prefix}` +
+      ':' +
+      `${metricName}` +
+      ':' +
+      `${unit}` +
+      ':exponentialHistogram:' +
+      `${labelsKey(point.attributes)}`;
+    const replay = this.replay(key, point);
+    if (replay === 'duplicate') {
+      return undefined;
+    }
+    if (replay === 'overlap') {
+      return this.reject(
+        point,
+        'OTLP delta interval overlaps a previously processed interval',
+      );
+    }
+    const previous = this.previous(key);
+    const contiguous =
+      isContiguous(previous, point.startTimeUnixNano) &&
+      previous.kind === 'exponentialHistogram' &&
+      previous.zeroThreshold === point.zeroThreshold;
     const previousScale = contiguous ? previous.scale : point.scale;
     const targetScale = Math.min(previousScale, point.scale);
-    const previousPositive = contiguous ? bucketMap(denseBuckets(previous.positive), previous.scale, targetScale) : new Map<number, bigint>();
-    const previousNegative = contiguous ? bucketMap(denseBuckets(previous.negative), previous.scale, targetScale) : new Map<number, bigint>();
+    const previousPositive = contiguous
+      ? bucketMap(denseBuckets(previous.positive), previous.scale, targetScale)
+      : new Map<number, bigint>();
+    const previousNegative = contiguous
+      ? bucketMap(denseBuckets(previous.negative), previous.scale, targetScale)
+      : new Map<number, bigint>();
     const currentPositive = bucketMap(point.positive, point.scale, targetScale);
     const currentNegative = bucketMap(point.negative, point.scale, targetScale);
     const positive = mergeCounts(previousPositive, currentPositive);
@@ -282,6 +633,8 @@ export class OtlpDeltaToCumulativeProcessor {
       kind: 'exponentialHistogram',
       startTime: contiguous ? previous.startTime : point.startTimeUnixNano,
       endTime: point.timeUnixNano,
+      inputStart: point.startTimeUnixNano,
+      inputFingerprint: pointFingerprint(point),
       scale: targetScale,
       zeroThreshold: point.zeroThreshold,
       count: (contiguous ? previous.count : 0n) + point.count,
@@ -290,22 +643,50 @@ export class OtlpDeltaToCumulativeProcessor {
       positive,
       negative,
     });
-    const cumulativeBucketTotal = [state.zeroCount, ...positive.values(), ...negative.values()]
-      .reduce((total, count) => total + count, 0n);
-    if (state.count > uint64Max || [...positive.values(), ...negative.values()].some((count) => count > uint64Max)
-      || cumulativeBucketTotal !== state.count) {
-      return this.reject(point, 'Cumulative OTLP ExponentialHistogramDataPoint counts exceed uint64');
+    const cumulativeBucketTotal = [
+      state.zeroCount,
+      ...positive.values(),
+      ...negative.values(),
+    ].reduce((total, count) => total + count, 0n);
+    if (
+      state.count > uint64Max ||
+      [...positive.values(), ...negative.values()].some(
+        (count) => count > uint64Max,
+      ) ||
+      cumulativeBucketTotal !== state.count
+    ) {
+      return this.reject(
+        point,
+        'Cumulative OTLP ExponentialHistogramDataPoint counts exceed uint64',
+      );
     }
-    let positiveBuckets: Readonly<{ offset: number; bucketCounts: readonly bigint[] }>;
-    let negativeBuckets: Readonly<{ offset: number; bucketCounts: readonly bigint[] }>;
+    let positiveBuckets: Readonly<{
+      offset: number;
+      bucketCounts: readonly bigint[];
+    }>;
+    let negativeBuckets: Readonly<{
+      offset: number;
+      bucketCounts: readonly bigint[];
+    }>;
     try {
       positiveBuckets = denseBuckets(state.positive);
       negativeBuckets = denseBuckets(state.negative);
     } catch (error) {
-      return this.reject(point, error instanceof Error ? error.message : String(error));
+      return this.reject(
+        point,
+        error instanceof Error ? error.message : String(error),
+      );
     }
-    if (positiveBuckets.bucketCounts.length + negativeBuckets.bucketCounts.length > 1_000_000) {
-      return this.reject(point, 'Cumulative OTLP ExponentialHistogramDataPoint exceeds one million buckets');
+    if (
+      positiveBuckets.bucketCounts.length +
+        negativeBuckets.bucketCounts.length >
+      1_000_000
+    ) {
+      return this.reject(
+        point,
+        'Cumulative OTLP ExponentialHistogramDa' +
+          'taPoint exceeds one million buckets',
+      );
     }
     this.remember(key, state);
     return Object.freeze({
@@ -321,11 +702,17 @@ export class OtlpDeltaToCumulativeProcessor {
   }
 
   private remember(key: string, state: DeltaState): void {
+    if (this.staged) {
+      this.staged.set(key, state);
+      return;
+    }
     this.states.delete(key);
     this.states.set(key, state);
     while (this.states.size > 100_000) {
       const oldest = this.states.keys().next().value;
-      if (oldest === undefined) {break;}
+      if (oldest === undefined) {
+        break;
+      }
       this.states.delete(oldest);
     }
   }

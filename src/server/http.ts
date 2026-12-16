@@ -19,7 +19,10 @@ import type { PrometheusTracingManager } from '../tracing/manager.js';
 import { formatDuration } from '../util/duration.js';
 
 export { handleQueryApiRoute } from './http-query-api.js';
-export { handleSeriesSelectionApiRoute, handleMetadataAndRulesApiRoute } from './http-metadata-api.js';
+export {
+  handleSeriesSelectionApiRoute,
+  handleMetadataAndRulesApiRoute,
+} from './http-metadata-api.js';
 export { handleStatusApiRoute } from './http-status-api.js';
 export { createPrometheusHttpServer } from './http-create-server.js';
 
@@ -30,8 +33,14 @@ export type ListenAddress = Readonly<{
 
 export type PrometheusHttpServer = Server | Http2SecureServer;
 
-export const serverGroups = new WeakMap<PrometheusHttpServer, readonly PrometheusHttpServer[]>();
-export const serverStatusNotifications = new WeakMap<PrometheusHttpServer, StatusNotifications>();
+export const serverGroups = new WeakMap<
+  PrometheusHttpServer,
+  readonly PrometheusHttpServer[]
+>();
+export const serverStatusNotifications = new WeakMap<
+  PrometheusHttpServer,
+  StatusNotifications
+>();
 
 export type PrometheusHttpServerOptions = {
   agentMode?: boolean;
@@ -41,6 +50,7 @@ export type PrometheusHttpServerOptions = {
   consoleLibrariesPath?: string;
   userAssetsPath?: string | undefined;
   listenAddresses?: readonly ListenAddress[];
+  maxConnections?: number;
   database: TimeSeriesDatabase;
   queryEngine: PromQLQueryEngine;
   scrapeManager: ScrapeManager;
@@ -65,7 +75,10 @@ export type PrometheusHttpServerOptions = {
   enableConcurrentRuleEval?: boolean;
   version?: string;
   enableLifecycle?: boolean;
-  runtimeStatus?: () => Readonly<{ reloadConfigSuccess: boolean; lastConfigTime: string }>;
+  runtimeStatus?: () => Readonly<{
+    reloadConfigSuccess: boolean;
+    lastConfigTime: string;
+  }>;
   queryLogMetrics?: () => Readonly<{ enabled: boolean; failures: number }>;
   webSearchMaxLimit?: number;
   webCorsOrigin?: string;
@@ -79,24 +92,36 @@ export type PrometheusHttpServerOptions = {
   isDatabaseInitialized?: () => boolean;
 };
 
-
 export const agentEndpoints = new Set([
-  '/', '/targets', '/metrics',
-  '/api/v1/openapi.yaml', '/api/v1/features',
-  '/api/v1/notifications', '/api/v1/notifications/live',
-  '/api/v1/scrape_pools', '/api/v1/scrape_pools/config',
-  '/api/v1/targets', '/api/v1/targets/metadata', '/api/v1/targets/relabel_steps',
-  '/api/v1/status/buildinfo', '/api/v1/status/config', '/api/v1/status/flags',
-  '/api/v1/status/runtimeinfo', '/api/v1/status/self_metrics',
+  '/',
+  '/targets',
+  '/metrics',
+  '/api/v1/openapi.yaml',
+  '/api/v1/features',
+  '/api/v1/notifications',
+  '/api/v1/notifications/live',
+  '/api/v1/scrape_pools',
+  '/api/v1/scrape_pools/config',
+  '/api/v1/targets',
+  '/api/v1/targets/metadata',
+  '/api/v1/targets/relabel_steps',
+  '/api/v1/status/buildinfo',
+  '/api/v1/status/config',
+  '/api/v1/status/flags',
+  '/api/v1/status/runtimeinfo',
+  '/api/v1/status/self_metrics',
 ]);
-
-
 
 export async function targetsDataAsync(
   targets: readonly TargetStatus[],
   droppedTargets: readonly DroppedTarget[],
   signal: AbortSignal,
-): Promise<Readonly<{ activeTargets: readonly unknown[]; droppedTargets: readonly unknown[] }>> {
+): Promise<
+  Readonly<{
+    activeTargets: readonly unknown[];
+    droppedTargets: readonly unknown[];
+  }>
+> {
   const activeTargets: unknown[] = [];
   const formattedDroppedTargets: unknown[] = [];
   let processed = 0;
@@ -108,7 +133,10 @@ export async function targetsDataAsync(
       scrapeUrl: target.scrapeUrl,
       globalUrl: target.scrapeUrl,
       lastError: target.lastError ?? '',
-      lastScrape: target.lastScrape === undefined ? '' : new Date(target.lastScrape).toISOString(),
+      lastScrape:
+        target.lastScrape === undefined
+          ? ''
+          : new Date(target.lastScrape).toISOString(),
       lastScrapeDuration: target.lastScrapeDurationSeconds ?? 0,
       health: target.health,
       scrapeInterval: formatDuration(target.scrapeIntervalMs),
@@ -148,20 +176,33 @@ export async function listen(
   const servers = serverGroups.get(server) ?? [server];
   const addresses = Array.isArray(address) ? address : [address];
   if (addresses.length !== servers.length) {
-    throw new RangeError(`The server has ${servers.length} listener(s), but ${addresses.length} address(es) were supplied`);
+    throw new RangeError(
+      'The server has ' +
+        `${servers.length}` +
+        ' listener(s), but ' +
+        `${addresses.length}` +
+        ' address(es) were supplied',
+    );
   }
-  const attempts = await Promise.allSettled(servers.map((listener, index) => listenOneHttpServer(
-    listener,
-    addresses[index]!,
-  )));
-  const failure = attempts.find((attempt): attempt is PromiseRejectedResult => attempt.status === 'rejected');
+  const attempts = await Promise.allSettled(
+    servers.map((listener, index) =>
+      listenOneHttpServer(listener, addresses[index]!),
+    ),
+  );
+  const failure = attempts.find(
+    (attempt): attempt is PromiseRejectedResult =>
+      attempt.status === 'rejected',
+  );
   if (failure) {
     await closeOneHttpServer(server);
     throw failure.reason;
   }
 }
 
-async function listenOneHttpServer(server: PrometheusHttpServer, address: ListenAddress): Promise<void> {
+async function listenOneHttpServer(
+  server: PrometheusHttpServer,
+  address: ListenAddress,
+): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error): void => reject(error);
     server.once('error', onError);
@@ -174,13 +215,17 @@ async function listenOneHttpServer(server: PrometheusHttpServer, address: Listen
 
 async function closeOneHttpServer(server: PrometheusHttpServer): Promise<void> {
   const servers = serverGroups.get(server) ?? [server];
-  if (!servers.some((listener) => listener.listening)) {return;}
+  if (!servers.some((listener) => listener.listening)) {
+    return;
+  }
   await new Promise<void>((resolve, reject) => {
-    server.close((error) => error ? reject(error) : resolve());
+    server.close((error) => (error ? reject(error) : resolve()));
   });
 }
 
-export async function closeHttpServer(server: PrometheusHttpServer): Promise<void> {
+export async function closeHttpServer(
+  server: PrometheusHttpServer,
+): Promise<void> {
   serverStatusNotifications.get(server)?.close();
   await closeOneHttpServer(server);
 }

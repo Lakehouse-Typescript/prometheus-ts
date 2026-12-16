@@ -22,7 +22,8 @@ import { ScrapeManagerTargetTransform } from './manager-target-transform.js';
 
 type TargetScrapeCycle = {
   samples: Sample[];
-  synthesisStateAfterScrape: Map<string, StartTimestampSynthesisState> | undefined;
+  synthesisStateAfterScrape:
+    Map<string, StartTimestampSynthesisState> | undefined;
   exemplars: Exemplar[];
   metricMetadata: readonly MetricMetadata[];
   explicitTimestampSeries: Set<string>;
@@ -33,16 +34,40 @@ type TargetScrapeCycle = {
 };
 
 export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
-  protected override async runTarget(target: Target, signal: AbortSignal): Promise<void> {
+  protected override async runTarget(
+    target: Target,
+    signal: AbortSignal,
+  ): Promise<void> {
     await delay(scrapeStartupDelay(target), signal);
     while (!signal.aborted) {
       const start = Date.now();
       const cycle = await this.scrapeTarget(target, signal);
-      if (signal.aborted) {return;}
+      if (signal.aborted) {
+        if (cycle.errorText !== undefined) {
+          this.updateTargetStatus(
+            target,
+            cycle,
+            start,
+            Date.now(),
+            false,
+            cycle.errorText,
+          );
+        }
+        return;
+      }
       const end = Date.now();
       const succeeded = cycle.errorText === undefined;
-      const errorText = await this.recordScrapeCycle(target, cycle, start, end, succeeded, signal);
-      if (signal.aborted) {return;}
+      const errorText = await this.recordScrapeCycle(
+        target,
+        cycle,
+        start,
+        end,
+        succeeded,
+        signal,
+      );
+      if (signal.aborted) {
+        return;
+      }
       if (errorText !== undefined) {
         this.scrapeFailureLog.log(this.scrapeFailureLogPath(target.job), {
           time: new Date(end).toISOString(),
@@ -59,7 +84,10 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     }
   }
 
-  private async scrapeTarget(target: Target, signal: AbortSignal): Promise<TargetScrapeCycle> {
+  private async scrapeTarget(
+    target: Target,
+    signal: AbortSignal,
+  ): Promise<TargetScrapeCycle> {
     const cycle: TargetScrapeCycle = {
       samples: [],
       synthesisStateAfterScrape: undefined,
@@ -73,9 +101,14 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     };
     try {
       const targetLimitError = this.targetLimitErrors.get(target.job.jobName);
-      if (targetLimitError !== undefined) {throw new Error(targetLimitError);}
+      if (targetLimitError !== undefined) {
+        throw new Error(targetLimitError);
+      }
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(new Error('Scrape timed out')), target.job.scrapeTimeoutMs);
+      const timeout = setTimeout(
+        () => controller.abort(new Error('Scrape timed out')),
+        target.job.scrapeTimeoutMs,
+      );
       const onStop = (): void => controller.abort(signal.reason);
       signal.addEventListener('abort', onStop, { once: true });
       try {
@@ -99,8 +132,12 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
         signal.removeEventListener('abort', onStop);
       }
     } catch (error) {
-      if (error instanceof ScrapeBodySizeLimitError) {cycle.scrapeBodySizeBytes = -1;}
-      if (error instanceof NativeHistogramBucketLimitError) {this.exceededNativeHistogramBucketLimitTotal += 1;}
+      if (error instanceof ScrapeBodySizeLimitError) {
+        cycle.scrapeBodySizeBytes = -1;
+      }
+      if (error instanceof NativeHistogramBucketLimitError) {
+        this.exceededNativeHistogramBucketLimitTotal += 1;
+      }
       cycle.errorText = error instanceof Error ? error.message : String(error);
     }
     return cycle;
@@ -114,39 +151,79 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     succeeded: boolean,
     signal: AbortSignal,
   ): Promise<string | undefined> {
-    const previous = this.previousSamples.get(target.id) ?? new Map<string, Sample>();
-    const seriesAdded = await this.countSeriesAdded(cycle.samples, previous, succeeded);
-    if (signal.aborted) {return undefined;}
-    const generated = this.generatedScrapeSamples(target, cycle, start, end, seriesAdded);
+    const previous =
+      this.previousSamples.get(target.id) ?? new Map<string, Sample>();
+    const seriesAdded = await this.countSeriesAdded(
+      cycle.samples,
+      previous,
+      succeeded,
+    );
+    if (signal.aborted) {
+      return undefined;
+    }
+    const generated = this.generatedScrapeSamples(
+      target,
+      cycle,
+      start,
+      end,
+      seriesAdded,
+    );
     const current = await this.currentScrapeSamples(cycle.samples, generated);
-    if (signal.aborted) {return undefined;}
+    if (signal.aborted) {
+      return undefined;
+    }
     const stale = await this.staleScrapeSamples(target, current, previous, end);
-    if (signal.aborted) {return undefined;}
+    if (signal.aborted) {
+      return undefined;
+    }
     try {
       await this.appendScrapeSamples(cycle, stale, generated);
       this.previousSamples.set(target.id, current);
-      if (succeeded && this.synthesizeStartTimestamps && cycle.synthesisStateAfterScrape) {
-        this.startTimestampSynthesisByTarget.set(target.id, cycle.synthesisStateAfterScrape);
+      if (
+        succeeded &&
+        this.synthesizeStartTimestamps &&
+        cycle.synthesisStateAfterScrape
+      ) {
+        this.startTimestampSynthesisByTarget.set(
+          target.id,
+          cycle.synthesisStateAfterScrape,
+        );
       }
-      this.explicitTimestampSeriesByTarget.set(target.id, cycle.explicitTimestampSeries);
+      this.explicitTimestampSeriesByTarget.set(
+        target.id,
+        cycle.explicitTimestampSeries,
+      );
       this.metadataByTarget.set(target.id, cycle.metricMetadata);
       return cycle.errorText;
     } catch (error) {
       this.clearFailedSynthesisState(target.id, error);
-      return `Storage append failed: ${error instanceof Error ? error.message : String(error)}`;
+      return (
+        'Storage append failed: ' +
+        `${error instanceof Error ? error.message : String(error)}`
+      );
     }
   }
 
-  private async countSeriesAdded(samples: readonly Sample[], previous: ReadonlyMap<string, Sample>, succeeded: boolean): Promise<number> {
-    if (!succeeded) {return 0;}
+  private async countSeriesAdded(
+    samples: readonly Sample[],
+    previous: ReadonlyMap<string, Sample>,
+    succeeded: boolean,
+  ): Promise<number> {
+    if (!succeeded) {
+      return 0;
+    }
     const series = new Set<string>();
     for (let index = 0; index < samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0) {await scrapeProcessingCheckpoint();}
+      if ((index + 1) % 1_024 === 0) {
+        await scrapeProcessingCheckpoint();
+      }
       series.add(labelsFingerprint(samples[index]!.labels));
     }
     let added = 0;
     for (const fingerprint of series) {
-      if (!previous.has(fingerprint)) {added += 1;}
+      if (!previous.has(fingerprint)) {
+        added += 1;
+      }
     }
     return added;
   }
@@ -161,26 +238,60 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     const labels = target.labels;
     return [
       metricSample('up', labels, end, cycle.errorText === undefined ? 1 : 0),
-      metricSample('scrape_duration_seconds', labels, end, (end - start) / 1_000),
+      metricSample(
+        'scrape_duration_seconds',
+        labels,
+        end,
+        (end - start) / 1_000,
+      ),
       metricSample('scrape_samples_scraped', labels, end, cycle.samplesScraped),
-      metricSample('scrape_samples_post_metric_relabeling', labels, end, cycle.samplesPostMetricRelabeling),
+      metricSample(
+        'scrape_samples_post_metric_relabeling',
+        labels,
+        end,
+        cycle.samplesPostMetricRelabeling,
+      ),
       metricSample('scrape_series_added', labels, end, seriesAdded),
-      ...(target.job.extraScrapeMetrics ? [
-        metricSample('scrape_timeout_seconds', labels, end, target.job.scrapeTimeoutMs / 1_000),
-        metricSample('scrape_sample_limit', labels, end, target.job.sampleLimit),
-        metricSample('scrape_body_size_bytes', labels, end, cycle.scrapeBodySizeBytes),
-      ] : []),
+      ...(target.job.extraScrapeMetrics
+        ? [
+            metricSample(
+              'scrape_timeout_seconds',
+              labels,
+              end,
+              target.job.scrapeTimeoutMs / 1_000,
+            ),
+            metricSample(
+              'scrape_sample_limit',
+              labels,
+              end,
+              target.job.sampleLimit,
+            ),
+            metricSample(
+              'scrape_body_size_bytes',
+              labels,
+              end,
+              cycle.scrapeBodySizeBytes,
+            ),
+          ]
+        : []),
     ];
   }
 
-  private async currentScrapeSamples(samples: readonly Sample[], generated: readonly Sample[]): Promise<Map<string, Sample>> {
+  private async currentScrapeSamples(
+    samples: readonly Sample[],
+    generated: readonly Sample[],
+  ): Promise<Map<string, Sample>> {
     const current = new Map<string, Sample>();
     for (let index = 0; index < samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0) {await scrapeProcessingCheckpoint();}
+      if ((index + 1) % 1_024 === 0) {
+        await scrapeProcessingCheckpoint();
+      }
       const sample = samples[index]!;
       current.set(labelsFingerprint(sample.labels), sample);
     }
-    for (const sample of generated) {current.set(labelsFingerprint(sample.labels), sample);}
+    for (const sample of generated) {
+      current.set(labelsFingerprint(sample.labels), sample);
+    }
     return current;
   }
 
@@ -190,16 +301,31 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
     previous: ReadonlyMap<string, Sample>,
     end: number,
   ): Promise<Sample[]> {
-    const explicitTimestampSeries = this.explicitTimestampSeriesByTarget.get(target.id) ?? new Set<string>();
+    const explicitTimestampSeries =
+      this.explicitTimestampSeriesByTarget.get(target.id) ?? new Set<string>();
     const stale: Sample[] = [];
     let index = 0;
     for (const [key, sample] of previous) {
       index += 1;
-      if (index % 1_024 === 0) {await scrapeProcessingCheckpoint();}
-      if (current.has(key) || (target.job.honorTimestamps
-        && !target.job.trackTimestampsStaleness
-        && explicitTimestampSeries.has(key))) {continue;}
-      stale.push(createSample({ labels: sample.labels, timestamp: end, value: Number.NaN, stale: true }));
+      if (index % 1_024 === 0) {
+        await scrapeProcessingCheckpoint();
+      }
+      if (
+        current.has(key) ||
+        (target.job.honorTimestamps &&
+          !target.job.trackTimestampsStaleness &&
+          explicitTimestampSeries.has(key))
+      ) {
+        continue;
+      }
+      stale.push(
+        createSample({
+          labels: sample.labels,
+          timestamp: end,
+          value: Number.NaN,
+          stale: true,
+        }),
+      );
     }
     return stale;
   }
@@ -211,20 +337,33 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
   ): Promise<void> {
     const batch: Sample[] = [];
     for (let index = 0; index < cycle.samples.length; index += 1) {
-      if ((index + 1) % 1_024 === 0) {await scrapeProcessingCheckpoint();}
+      if ((index + 1) % 1_024 === 0) {
+        await scrapeProcessingCheckpoint();
+      }
       batch.push(cycle.samples[index]!);
     }
     for (let index = 0; index < stale.length; index += 1) {
-      if ((index + 1) % 1_024 === 0) {await scrapeProcessingCheckpoint();}
+      if ((index + 1) % 1_024 === 0) {
+        await scrapeProcessingCheckpoint();
+      }
       batch.push(stale[index]!);
     }
     batch.push(...generated);
     if (this.storage.appendWithData) {
-      await this.storage.appendWithData(batch, cycle.exemplars, cycle.metricMetadata, 'scrape');
+      await this.storage.appendWithData(
+        batch,
+        cycle.exemplars,
+        cycle.metricMetadata,
+        'scrape',
+      );
     } else if (cycle.exemplars.length > 0) {
-      if (!this.storage.appendWithExemplars) {throw new TypeError('Storage cannot persist scraped exemplars');}
+      if (!this.storage.appendWithExemplars) {
+        throw new TypeError('Storage cannot persist scraped exemplars');
+      }
       await this.storage.appendWithExemplars(batch, cycle.exemplars);
-      if (this.storage.appendWithMetadata) {await this.storage.appendWithMetadata([], cycle.metricMetadata);}
+      if (this.storage.appendWithMetadata) {
+        await this.storage.appendWithMetadata([], cycle.metricMetadata);
+      }
     } else if (this.storage.appendWithMetadata) {
       await this.storage.appendWithMetadata(batch, cycle.metricMetadata);
     } else {
@@ -234,8 +373,12 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
 
   private clearFailedSynthesisState(targetId: string, error: unknown): void {
     const failedLabels = labelsFromStorageError(error);
-    if (!this.synthesizeStartTimestamps || !failedLabels) {return;}
-    const synthesisState = new Map(this.startTimestampSynthesisByTarget.get(targetId) ?? []);
+    if (!this.synthesizeStartTimestamps || !failedLabels) {
+      return;
+    }
+    const synthesisState = new Map(
+      this.startTimestampSynthesisByTarget.get(targetId) ?? [],
+    );
     synthesisState.delete(labelsFingerprint(failedLabels));
     this.startTimestampSynthesisByTarget.set(targetId, synthesisState);
   }
@@ -262,5 +405,4 @@ export class ScrapeManagerTargetRunner extends ScrapeManagerTargetTransform {
       scrapeIntervalMs: target.job.scrapeIntervalMs,
     });
   }
-
 }

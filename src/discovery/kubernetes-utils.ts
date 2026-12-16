@@ -10,9 +10,17 @@ import type {
   User,
 } from './kubernetes-sdk-types.js';
 
-export type { KubernetesListObject, KubernetesObject, KubernetesSdk, Cluster, KubeConfig, User };
+export type {
+  KubernetesListObject,
+  KubernetesObject,
+  KubernetesSdk,
+  Cluster,
+  KubeConfig,
+  User,
+};
 
-export type ResourceKind = KubernetesSdRole | 'namespace' | 'replicaset' | 'job';
+export type ResourceKind =
+  KubernetesSdRole | 'namespace' | 'replicaset' | 'job';
 export type KubernetesRecord = KubernetesObject & Record<string, unknown>;
 export type ResourceTable = Map<string, KubernetesRecord>;
 export type ResourceSelector = Readonly<{ label?: string; field?: string }>;
@@ -25,12 +33,20 @@ export type ResourceDescriptor = Readonly<{
 }>;
 
 export const resourceKinds: readonly ResourceKind[] = [
-  'node', 'pod', 'service', 'endpoints', 'endpointslice', 'ingress', 'namespace', 'replicaset', 'job',
+  'node',
+  'pod',
+  'service',
+  'endpoints',
+  'endpointslice',
+  'ingress',
+  'namespace',
+  'replicaset',
+  'job',
 ];
 
 export function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
+    ? (value as Record<string, unknown>)
     : {};
 }
 
@@ -45,7 +61,9 @@ export function asText(value: unknown): string | undefined {
 export function textRecord(value: unknown): Readonly<Record<string, string>> {
   const result: Record<string, string> = {};
   for (const [key, entry] of Object.entries(asRecord(value))) {
-    if (typeof entry === 'string') {result[key] = entry;}
+    if (typeof entry === 'string') {
+      result[key] = entry;
+    }
   }
   return result;
 }
@@ -59,14 +77,26 @@ export function metaLabelName(value: string): string {
   return value.replace(/[^a-zA-Z0-9_]/gu, '_');
 }
 
-export function setLabel(labels: Record<string, string>, name: string, value: unknown): void {
-  if (typeof value === 'string') {labels[name] = value;}
-  else if (typeof value === 'number' || typeof value === 'boolean') {labels[name] = String(value);}
+export function setLabel(
+  labels: Record<string, string>,
+  name: string,
+  value: unknown,
+): void {
+  if (typeof value === 'string') {
+    labels[name] = value;
+  } else if (typeof value === 'number' || typeof value === 'boolean') {
+    labels[name] = String(value);
+  }
 }
 
-export function addObjectMetadata(labels: Record<string, string>, kind: string, object: KubernetesObject): void {
+export function addObjectMetadata(
+  labels: Record<string, string>,
+  kind: string,
+  object: KubernetesObject,
+): void {
   const metadata = asRecord(object.metadata);
   const prefix = `__meta_kubernetes_${kind}_`;
+  setLabel(labels, `${prefix}name`, metadata.name);
   const labelValues = textRecord(metadata.labels);
   for (const [name, value] of Object.entries(labelValues)) {
     const suffix = metaLabelName(name);
@@ -86,9 +116,15 @@ export function addNamespaceMetadata(
   namespace: string | undefined,
   namespaces: ResourceTable,
 ): void {
-  if (!namespace) {return;}
-  const object = namespaces.get(`${namespace}/${namespace}`) ?? namespaces.get(`/${namespace}`);
-  if (object) {addObjectMetadata(labels, 'namespace', object);}
+  if (!namespace) {
+    return;
+  }
+  const object =
+    namespaces.get(`${namespace}/${namespace}`) ??
+    namespaces.get(`/${namespace}`);
+  if (object) {
+    addObjectMetadata(labels, 'namespace', object);
+  }
 }
 
 export function addNamespacedObjectLabels(
@@ -98,15 +134,26 @@ export function addNamespacedObjectLabels(
   attachNamespace: boolean,
 ): void {
   setLabel(labels, '__meta_kubernetes_namespace', namespace);
-  if (attachNamespace) {addNamespaceMetadata(labels, namespace, namespaces);}
+  if (attachNamespace) {
+    addNamespaceMetadata(labels, namespace, namespaces);
+  }
 }
 
-export function getObject(table: ResourceTable, namespace: string | undefined, name: string | undefined): KubernetesRecord | undefined {
-  if (!name) {return undefined;}
+export function getObject(
+  table: ResourceTable,
+  namespace: string | undefined,
+  name: string | undefined,
+): KubernetesRecord | undefined {
+  if (!name) {
+    return undefined;
+  }
   return table.get(`${namespace ?? ''}/${name}`);
 }
 
-export function getSelector(config: KubernetesSdConfig, role: KubernetesSdRole): ResourceSelector {
+export function getSelector(
+  config: KubernetesSdConfig,
+  role: KubernetesSdRole,
+): ResourceSelector {
   const selector = config.selectors.find((item) => item.role === role);
   return Object.freeze({
     ...(selector?.label === undefined ? {} : { label: selector.label }),
@@ -118,7 +165,9 @@ export function nonEmptySelector(selector: ResourceSelector): boolean {
   return (selector.label?.length ?? 0) > 0 || (selector.field?.length ?? 0) > 0;
 }
 
-export function selectorParams(selector: ResourceSelector): Readonly<{ labelSelector?: string; fieldSelector?: string }> {
+export function selectorParams(
+  selector: ResourceSelector,
+): Readonly<{ labelSelector?: string; fieldSelector?: string }> {
   return Object.freeze({
     ...(selector.label === undefined ? {} : { labelSelector: selector.label }),
     ...(selector.field === undefined ? {} : { fieldSelector: selector.field }),
@@ -126,23 +175,35 @@ export function selectorParams(selector: ResourceSelector): Readonly<{ labelSele
 }
 
 export function resourcePath(kind: ResourceKind, namespace?: string): string {
-  const prefix = namespace === undefined
-    ? ''
-    : `/namespaces/${encodeURIComponent(namespace)}`;
+  const prefix =
+    namespace === undefined
+      ? ''
+      : `/namespaces/${encodeURIComponent(namespace)}`;
   switch (kind) {
-    case 'node': return '/api/v1/nodes';
-    case 'namespace': return '/api/v1/namespaces';
-    case 'pod': return `/api/v1${prefix}/pods`;
-    case 'service': return `/api/v1${prefix}/services`;
-    case 'endpoints': return `/api/v1${prefix}/endpoints`;
-    case 'endpointslice': return `/apis/discovery.k8s.io/v1${prefix}/endpointslices`;
-    case 'ingress': return `/apis/networking.k8s.io/v1${prefix}/ingresses`;
-    case 'replicaset': return `/apis/apps/v1${prefix}/replicasets`;
-    case 'job': return `/apis/batch/v1${prefix}/jobs`;
+    case 'node':
+      return '/api/v1/nodes';
+    case 'namespace':
+      return '/api/v1/namespaces';
+    case 'pod':
+      return `/api/v1${prefix}/pods`;
+    case 'service':
+      return `/api/v1${prefix}/services`;
+    case 'endpoints':
+      return `/api/v1${prefix}/endpoints`;
+    case 'endpointslice':
+      return `/apis/discovery.k8s.io/v1${prefix}/endpointslices`;
+    case 'ingress':
+      return `/apis/networking.k8s.io/v1${prefix}/ingresses`;
+    case 'replicaset':
+      return `/apis/apps/v1${prefix}/replicasets`;
+    case 'job':
+      return `/apis/batch/v1${prefix}/jobs`;
   }
 }
 
-export function asListPromise<T extends KubernetesObject>(value: Promise<unknown>): Promise<KubernetesListObject<T>> {
+export function asListPromise<T extends KubernetesObject>(
+  value: Promise<unknown>,
+): Promise<KubernetesListObject<T>> {
   return value as Promise<KubernetesListObject<T>>;
 }
 
@@ -153,9 +214,10 @@ export function makeResourceDescriptor(
   kind: ResourceKind,
   namespace?: string,
 ): ResourceDescriptor {
-  const selector = kind === 'namespace' || kind === 'replicaset' || kind === 'job'
-    ? Object.freeze({})
-    : getSelector(config, kind);
+  const selector =
+    kind === 'namespace' || kind === 'replicaset' || kind === 'job'
+      ? Object.freeze({})
+      : getSelector(config, kind);
   const params = selectorParams(selector);
   const core = kubeConfig.makeApiClient(sdk.CoreV1Api);
   const apps = kubeConfig.makeApiClient(sdk.AppsV1Api);
@@ -171,51 +233,86 @@ export function makeResourceDescriptor(
       list = () => asListPromise(core.listNamespace());
       break;
     case 'pod':
-      list = namespace === undefined
-        ? () => asListPromise(core.listPodForAllNamespaces(params))
-        : () => asListPromise(core.listNamespacedPod({ ...params, namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(core.listPodForAllNamespaces(params))
+          : () =>
+              asListPromise(core.listNamespacedPod({ ...params, namespace }));
       break;
     case 'service':
-      list = namespace === undefined
-        ? () => asListPromise(core.listServiceForAllNamespaces(params))
-        : () => asListPromise(core.listNamespacedService({ ...params, namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(core.listServiceForAllNamespaces(params))
+          : () =>
+              asListPromise(
+                core.listNamespacedService({ ...params, namespace }),
+              );
       break;
     case 'endpoints':
-      list = namespace === undefined
-        ? () => asListPromise(core.listEndpointsForAllNamespaces(params))
-        : () => asListPromise(core.listNamespacedEndpoints({ ...params, namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(core.listEndpointsForAllNamespaces(params))
+          : () =>
+              asListPromise(
+                core.listNamespacedEndpoints({ ...params, namespace }),
+              );
       break;
     case 'endpointslice':
-      list = namespace === undefined
-        ? () => asListPromise(discovery.listEndpointSliceForAllNamespaces(params))
-        : () => asListPromise(discovery.listNamespacedEndpointSlice({ ...params, namespace }));
+      list =
+        namespace === undefined
+          ? () =>
+              asListPromise(discovery.listEndpointSliceForAllNamespaces(params))
+          : () =>
+              asListPromise(
+                discovery.listNamespacedEndpointSlice({ ...params, namespace }),
+              );
       break;
     case 'ingress':
-      list = namespace === undefined
-        ? () => asListPromise(networking.listIngressForAllNamespaces(params))
-        : () => asListPromise(networking.listNamespacedIngress({ ...params, namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(networking.listIngressForAllNamespaces(params))
+          : () =>
+              asListPromise(
+                networking.listNamespacedIngress({ ...params, namespace }),
+              );
       break;
     case 'replicaset':
-      list = namespace === undefined
-        ? () => asListPromise(apps.listReplicaSetForAllNamespaces())
-        : () => asListPromise(apps.listNamespacedReplicaSet({ namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(apps.listReplicaSetForAllNamespaces())
+          : () => asListPromise(apps.listNamespacedReplicaSet({ namespace }));
       break;
     case 'job':
-      list = namespace === undefined
-        ? () => asListPromise(batch.listJobForAllNamespaces())
-        : () => asListPromise(batch.listNamespacedJob({ namespace }));
+      list =
+        namespace === undefined
+          ? () => asListPromise(batch.listJobForAllNamespaces())
+          : () => asListPromise(batch.listNamespacedJob({ namespace }));
       break;
   }
-  return Object.freeze({ kind, path: resourcePath(kind, namespace), list, selector });
+  return Object.freeze({
+    kind,
+    path: resourcePath(kind, namespace),
+    list,
+    selector,
+  });
 }
 
 export function abortPromise(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {return Promise.resolve();}
-  return new Promise<void>((resolvePromise) => signal.addEventListener('abort', () => resolvePromise(), { once: true }));
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolvePromise) =>
+    signal.addEventListener('abort', () => resolvePromise(), { once: true }),
+  );
 }
 
-export function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {return Promise.resolve();}
+export function delay(
+  milliseconds: number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
   return new Promise<void>((resolvePromise) => {
     const timer = setTimeout(finish, milliseconds);
     timer.unref();
@@ -228,31 +325,66 @@ export function delay(milliseconds: number, signal: AbortSignal): Promise<void> 
   });
 }
 
-export function targetGroup(address: string, labels: Readonly<Record<string, string>>): FileTargetGroup {
-  return Object.freeze({ targets: Object.freeze([address]), labels: Object.freeze({ ...labels, __address__: address }) });
+export function targetGroup(
+  address: string,
+  labels: Readonly<Record<string, string>>,
+): FileTargetGroup {
+  return Object.freeze({
+    targets: Object.freeze([address]),
+    labels: Object.freeze({ ...labels, __address__: address }),
+  });
 }
 
-export function matchesHostnamePattern(pattern: string, hostname: string): boolean {
-  if (pattern === hostname) {return true;}
+export function matchesHostnamePattern(
+  pattern: string,
+  hostname: string,
+): boolean {
+  if (pattern === hostname) {
+    return true;
+  }
   const patternParts = pattern.split('.');
   const hostnameParts = hostname.split('.');
-  if (patternParts.length !== hostnameParts.length || patternParts[0] !== '*') {return false;}
-  return patternParts.slice(1).every((part, index) => part === hostnameParts[index + 1]);
+  if (patternParts.length !== hostnameParts.length || patternParts[0] !== '*') {
+    return false;
+  }
+  return patternParts
+    .slice(1)
+    .every((part, index) => part === hostnameParts[index + 1]);
 }
 
-export function addressWithPort(address: string, port: number | undefined): string {
-  if (port === undefined) {return isIP(address) === 6 && !address.startsWith('[') ? `[${address}]` : address;}
-  const host = isIP(address) === 6 && !address.startsWith('[') ? `[${address}]` : address;
+export function addressWithPort(
+  address: string,
+  port: number | undefined,
+): string {
+  if (port === undefined) {
+    return isIP(address) === 6 && !address.startsWith('[')
+      ? `[${address}]`
+      : address;
+  }
+  const host =
+    isIP(address) === 6 && !address.startsWith('[') ? `[${address}]` : address;
   return `${host}:${port}`;
 }
 
-export function isNonPrimaryEndpointSlice(service: KubernetesRecord | undefined, endpointSlice: KubernetesRecord): boolean {
-  if (!service) {return false;}
+export function isNonPrimaryEndpointSlice(
+  service: KubernetesRecord | undefined,
+  endpointSlice: KubernetesRecord,
+): boolean {
+  if (!service) {
+    return false;
+  }
   const spec = asRecord(service.spec);
   const policy = asText(spec.ipFamilyPolicy);
-  if (policy !== 'PreferDualStack' && policy !== 'RequireDualStack') {return false;}
-  const primaryFamily = asArray(spec.ipFamilies).map(asText).find((value) => value !== undefined);
+  if (policy !== 'PreferDualStack' && policy !== 'RequireDualStack') {
+    return false;
+  }
+  const primaryFamily = asArray(spec.ipFamilies)
+    .map(asText)
+    .find((value) => value !== undefined);
   const addressType = asText(endpointSlice.addressType);
-  return primaryFamily !== undefined && addressType !== undefined && primaryFamily !== addressType;
+  return (
+    primaryFamily !== undefined &&
+    addressType !== undefined &&
+    primaryFamily !== addressType
+  );
 }
-

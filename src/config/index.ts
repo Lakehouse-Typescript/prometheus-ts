@@ -5,5 +5,5 @@ export { parseByteSize } from './config-basic-parsers.js';
 export {
   DEFAULT_REMOTE_WRITE_MAX_MEMORY_BYTES,
   DEFAULT_REMOTE_WRITE_MAX_IN_FLIGHT_BYTES,
-} from './config-remote-parsers.js';
+} from './config-remote-write-parsers.js';
 export { parsePrometheusConfig, loadPrometheusConfig } from './config-prometheus-parser.js';
