@@ -283,7 +283,6 @@ function invalidFloatXorWindowChunk(): Buffer {
   writer.writeVarbitInt(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
-  writer.writeVarbitUint(0n);
   writer.writeVarbitInt(1_000n);
   writer.writeFloat(1);
   writer.writeFloat(0);
@@ -302,7 +301,6 @@ function invalidStartTimestampVarintChunk(difference: bigint): Buffer {
   writer.writeVarbitInt(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
-  writer.writeVarbitUint(0n);
   writer.writeVarbitInt(1_000n);
   writer.writeVarbitUint(1n);
   writer.writeVarbitUint(0n);
@@ -318,7 +316,6 @@ function overflowingStartTimestampVarintChunk(): Buffer {
   writer.writeBits(0x80, 8);
   writer.writeBits(0, 8);
   writer.writeVarbitInt(0n);
-  writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitInt(1_000n);
@@ -384,7 +381,6 @@ function overflowingFloatXorWindowChunk(): Buffer {
   writer.writeVarbitInt(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
-  writer.writeVarbitUint(0n);
   writer.writeVarbitInt(1_000n);
   writer.writeFloat(0);
   writer.writeFloat(0);
@@ -405,7 +401,6 @@ function unsafeTimestampChunk(): Buffer {
   writer.writeBits(0, 8);
   writer.writeBits(0, 8);
   writer.writeVarbitInt(0n);
-  writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitUint(0n);
   writer.writeVarbitInt(BigInt(Number.MAX_SAFE_INTEGER) + 1n);
@@ -849,7 +844,7 @@ describe('native histogram chunk codec', () => {
     expect(() => decodeNativeHistogramChunk(2, layoutOnlyChunk({ positiveSpanCount: 1, positiveSpanLength: 1_000_001n }), labels))
       .toThrow('Histogram chunk exceeds the bucket limit');
     expect(() => decodeNativeHistogramChunk(2, layoutOnlyChunk({ customCount: 1n }), labels))
-      .toThrow('Standard histogram chunks cannot contain custom values');
+      .toThrow('Unexpected end of histogram chunk');
     expect(() => decodeNativeHistogramChunk(2, layoutOnlyChunk({ schema: -53, customCount: 1_000_001n }), labels))
       .toThrow('custom boundary count exceeds the limit');
     expect(() => decodeNativeHistogramChunk(2, layoutOnlyChunk({

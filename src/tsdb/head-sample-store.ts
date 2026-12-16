@@ -1,6 +1,21 @@
 import { labelsFingerprint, type Label } from '../model/labels.js';
-import type { FloatNativeHistogram, IntegerNativeHistogram, NativeHistogram } from '../model/histogram.js';
-import { isNativeHistogramSample, type FloatSample, type Sample } from '../model/sample.js';
+import type {
+  FloatNativeHistogram,
+  IntegerNativeHistogram,
+  NativeHistogram,
+} from '../model/histogram.js';
+import {
+  isNativeHistogramSample,
+  type FloatSample,
+  type Sample,
+} from '../model/sample.js';
+import {
+  chunkSeriesIdAt,
+  chunkTimestampAt,
+  chunkValueAt,
+  compactHeadChunk,
+  type HeadSampleChunk,
+} from './head-sample-chunk.js';
 
 const staleFlag = 1;
 const histogramFlag = 2;
@@ -9,25 +24,39 @@ const chunkSampleCount = 256;
 const compactHistogramBucketThreshold = 8;
 const querySampleCacheLimit = 65_536;
 
-type CompactIntegerHistogram = Omit<IntegerNativeHistogram, 'negativeDeltas' | 'positiveDeltas'> & Readonly<{
-  bucketDeltas: BigInt64Array<ArrayBuffer>;
-  negativeBucketCount: number;
-}>;
+type CompactIntegerHistogram = Omit<
+  IntegerNativeHistogram,
+  'negativeDeltas' | 'positiveDeltas'
+> &
+  Readonly<{
+    bucketDeltas: BigInt64Array<ArrayBuffer>;
+    negativeBucketCount: number;
+  }>;
 
-type CompactFloatHistogram = Omit<FloatNativeHistogram, 'negativeCounts' | 'positiveCounts'> & Readonly<{
-  bucketCounts: Float64Array<ArrayBuffer>;
-  negativeBucketCount: number;
-}>;
+type CompactFloatHistogram = Omit<
+  FloatNativeHistogram,
+  'negativeCounts' | 'positiveCounts'
+> &
+  Readonly<{
+    bucketCounts: Float64Array<ArrayBuffer>;
+    negativeBucketCount: number;
+  }>;
 
-type StoredHistogram = NativeHistogram | CompactIntegerHistogram | CompactFloatHistogram;
+type StoredHistogram =
+  NativeHistogram | CompactIntegerHistogram | CompactFloatHistogram;
 
 function storeHistogram(histogram: NativeHistogram): StoredHistogram {
   if (histogram.representation === 'integer') {
-    if (histogram.negativeDeltas.length + histogram.positiveDeltas.length < compactHistogramBucketThreshold) {
+    if (
+      histogram.negativeDeltas.length + histogram.positiveDeltas.length <
+      compactHistogramBucketThreshold
+    ) {
       return histogram;
     }
     const { negativeDeltas, positiveDeltas, ...metadata } = histogram;
-    const bucketDeltas = new BigInt64Array(negativeDeltas.length + positiveDeltas.length);
+    const bucketDeltas = new BigInt64Array(
+      negativeDeltas.length + positiveDeltas.length,
+    );
     bucketDeltas.set(negativeDeltas);
     bucketDeltas.set(positiveDeltas, negativeDeltas.length);
     return Object.freeze({
@@ -36,11 +65,16 @@ function storeHistogram(histogram: NativeHistogram): StoredHistogram {
       negativeBucketCount: negativeDeltas.length,
     });
   }
-  if (histogram.negativeCounts.length + histogram.positiveCounts.length < compactHistogramBucketThreshold) {
+  if (
+    histogram.negativeCounts.length + histogram.positiveCounts.length <
+    compactHistogramBucketThreshold
+  ) {
     return histogram;
   }
   const { negativeCounts, positiveCounts, ...metadata } = histogram;
-  const bucketCounts = new Float64Array(negativeCounts.length + positiveCounts.length);
+  const bucketCounts = new Float64Array(
+    negativeCounts.length + positiveCounts.length,
+  );
   bucketCounts.set(negativeCounts);
   bucketCounts.set(positiveCounts, negativeCounts.length);
   return Object.freeze({
@@ -50,29 +84,63 @@ function storeHistogram(histogram: NativeHistogram): StoredHistogram {
   });
 }
 
-function isCompactIntegerHistogram(histogram: StoredHistogram): histogram is CompactIntegerHistogram {
-  return 'bucketDeltas' in histogram && histogram.bucketDeltas instanceof BigInt64Array;
+function isCompactIntegerHistogram(
+  histogram: StoredHistogram,
+): histogram is CompactIntegerHistogram {
+  return (
+    'bucketDeltas' in histogram &&
+    histogram.bucketDeltas instanceof BigInt64Array
+  );
 }
 
-function isCompactFloatHistogram(histogram: StoredHistogram): histogram is CompactFloatHistogram {
-  return 'bucketCounts' in histogram && histogram.bucketCounts instanceof Float64Array;
+function isCompactFloatHistogram(
+  histogram: StoredHistogram,
+): histogram is CompactFloatHistogram {
+  return (
+    'bucketCounts' in histogram &&
+    histogram.bucketCounts instanceof Float64Array
+  );
 }
 
 function loadHistogram(histogram: StoredHistogram): NativeHistogram {
   if (isCompactIntegerHistogram(histogram)) {
-    const negativeDeltas = Object.freeze(Array.from(histogram.bucketDeltas.subarray(0, histogram.negativeBucketCount)));
-    const positiveDeltas = Object.freeze(Array.from(histogram.bucketDeltas.subarray(histogram.negativeBucketCount)));
-    const { bucketDeltas: _bucketDeltas, negativeBucketCount: _negativeBucketCount, ...metadata } = histogram;
+    const negativeDeltas = Object.freeze(
+      Array.from(
+        histogram.bucketDeltas.subarray(0, histogram.negativeBucketCount),
+      ),
+    );
+    const positiveDeltas = Object.freeze(
+      Array.from(
+        histogram.bucketDeltas.subarray(histogram.negativeBucketCount),
+      ),
+    );
+    const {
+      bucketDeltas: _bucketDeltas,
+      negativeBucketCount: _negativeBucketCount,
+      ...metadata
+    } = histogram;
     return Object.freeze({
       ...metadata,
       negativeDeltas,
       positiveDeltas,
     });
   }
-  if (!isCompactFloatHistogram(histogram)) {return histogram;}
-  const negativeCounts = Object.freeze(Array.from(histogram.bucketCounts.subarray(0, histogram.negativeBucketCount)));
-  const positiveCounts = Object.freeze(Array.from(histogram.bucketCounts.subarray(histogram.negativeBucketCount)));
-  const { bucketCounts: _bucketCounts, negativeBucketCount: _negativeBucketCount, ...metadata } = histogram;
+  if (!isCompactFloatHistogram(histogram)) {
+    return histogram;
+  }
+  const negativeCounts = Object.freeze(
+    Array.from(
+      histogram.bucketCounts.subarray(0, histogram.negativeBucketCount),
+    ),
+  );
+  const positiveCounts = Object.freeze(
+    Array.from(histogram.bucketCounts.subarray(histogram.negativeBucketCount)),
+  );
+  const {
+    bucketCounts: _bucketCounts,
+    negativeBucketCount: _negativeBucketCount,
+    ...metadata
+  } = histogram;
   return Object.freeze({
     ...metadata,
     negativeCounts,
@@ -80,23 +148,17 @@ function loadHistogram(histogram: StoredHistogram): NativeHistogram {
   });
 }
 
-type SampleChunk = Readonly<{
-  flags: Uint8Array<ArrayBuffer>;
-  timestamps: Float64Array<ArrayBuffer>;
-  values: Float64Array<ArrayBuffer>;
-  startTimestamps?: Float64Array<ArrayBuffer>;
-  seriesIds: Uint32Array<ArrayBuffer>;
-}>;
-
 function packFlags(flags: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const packed = new Uint8Array(Math.ceil(flags.length * 3 / 8));
+  const packed = new Uint8Array(Math.ceil((flags.length * 3) / 8));
   for (let index = 0; index < flags.length; index += 1) {
     const bitOffset = index * 3;
     const byteIndex = Math.floor(bitOffset / 8);
     const shift = bitOffset % 8;
     const value = flags[index]! << shift;
     packed[byteIndex] = packed[byteIndex]! | (value & 0xff);
-    if (shift > 5) {packed[byteIndex + 1] = packed[byteIndex + 1]! | (value >> 8);}
+    if (shift > 5) {
+      packed[byteIndex + 1] = packed[byteIndex + 1]! | (value >> 8);
+    }
   }
   return packed;
 }
@@ -106,7 +168,9 @@ function unpackFlags(flags: Uint8Array<ArrayBuffer>, index: number): number {
   const byteIndex = Math.floor(bitOffset / 8);
   const shift = bitOffset % 8;
   let value = flags[byteIndex]! >> shift;
-  if (shift > 5) {value |= flags[byteIndex + 1]! << (8 - shift);}
+  if (shift > 5) {
+    value |= flags[byteIndex + 1]! << (8 - shift);
+  }
   return value & 0x07;
 }
 
@@ -119,10 +183,14 @@ function createStoredFloatSample(
 ): FloatSample {
   const stale = (flags & staleFlag) !== 0;
   if (startTimestamp === 0) {
-    if (stale) {return { labels, timestamp, value, stale: true };}
+    if (stale) {
+      return { labels, timestamp, value, stale: true };
+    }
     return { labels, timestamp, value };
   }
-  if (stale) {return { labels, timestamp, startTimestamp, value, stale: true };}
+  if (stale) {
+    return { labels, timestamp, startTimestamp, value, stale: true };
+  }
   return { labels, timestamp, startTimestamp, value };
 }
 
@@ -130,7 +198,7 @@ function createStoredFloatSample(
  * An append-only active-head table with fixed-size typed-array sample chunks.
  */
 export class HeadSampleStore implements Iterable<Sample> {
-  private readonly chunks: SampleChunk[] = [];
+  private readonly chunks: HeadSampleChunk[] = [];
   private timestamps = new Float64Array(chunkSampleCount);
   private values = new Float64Array(chunkSampleCount);
   private startTimestamps: Float64Array<ArrayBuffer> | undefined;
@@ -236,7 +304,7 @@ export class HeadSampleStore implements Iterable<Sample> {
     if (!chunk) {
       throw new Error(`Missing TSDB head chunk for sample ${index}`);
     }
-    return chunk.timestamps[index % chunkSampleCount];
+    return chunkTimestampAt(chunk, index % chunkSampleCount);
   }
 
   seriesIdAt(index: number): number | undefined {
@@ -254,7 +322,7 @@ export class HeadSampleStore implements Iterable<Sample> {
     if (!chunk) {
       throw new Error(`Missing TSDB head chunk for sample ${index}`);
     }
-    return chunk.seriesIds[index % chunkSampleCount];
+    return chunkSeriesIdAt(chunk, index % chunkSampleCount);
   }
 
   seriesIdForLabels(labels: readonly Label[]): number | undefined {
@@ -318,8 +386,8 @@ export class HeadSampleStore implements Iterable<Sample> {
       }
       const rowIndex = index % chunkSampleCount;
       const flags = unpackFlags(chunk.flags, rowIndex);
-      const seriesId = chunk.seriesIds[rowIndex]!;
-      const timestamp = chunk.timestamps[rowIndex]!;
+      const seriesId = chunkSeriesIdAt(chunk, rowIndex);
+      const timestamp = chunkTimestampAt(chunk, rowIndex);
       const startTimestamp = chunk.startTimestamps?.[rowIndex] ?? 0;
       if ((flags & histogramFlag) !== 0) {
         return this.histogramSampleAt(
@@ -339,7 +407,7 @@ export class HeadSampleStore implements Iterable<Sample> {
         labels,
         timestamp,
         startTimestamp,
-        chunk.values[rowIndex]!,
+        chunkValueAt(chunk, rowIndex),
         flags,
       );
       return freezeSample ? Object.freeze(sample) : sample;
@@ -421,13 +489,13 @@ export class HeadSampleStore implements Iterable<Sample> {
   }
 
   private sealTail(): void {
-    const chunk = Object.freeze({
-      flags: packFlags(this.flags),
-      timestamps: this.timestamps,
-      values: this.values,
-      ...(this.startTimestamps === undefined ? {} : { startTimestamps: this.startTimestamps }),
-      seriesIds: this.seriesIds,
-    });
+    const chunk = compactHeadChunk(
+      packFlags(this.flags),
+      this.timestamps,
+      this.values,
+      this.seriesIds,
+      this.startTimestamps,
+    );
     this.sealedBackingBytes +=
       chunk.flags.byteLength +
       chunk.timestamps.byteLength +

@@ -52,27 +52,114 @@ export interface DatabaseRuntime {
   storageState: DatabaseStorageStateService;
 }
 
-export type DatabaseAppendContext = Pick<DatabaseRuntime, 'headInsert' | 'headRead' | 'headState' | 'state' | 'stats' | 'storageState'>;
-export type DatabaseCardinalityStatsContext = Pick<DatabaseRuntime, 'headState' | 'state'>;
-export type DatabaseCompactBlocksContext = Pick<DatabaseRuntime, 'compactCandidates' | 'compactCommit' | 'compactPlanning' | 'compactRetention' | 'compactWal' | 'compactWindowSamples' | 'compactWrite' | 'state'>;
-export type DatabaseCompactCandidateContext = Pick<DatabaseRuntime, 'headRead' | 'state'>;
-export type DatabaseCompactCommitContext = Pick<DatabaseRuntime, 'compactWal' | 'headRead' | 'headState' | 'state' | 'storageState'>;
-export type DatabaseCompactLargerContext = Pick<DatabaseRuntime, 'state' | 'storageState'>;
-export type DatabaseCompactPlanningContext = Pick<DatabaseRuntime, 'state' | 'storageState'>;
+export type DatabaseAppendContext = Pick<
+  DatabaseRuntime,
+  'headInsert' | 'headRead' | 'headState' | 'state' | 'stats' | 'storageState'
+>;
+export type DatabaseCardinalityStatsContext = Pick<
+  DatabaseRuntime,
+  'headState' | 'state'
+>;
+export type DatabaseCompactBlocksContext = Pick<
+  DatabaseRuntime,
+  | 'compactCandidates'
+  | 'compactCommit'
+  | 'compactPlanning'
+  | 'compactRetention'
+  | 'compactWal'
+  | 'compactWindowSamples'
+  | 'compactWrite'
+  | 'state'
+  | 'storageState'
+>;
+export type DatabaseCompactCandidateContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'state'
+>;
+export type DatabaseCompactCommitContext = Pick<
+  DatabaseRuntime,
+  'compactWal' | 'headRead' | 'headState' | 'state' | 'storageState'
+>;
+export type DatabaseCompactLargerContext = Pick<
+  DatabaseRuntime,
+  'state' | 'storageState'
+>;
+export type DatabaseCompactPlanningContext = Pick<
+  DatabaseRuntime,
+  'state' | 'storageState'
+>;
 export type DatabaseCompactRetentionContext = Pick<DatabaseRuntime, 'state'>;
-export type DatabaseCompactWalContext = Pick<DatabaseRuntime, 'headInsert' | 'headRead' | 'headState' | 'state' | 'storageState'>;
-export type DatabaseCompactWindowSamplesContext = Pick<DatabaseRuntime, 'state' | 'storageState'>;
-export type DatabaseCompactWriteContext = Pick<DatabaseRuntime, 'state' | 'storageState'>;
-export type DatabaseHeadInsertContext = Pick<DatabaseRuntime, 'headState' | 'state' | 'storageState'>;
-export type DatabaseHeadReadContext = Pick<DatabaseRuntime, 'headState' | 'state' | 'storageState'>;
-export type DatabaseHeadStateContext = Pick<DatabaseRuntime, 'headInsert' | 'state' | 'stats' | 'storageState'>;
-export type DatabaseLabelQueryContext = Pick<DatabaseRuntime, 'headRead' | 'headState' | 'state' | 'storageState'>;
-export type DatabaseMutationsContext = Pick<DatabaseRuntime, 'compactBlocks' | 'compactLarger' | 'headRead' | 'headState' | 'rangeQuery' | 'state' | 'stats' | 'storageState'>;
-export type DatabaseQueryPreparationCacheContext = Pick<DatabaseRuntime, 'storageState' | 'state'>;
-export type DatabaseQueryPreparationCostContext = Pick<DatabaseRuntime, 'queryPreparationCache' | 'state'>;
-export type DatabaseQueryPreparationOutputContext = Pick<DatabaseRuntime, 'labelQuery' | 'queryPreparation' | 'queryPreparationCache' | 'queryPreparationCost' | 'rangeQuery' | 'storageState' | 'state'>;
-export type DatabaseQueryPreparationStateContext = Pick<DatabaseRuntime, 'headRead' | 'headState' | 'state' | 'storageState'>;
-export type DatabaseQueryPreparationContext = Pick<DatabaseRuntime, 'headRead' | 'queryPreparationOutput' | 'queryPreparationState' | 'state'>;
-export type DatabaseRangeQueryContext = Pick<DatabaseRuntime, 'headRead' | 'labelQuery' | 'state' | 'storageState'>;
+export type DatabaseCompactWalContext = Pick<
+  DatabaseRuntime,
+  'headInsert' | 'headRead' | 'headState' | 'state' | 'storageState'
+>;
+export type DatabaseCompactWindowSamplesContext = Pick<
+  DatabaseRuntime,
+  'state' | 'storageState'
+>;
+export type DatabaseCompactWriteContext = Pick<
+  DatabaseRuntime,
+  'state' | 'storageState'
+>;
+export type DatabaseHeadInsertContext = Pick<
+  DatabaseRuntime,
+  'headState' | 'state' | 'storageState'
+>;
+export type DatabaseHeadReadContext = Pick<
+  DatabaseRuntime,
+  'headState' | 'state' | 'storageState'
+>;
+export type DatabaseHeadStateContext = Pick<
+  DatabaseRuntime,
+  'headInsert' | 'state' | 'stats' | 'storageState'
+>;
+export type DatabaseLabelQueryContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'headState' | 'state' | 'storageState'
+>;
+export type DatabaseMutationsContext = Pick<
+  DatabaseRuntime,
+  | 'compactBlocks'
+  | 'compactLarger'
+  | 'headRead'
+  | 'headState'
+  | 'rangeQuery'
+  | 'state'
+  | 'stats'
+  | 'storageState'
+>;
+export type DatabaseQueryPreparationCacheContext = Pick<
+  DatabaseRuntime,
+  'storageState' | 'state'
+>;
+export type DatabaseQueryPreparationCostContext = Pick<
+  DatabaseRuntime,
+  'queryPreparationCache' | 'state'
+>;
+export type DatabaseQueryPreparationOutputContext = Pick<
+  DatabaseRuntime,
+  | 'labelQuery'
+  | 'queryPreparation'
+  | 'queryPreparationCache'
+  | 'queryPreparationCost'
+  | 'rangeQuery'
+  | 'storageState'
+  | 'state'
+>;
+export type DatabaseQueryPreparationStateContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'headState' | 'state' | 'storageState'
+>;
+export type DatabaseQueryPreparationContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'queryPreparationOutput' | 'queryPreparationState' | 'state'
+>;
+export type DatabaseRangeQueryContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'labelQuery' | 'state' | 'storageState'
+>;
 export type DatabaseStatsContext = Pick<DatabaseRuntime, 'headState' | 'state'>;
-export type DatabaseStorageStateContext = Pick<DatabaseRuntime, 'headRead' | 'headState' | 'state' | 'stats'>;
+export type DatabaseStorageStateContext = Pick<
+  DatabaseRuntime,
+  'headRead' | 'headState' | 'state' | 'stats'
+>;

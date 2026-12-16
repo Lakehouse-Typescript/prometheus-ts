@@ -5,7 +5,10 @@ import { basename, dirname, join } from 'node:path';
 import type { Exemplar } from '../model/exemplar.js';
 import type { StoredMetricMetadata } from '../model/metadata.js';
 import type { Sample } from '../model/sample.js';
-import { readMemorySnapshot, type MemorySnapshotData } from './memory-snapshot.js';
+import {
+  readMemorySnapshot,
+  type MemorySnapshotData,
+} from './memory-snapshot.js';
 import { sortByTimestamp } from './sample-sort.js';
 import { log } from '../util/logger.js';
 import { syncDirectory } from './prometheus-wal-metadata.js';
@@ -26,7 +29,10 @@ import {
 } from './wal.js';
 
 export class WriteAheadLog {
-  private readonly preparedReplacements = new Map<string, PrometheusWriteAheadLog>();
+  private readonly preparedReplacements = new Map<
+    string,
+    PrometheusWriteAheadLog
+  >();
 
   private constructor(
     private readonly path: string,
@@ -52,44 +58,77 @@ export class WriteAheadLog {
     replayMetadata: readonly StoredMetricMetadata[];
   }> {
     if (options.bucketDurationMs !== undefined) {
-      if (!Number.isSafeInteger(options.bucketDurationMs) || options.bucketDurationMs <= 0) {
-        throw new RangeError('bucketDurationMs must be a positive safe integer');
+      if (
+        !Number.isSafeInteger(options.bucketDurationMs) ||
+        options.bucketDurationMs <= 0
+      ) {
+        throw new RangeError(
+          'bucketDurationMs must be a positive safe integer',
+        );
       }
-      if (options.onReplaySample) {throw new RangeError('onReplaySample is unavailable for bucketed WAL replay');}
+      if (options.onReplaySample) {
+        throw new RangeError(
+          'onReplaySample is unavailable for bucketed WAL replay',
+        );
+      }
       return this.openBucketed(path, options.bucketDurationMs, walReplayStatus);
     }
     const directory = basename(path) === '000000001' ? dirname(path) : path;
     await recoverPrometheusWalDirectory(directory);
     await mkdir(directory, { recursive: true });
 
-    if (!await hasNativeWal(directory)) {
+    if (!(await hasNativeWal(directory))) {
       const legacyPath = join(directory, '000000001');
       let legacyExists = true;
       try {
         await stat(legacyPath);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error;}
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
         legacyExists = false;
       }
       if (legacyExists) {
         const corruptions: LegacyWalCorruption[] = [];
-        const replay = await readLegacyWriteAheadLog(legacyPath, (corruption) => corruptions.push(corruption));
-        const stage = join(dirname(directory), basename(directory) + '.stage-' + randomUUID());
+        const replay = await readLegacyWriteAheadLog(legacyPath, (corruption) =>
+          corruptions.push(corruption),
+        );
+        const stage = join(
+          dirname(directory),
+          basename(directory) + '.stage-' + randomUUID(),
+        );
         try {
           await mkdir(stage, { recursive: true });
           const staged = await PrometheusWriteAheadLog.open(stage);
           try {
-            await staged.wal.append(replay.replay, replay.replayExemplars, replay.replayMetadata);
+            await staged.wal.append(
+              replay.replay,
+              replay.replayExemplars,
+              replay.replayMetadata,
+            );
           } finally {
             await staged.wal.close();
           }
           await replacePrometheusWalDirectory(directory, stage);
           if (corruptions.length > 0) {
             walReplayStatus?.recordCorruptionRecovery();
-            const locations = corruptions.slice(0, 10).map(({ offset, complete }) =>
-              `${offset}${complete ? '' : ' (incomplete tail)'}`);
+            const locations = corruptions
+              .slice(0, 10)
+              .map(
+                ({ offset, complete }) =>
+                  `${offset}${complete ? '' : ' (incomplete tail)'}`,
+              );
             const remaining = corruptions.length - locations.length;
-            log('warn', `Recovered legacy WAL ${JSON.stringify(legacyPath)} by skipping ${corruptions.length} invalid record(s) at byte offset(s) ${locations.join(', ')}${remaining > 0 ? ` and ${remaining} more` : ''}`);
+            log(
+              'warn',
+              'Recovered legacy WAL ' +
+                `${JSON.stringify(legacyPath)}` +
+                ' by skipping ' +
+                `${corruptions.length}` +
+                ' invalid record(s) at byte offset(s) ' +
+                `${locations.join(', ')}` +
+                `${remaining > 0 ? ` and ${remaining} more` : ''}`,
+            );
           }
         } catch (error) {
           await rm(stage, { recursive: true, force: true });
@@ -106,9 +145,21 @@ export class WriteAheadLog {
         snapshot = undefined;
       }
     }
-    const opened = await PrometheusWriteAheadLog.open(directory, walReplayStatus, snapshot, options.onReplaySample);
+    const opened = await PrometheusWriteAheadLog.open(
+      directory,
+      walReplayStatus,
+      snapshot,
+      options.onReplaySample,
+    );
     return {
-      wal: new WriteAheadLog(directory, opened.wal, undefined, new Map(), undefined, options.memorySnapshotPath),
+      wal: new WriteAheadLog(
+        directory,
+        opened.wal,
+        undefined,
+        new Map(),
+        undefined,
+        options.memorySnapshotPath,
+      ),
       replay: opened.replay.replay,
       replayExemplars: opened.replay.replayExemplars,
       replayMetadata: opened.replay.replayMetadata,
@@ -134,22 +185,47 @@ export class WriteAheadLog {
     const metadata = new Map<string, StoredMetricMetadata>();
     const entries = await readdir(dataDirectory, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory() || parseBucketDirectoryName(entry.name) === undefined) {continue;}
-      const opened = await PrometheusWriteAheadLog.open(join(dataDirectory, entry.name), walReplayStatus);
+      if (
+        !entry.isDirectory() ||
+        parseBucketDirectoryName(entry.name) === undefined
+      ) {
+        continue;
+      }
+      const opened = await PrometheusWriteAheadLog.open(
+        join(dataDirectory, entry.name),
+        walReplayStatus,
+      );
       try {
-        for (const sample of opened.replay.replay) {samples.push(sample);}
-        for (const exemplar of opened.replay.replayExemplars) {exemplars.push(exemplar);}
-        for (const record of opened.replay.replayMetadata) {metadata.set(JSON.stringify(record), record);}
+        for (const sample of opened.replay.replay) {
+          samples.push(sample);
+        }
+        for (const exemplar of opened.replay.replayExemplars) {
+          exemplars.push(exemplar);
+        }
+        for (const record of opened.replay.replayMetadata) {
+          metadata.set(JSON.stringify(record), record);
+        }
       } finally {
         await opened.wal.close();
       }
     }
-    const metadataOpened = await PrometheusWriteAheadLog.open(metadataDirectory, walReplayStatus);
-    for (const record of metadataOpened.replay.replayMetadata) {metadata.set(JSON.stringify(record), record);}
+    const metadataOpened = await PrometheusWriteAheadLog.open(
+      metadataDirectory,
+      walReplayStatus,
+    );
+    for (const record of metadataOpened.replay.replayMetadata) {
+      metadata.set(JSON.stringify(record), record);
+    }
     await sortByTimestamp(samples);
     await sortByTimestamp(exemplars);
     return {
-      wal: new WriteAheadLog(path, undefined, bucketDurationMs, new Map(), metadataOpened.wal),
+      wal: new WriteAheadLog(
+        path,
+        undefined,
+        bucketDurationMs,
+        new Map(),
+        metadataOpened.wal,
+      ),
       replay: Object.freeze(samples),
       replayExemplars: Object.freeze(exemplars),
       replayMetadata: Object.freeze([...metadata.values()]),
@@ -162,7 +238,9 @@ export class WriteAheadLog {
     metadata: readonly StoredMetricMetadata[] = [],
   ): Promise<void> {
     if (this.bucketDurationMs === undefined) {
-      if (!this.core) {return Promise.reject(new Error('WAL is closed'));}
+      if (!this.core) {
+        return Promise.reject(new Error('WAL is closed'));
+      }
       return this.core.append(samples, exemplars, metadata);
     }
     return this.appendBucketed(samples, exemplars, metadata);
@@ -176,8 +254,12 @@ export class WriteAheadLog {
     const sampleInputs = samples.slice();
     const exemplarInputs = exemplars.slice();
     const metadataInputs = metadata.slice();
-    const records = new Map<number, { samples: Sample[]; exemplars: Exemplar[] }>();
-    const bucketIndex = (timestamp: number): number => Math.floor(timestamp / (this.bucketDurationMs as number));
+    const records = new Map<
+      number,
+      { samples: Sample[]; exemplars: Exemplar[] }
+    >();
+    const bucketIndex = (timestamp: number): number =>
+      Math.floor(timestamp / (this.bucketDurationMs as number));
     let processedSamples = 0;
     for (const sample of sampleInputs) {
       const index = bucketIndex(sample.timestamp);
@@ -185,7 +267,9 @@ export class WriteAheadLog {
       group.samples.push(sample);
       records.set(index, group);
       processedSamples += 1;
-      if (processedSamples % 4_096 === 0) {await yieldToEventLoop();}
+      if (processedSamples % 4_096 === 0) {
+        await yieldToEventLoop();
+      }
     }
     let processedExemplars = 0;
     for (const exemplar of exemplarInputs) {
@@ -194,7 +278,9 @@ export class WriteAheadLog {
       group.exemplars.push(exemplar);
       records.set(index, group);
       processedExemplars += 1;
-      if (processedExemplars % 4_096 === 0) {await yieldToEventLoop();}
+      if (processedExemplars % 4_096 === 0) {
+        await yieldToEventLoop();
+      }
     }
     const sortedRecords = [...records].sort(([left], [right]) => left - right);
     const activeIndex = sortedRecords.at(-1)?.[0];
@@ -213,35 +299,56 @@ export class WriteAheadLog {
       }
     }
     for (const [index, bucketWal] of this.bucketWals) {
-      if (index === activeIndex) {continue;}
+      if (index === activeIndex) {
+        continue;
+      }
       await bucketWal.close();
       this.bucketWals.delete(index);
     }
     if (metadataInputs.length > 0) {
-      if (!this.metadataWal) {throw new Error('WAL is closed');}
+      if (!this.metadataWal) {
+        throw new Error('WAL is closed');
+      }
       await this.metadataWal.append([], [], metadataInputs);
     }
   }
 
   async truncateBefore(timestamp: number): Promise<readonly number[]> {
-    if (this.bucketDurationMs === undefined) {return Object.freeze([]);}
-    if (!Number.isSafeInteger(timestamp)) {throw new RangeError('WAL cutoff must be a safe integer');}
+    if (this.bucketDurationMs === undefined) {
+      return Object.freeze([]);
+    }
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new RangeError('WAL cutoff must be a safe integer');
+    }
     const dataDirectory = join(this.path, 'data');
     const entries = await readdir(dataDirectory, { withFileTypes: true });
     const removed: number[] = [];
     for (const entry of entries) {
-      if (!entry.isDirectory()) {continue;}
+      if (!entry.isDirectory()) {
+        continue;
+      }
       const index = parseBucketDirectoryName(entry.name);
-      if (index === undefined) {continue;}
+      if (index === undefined) {
+        continue;
+      }
       const start = index * this.bucketDurationMs;
       const end = start + this.bucketDurationMs;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end > timestamp) {continue;}
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        end > timestamp
+      ) {
+        continue;
+      }
       const activeWal = this.bucketWals.get(index);
       if (activeWal) {
         await activeWal.close();
         this.bucketWals.delete(index);
       }
-      await rm(join(dataDirectory, entry.name), { recursive: true, force: true });
+      await rm(join(dataDirectory, entry.name), {
+        recursive: true,
+        force: true,
+      });
       removed.push(start);
     }
     if (removed.length > 0) {
@@ -263,9 +370,18 @@ export class WriteAheadLog {
     samples: readonly Sample[],
     metadata: readonly StoredMetricMetadata[] = [],
   ): Promise<string> {
-    if (this.bucketDurationMs !== undefined) {throw new Error('Staged WAL replacement is unavailable for bucketed WALs');}
-    if (!this.core) {throw new Error('WAL is closed');}
-    const stage = join(dirname(this.path), basename(this.path) + '.stage-' + randomUUID());
+    if (this.bucketDurationMs !== undefined) {
+      throw new Error(
+        'Staged WAL replacement is unavailable for bucketed WALs',
+      );
+    }
+    if (!this.core) {
+      throw new Error('WAL is closed');
+    }
+    const stage = join(
+      dirname(this.path),
+      basename(this.path) + '.stage-' + randomUUID(),
+    );
     let stagedWal: PrometheusWriteAheadLog | undefined;
     try {
       await mkdir(stage, { recursive: true });
@@ -288,7 +404,9 @@ export class WriteAheadLog {
     metadata: readonly StoredMetricMetadata[],
   ): Promise<void> {
     const stagedWal = this.preparedReplacements.get(stage);
-    if (!stagedWal) {throw new Error('Prepared WAL replacement is unavailable');}
+    if (!stagedWal) {
+      throw new Error('Prepared WAL replacement is unavailable');
+    }
     await stagedWal.appendBatched(samples, exemplars, metadata);
   }
 
@@ -297,14 +415,21 @@ export class WriteAheadLog {
     options: Readonly<{ preserveStageOnFailure?: boolean }> = {},
   ): Promise<void> {
     const core = this.core;
-    if (!core) {throw new Error('WAL is closed');}
+    if (!core) {
+      throw new Error('WAL is closed');
+    }
     const stagedWal = this.preparedReplacements.get(stage);
     if (!stagedWal) {
       try {
         await stat(stage);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error;}
-        await recoverCommittedPrometheusWalReplacement(this.path, basename(stage));
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
+        await recoverCommittedPrometheusWalReplacement(
+          this.path,
+          basename(stage),
+        );
         return;
       }
       throw new Error('Prepared WAL replacement is unavailable');
@@ -323,17 +448,32 @@ export class WriteAheadLog {
       try {
         await stat(stage);
       } catch (stageError) {
-        if ((stageError as NodeJS.ErrnoException).code === 'ENOENT') {stageExists = false;}
-        else {inspectionError = stageError;}
+        if ((stageError as NodeJS.ErrnoException).code === 'ENOENT') {
+          stageExists = false;
+        } else {
+          inspectionError = stageError;
+        }
       }
       if (!stageExists && inspectionError === undefined) {
         try {
           await stat(this.path);
           stagedWal.rebindDirectory(this.path);
           this.core = stagedWal;
-          await recoverPrometheusWalDirectory(this.path).catch((recoveryError: unknown) => {
-            log('warn', `Prometheus WAL replacement is active; backup cleanup will be retried at startup: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`);
-          });
+          await recoverPrometheusWalDirectory(this.path).catch(
+            (recoveryError: unknown) => {
+              const errorMessage =
+                recoveryError instanceof Error
+                  ? recoveryError.message
+                  : String(recoveryError);
+              log(
+                'warn',
+                'Prometheus WAL replacement is active; ' +
+                  'backup cleanup will be retried at ' +
+                  'startup: ' +
+                  errorMessage,
+              );
+            },
+          );
           return;
         } catch (destinationError) {
           if ((destinationError as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -343,22 +483,23 @@ export class WriteAheadLog {
       }
       if (!options.preserveStageOnFailure) {
         await stagedWal.close().catch(() => undefined);
-        await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+        await rm(stage, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
       }
       try {
         await recoverPrometheusWalDirectory(this.path, {
-          preserveStages: options.preserveStageOnFailure,
+          preserveStages: options.preserveStageOnFailure ?? false,
         });
       } catch (recoveryError) {
         inspectionError ??= recoveryError;
       }
       if (currentClosed) {
-        try {
-          this.core = await this.openCore();
-        } catch (openError) {
+        this.core = await this.openCore().catch((openError: unknown) => {
           this.core = undefined;
           inspectionError ??= openError;
-        }
+          return undefined;
+        });
       }
       if (options.preserveStageOnFailure) {
         try {
@@ -371,17 +512,24 @@ export class WriteAheadLog {
         }
       }
       if (inspectionError !== undefined) {
-        throw new AggregateError([error, inspectionError], 'Unable to recover after WAL replacement failed');
+        throw new AggregateError(
+          [error, inspectionError],
+          'Unable to recover after WAL replacement failed',
+        );
       }
       throw error;
     } finally {
-      if (!preservePreparedReplacement) {this.preparedReplacements.delete(stage);}
+      if (!preservePreparedReplacement) {
+        this.preparedReplacements.delete(stage);
+      }
     }
   }
 
   async discardPreparedReplacement(stage: string): Promise<void> {
     const stagedWal = this.preparedReplacements.get(stage);
-    if (!stagedWal) {return;}
+    if (!stagedWal) {
+      return;
+    }
     this.preparedReplacements.delete(stage);
     try {
       await stagedWal.close();
@@ -396,14 +544,18 @@ export class WriteAheadLog {
     metadata: readonly StoredMetricMetadata[] = [],
   ): Promise<void> {
     if (this.bucketDurationMs !== undefined) {
-      await Promise.all([...this.bucketWals.values()].map((wal) => wal.close()));
+      await Promise.all(
+        [...this.bucketWals.values()].map((wal) => wal.close()),
+      );
       this.bucketWals.clear();
       await this.metadataWal?.close();
       this.metadataWal = undefined;
       await rm(join(this.path, 'data'), { recursive: true, force: true });
       await rm(join(this.path, 'metadata'), { recursive: true, force: true });
       await mkdir(join(this.path, 'data'), { recursive: true });
-      const metadataOpened = await PrometheusWriteAheadLog.open(join(this.path, 'metadata'));
+      const metadataOpened = await PrometheusWriteAheadLog.open(
+        join(this.path, 'metadata'),
+      );
       this.metadataWal = metadataOpened.wal;
       await this.appendBucketed(samples, exemplars, metadata);
       return;
@@ -426,7 +578,9 @@ export class WriteAheadLog {
     return (await PrometheusWriteAheadLog.open(this.path)).wal;
   }
 
-  async close(options: Readonly<{ preservePreparedReplacements?: boolean }> = {}): Promise<void> {
+  async close(
+    options: Readonly<{ preservePreparedReplacements?: boolean }> = {},
+  ): Promise<void> {
     const preparedReplacements = [...this.preparedReplacements];
     this.preparedReplacements.clear();
     await Promise.all([
@@ -443,16 +597,22 @@ export class WriteAheadLog {
   }
 
   async createMemorySnapshot(data: MemorySnapshotData): Promise<void> {
-    if (!this.memorySnapshotPath) {throw new Error('Memory snapshots are not enabled for this WAL');}
-    if (this.bucketDurationMs !== undefined || !this.core) {return;}
+    if (!this.memorySnapshotPath) {
+      throw new Error('Memory snapshots are not enabled for this WAL');
+    }
+    if (this.bucketDurationMs !== undefined || !this.core) {
+      return;
+    }
     await this.core.createMemorySnapshot(this.memorySnapshotPath, data);
   }
 
-  async read(): Promise<Readonly<{
-    samples: readonly Sample[];
-    exemplars: readonly Exemplar[];
-    metadata: readonly StoredMetricMetadata[];
-  }>> {
+  async read(): Promise<
+    Readonly<{
+      samples: readonly Sample[];
+      exemplars: readonly Exemplar[];
+      metadata: readonly StoredMetricMetadata[];
+    }>
+  > {
     if (this.bucketDurationMs === undefined) {
       const replay = await readPrometheusWriteAheadLog(this.path);
       return Object.freeze({
@@ -466,12 +626,25 @@ export class WriteAheadLog {
     const samples: Sample[] = [];
     const exemplars: Exemplar[] = [];
     for (const entry of entries) {
-      if (!entry.isDirectory() || parseBucketDirectoryName(entry.name) === undefined) {continue;}
-      const replay = await readPrometheusWriteAheadLog(join(dataDirectory, entry.name));
-      for (const sample of replay.replay) {samples.push(sample);}
-      for (const exemplar of replay.replayExemplars) {exemplars.push(exemplar);}
+      if (
+        !entry.isDirectory() ||
+        parseBucketDirectoryName(entry.name) === undefined
+      ) {
+        continue;
+      }
+      const replay = await readPrometheusWriteAheadLog(
+        join(dataDirectory, entry.name),
+      );
+      for (const sample of replay.replay) {
+        samples.push(sample);
+      }
+      for (const exemplar of replay.replayExemplars) {
+        exemplars.push(exemplar);
+      }
     }
-    const metadataReplay = await readPrometheusWriteAheadLog(join(this.path, 'metadata'));
+    const metadataReplay = await readPrometheusWriteAheadLog(
+      join(this.path, 'metadata'),
+    );
     await sortByTimestamp(samples);
     await sortByTimestamp(exemplars);
     return Object.freeze({

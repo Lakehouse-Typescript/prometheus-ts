@@ -88,19 +88,38 @@ function readCounterResetHint(flags: number): HistogramCounterResetHint {
   return resetHintByBits[flags & 0b11000000]!;
 }
 
-function decodeHistogramLayout(reader: BitReader): HistogramLayout {
+function decodeHistogramLayout(
+  reader: BitReader,
+  legacy: boolean,
+): HistogramLayout {
   const zeroThreshold = readZeroThreshold(reader);
   const schemaValue = readVarbitInt(reader);
-  if (schemaValue < -128n || schemaValue > 127n) {throw new RangeError('Histogram schema is outside int8');}
+  if (schemaValue < -128n || schemaValue > 127n) {
+    throw new RangeError('Histogram schema is outside int8');
+  }
   const schema = Number(schemaValue);
   const positiveSpans = readSpans(reader, 'Positive histogram');
   const negativeSpans = readSpans(reader, 'Negative histogram');
   const customValues = readCustomValues(reader, schema);
-  return Object.freeze({ schema, zeroThreshold, positiveSpans, negativeSpans, customValues });
+  if (legacy && schema !== -53 && readVarbitUint(reader) !== 0n) {
+    throw new TypeError('Invalid legacy histogram layout');
+  }
+  return Object.freeze({
+    schema,
+    zeroThreshold,
+    positiveSpans,
+    negativeSpans,
+    customValues,
+  });
 }
 
-function decodeHistogramSampleCount(data: Buffer, isStartTimestampEncoding: boolean): HistogramChunkHeader {
-  if (data.length < 3) {throw new TypeError('Histogram chunk is shorter than its header');}
+function decodeHistogramSampleCount(
+  data: Buffer,
+  isStartTimestampEncoding: boolean,
+): HistogramChunkHeader {
+  if (data.length < 3) {
+    throw new TypeError('Histogram chunk is shorter than its header');
+  }
   const first = data[0]!;
   const second = data[1]!;
   const third = data[2]!;
@@ -112,10 +131,18 @@ function decodeHistogramSampleCount(data: Buffer, isStartTimestampEncoding: bool
       dataOffset: 3,
     });
   }
-  return Object.freeze({ count: data.readUInt16BE(0), flags: third, startHeader: 0, dataOffset: 3 });
+  return Object.freeze({
+    count: data.readUInt16BE(0),
+    flags: third,
+    startHeader: 0,
+    dataOffset: 3,
+  });
 }
 
-function createHistogramBucketState(positiveCount: number, negativeCount: number): HistogramBucketState {
+function createHistogramBucketState(
+  positiveCount: number,
+  negativeCount: number,
+): HistogramBucketState {
   return {
     positiveBucketDeltas: new Array<bigint>(positiveCount).fill(0n),
     negativeBucketDeltas: new Array<bigint>(negativeCount).fill(0n),
@@ -129,24 +156,35 @@ function createHistogramBucketState(positiveCount: number, negativeCount: number
 }
 
 function createXorWindows(count: number): XorWindow[] {
-  return Array.from({ length: count }, (): XorWindow => ({ leading: 0xff, trailing: 0 }));
+  return Array.from({ length: count }, (): XorWindow => ({
+    leading: 0xff,
+    trailing: 0,
+  }));
 }
 
 function createHistogramDecodeState(
   encoding: NativeHistogramChunkEncoding,
   data: Buffer,
   labels: readonly Label[],
+  legacy = false,
 ): HistogramDecodeState {
   const usesFloatCounts = encoding === 3 || encoding === 6;
   const usesStartTimestamp = encoding === 5 || encoding === 6;
   const header = decodeHistogramSampleCount(data, usesStartTimestamp);
-  if (header.count === 0 || header.count > 0x3fff) {throw new TypeError('Histogram chunk has an invalid sample count');}
+  if (header.count === 0 || header.count > 0x3fff) {
+    throw new TypeError('Histogram chunk has an invalid sample count');
+  }
   const reader = new BitReader(data.subarray(header.dataOffset));
-  const layout = decodeHistogramLayout(reader);
+  const layout = decodeHistogramLayout(reader, legacy);
   const positiveBucketCount = spanCount(layout.positiveSpans);
   const negativeBucketCount = spanCount(layout.negativeSpans);
-  if (positiveBucketCount + negativeBucketCount > 1_000_000) {throw new RangeError('Histogram chunk exceeds the bucket limit');}
-  const bucketState = createHistogramBucketState(positiveBucketCount, negativeBucketCount);
+  if (positiveBucketCount + negativeBucketCount > 1_000_000) {
+    throw new RangeError('Histogram chunk exceeds the bucket limit');
+  }
+  const bucketState = createHistogramBucketState(
+    positiveBucketCount,
+    negativeBucketCount,
+  );
   return {
     ...bucketState,
     reader,
@@ -154,7 +192,8 @@ function createHistogramDecodeState(
     sampleCount: header.count,
     usesFloatCounts,
     usesStartTimestamp,
-    startTimestampKnown: usesStartTimestamp && (header.startHeader & 0x80) !== 0,
+    startTimestampKnown:
+      usesStartTimestamp && (header.startHeader & 0x80) !== 0,
     startTimestampChangedOn: header.startHeader & 0x7f,
     counterResetHint: readCounterResetHint(header.flags),
     layout,
@@ -182,35 +221,74 @@ export function* decodeNativeHistogramChunkSamples(
   data: Buffer,
   labels: readonly Label[],
 ): Generator<NativeHistogramSample> {
-  const state = createHistogramDecodeState(encoding, data, labels);
+  const validate = (legacy: boolean): void => {
+    const state = createHistogramDecodeState(encoding, data, labels, legacy);
+    for (let index = 0; index < state.sampleCount; index += 1) {
+      decodeHistogramSample(state, index);
+    }
+    if (!state.reader.hasOnlyPadding()) {
+      throw new TypeError('Unexpected data after histogram chunk');
+    }
+  };
+  let legacy = false;
+  try {
+    validate(false);
+  } catch (error) {
+    try {
+      validate(true);
+      legacy = true;
+    } catch {
+      throw error;
+    }
+  }
+  const state = createHistogramDecodeState(encoding, data, labels, legacy);
   for (let index = 0; index < state.sampleCount; index += 1) {
     yield decodeHistogramSample(state, index);
   }
 }
 
-function decodeHistogramSample(state: HistogramDecodeState, index: number): NativeHistogramSample {
+function decodeHistogramSample(
+  state: HistogramDecodeState,
+  index: number,
+): NativeHistogramSample {
   const previousTimestamp = state.timestamp;
   decodeHistogramTimestamp(state, index);
   decodeHistogramCounts(state, index);
-  state.sumBits = index === 0 ? state.reader.readBits(64) : readXorFloat(state.reader, state.sumBits, state.sumWindow);
+  state.sumBits =
+    index === 0
+      ? state.reader.readBits(64)
+      : readXorFloat(state.reader, state.sumBits, state.sumWindow);
   const stale = state.sumBits === staleNaNBits;
   const buckets = decodeHistogramBuckets(state, index, stale);
-  const startTimestamp = decodeHistogramStartTimestamp(state, index, previousTimestamp);
+  const startTimestamp = decodeHistogramStartTimestamp(
+    state,
+    index,
+    previousTimestamp,
+  );
   return createDecodedHistogramSample(state, buckets, stale, startTimestamp);
 }
 
-function decodeHistogramTimestamp(state: HistogramDecodeState, index: number): void {
+function decodeHistogramTimestamp(
+  state: HistogramDecodeState,
+  index: number,
+): void {
   const encodedTimestamp = readVarbitInt(state.reader);
   if (index === 0) {
     state.timestamp = encodedTimestamp;
     return;
   }
-  state.timestampDelta = index > 1 ? state.timestampDelta + encodedTimestamp : encodedTimestamp;
-  if (state.timestampDelta <= 0n) {throw new TypeError('Histogram chunk timestamps are not increasing');}
+  state.timestampDelta =
+    index > 1 ? state.timestampDelta + encodedTimestamp : encodedTimestamp;
+  if (state.timestampDelta <= 0n) {
+    throw new TypeError('Histogram chunk timestamps are not increasing');
+  }
   state.timestamp += state.timestampDelta;
 }
 
-function decodeHistogramCounts(state: HistogramDecodeState, index: number): void {
+function decodeHistogramCounts(
+  state: HistogramDecodeState,
+  index: number,
+): void {
   if (state.usesFloatCounts) {
     decodeFloatHistogramCounts(state, index);
     return;
@@ -218,20 +296,46 @@ function decodeHistogramCounts(state: HistogramDecodeState, index: number): void
   decodeIntegerHistogramCounts(state, index);
 }
 
-function decodeFloatHistogramCounts(state: HistogramDecodeState, index: number): void {
-  state.floatCountBits = index === 0
-    ? state.reader.readBits(64)
-    : readXorFloat(state.reader, state.floatCountBits, state.countWindow);
-  state.floatZeroCountBits = index === 0
-    ? state.reader.readBits(64)
-    : readXorFloat(state.reader, state.floatZeroCountBits, state.zeroCountWindow);
+function decodeFloatHistogramCounts(
+  state: HistogramDecodeState,
+  index: number,
+): void {
+  state.floatCountBits =
+    index === 0
+      ? state.reader.readBits(64)
+      : readXorFloat(state.reader, state.floatCountBits, state.countWindow);
+  state.floatZeroCountBits =
+    index === 0
+      ? state.reader.readBits(64)
+      : readXorFloat(
+          state.reader,
+          state.floatZeroCountBits,
+          state.zeroCountWindow,
+        );
 }
 
-function decodeIntegerHistogramCounts(state: HistogramDecodeState, index: number): void {
-  const encodedCount = index === 0 ? readVarbitUint(state.reader) : readVarbitInt(state.reader);
-  state.integerCount = decodeIntegerCountValue(encodedCount, state.integerCount, state, index, false);
-  const encodedZeroCount = index === 0 ? readVarbitUint(state.reader) : readVarbitInt(state.reader);
-  state.integerZeroCount = decodeIntegerCountValue(encodedZeroCount, state.integerZeroCount, state, index, true);
+function decodeIntegerHistogramCounts(
+  state: HistogramDecodeState,
+  index: number,
+): void {
+  const encodedCount =
+    index === 0 ? readVarbitUint(state.reader) : readVarbitInt(state.reader);
+  state.integerCount = decodeIntegerCountValue(
+    encodedCount,
+    state.integerCount,
+    state,
+    index,
+    false,
+  );
+  const encodedZeroCount =
+    index === 0 ? readVarbitUint(state.reader) : readVarbitInt(state.reader);
+  state.integerZeroCount = decodeIntegerCountValue(
+    encodedZeroCount,
+    state.integerZeroCount,
+    state,
+    index,
+    true,
+  );
 }
 
 function decodeIntegerCountValue(
@@ -241,21 +345,38 @@ function decodeIntegerCountValue(
   index: number,
   isZeroCount: boolean,
 ): bigint {
-  if (index === 0) {return encoded;}
-  const previousDelta = isZeroCount ? state.integerZeroCountDelta : state.integerCountDelta;
+  if (index === 0) {
+    return encoded;
+  }
+  const previousDelta = isZeroCount
+    ? state.integerZeroCountDelta
+    : state.integerCountDelta;
   const delta = index > 1 ? previousDelta + encoded : encoded;
-  if (isZeroCount) {state.integerZeroCountDelta = delta;}
-  else {state.integerCountDelta = delta;}
+  if (isZeroCount) {
+    state.integerZeroCountDelta = delta;
+  } else {
+    state.integerCountDelta = delta;
+  }
   return BigInt.asUintN(64, previousValue + delta);
 }
 
-function decodeHistogramBuckets(state: HistogramDecodeState, index: number, stale: boolean): HistogramBucketValues {
-  if (stale) {return createStaleHistogramBuckets(state);}
-  if (state.usesFloatCounts) {return decodeFloatHistogramBuckets(state, index);}
+function decodeHistogramBuckets(
+  state: HistogramDecodeState,
+  index: number,
+  stale: boolean,
+): HistogramBucketValues {
+  if (stale) {
+    return createStaleHistogramBuckets(state);
+  }
+  if (state.usesFloatCounts) {
+    return decodeFloatHistogramBuckets(state, index);
+  }
   return decodeIntegerHistogramBuckets(state, index);
 }
 
-function createStaleHistogramBuckets(state: HistogramDecodeState): HistogramBucketValues {
+function createStaleHistogramBuckets(
+  state: HistogramDecodeState,
+): HistogramBucketValues {
   return {
     positiveDeltas: new Array<bigint>(state.positiveBucketCount).fill(0n),
     negativeDeltas: new Array<bigint>(state.negativeBucketCount).fill(0n),
@@ -264,15 +385,24 @@ function createStaleHistogramBuckets(state: HistogramDecodeState): HistogramBuck
   };
 }
 
-function decodeFloatHistogramBuckets(state: HistogramDecodeState, index: number): HistogramBucketValues {
+function decodeFloatHistogramBuckets(
+  state: HistogramDecodeState,
+  index: number,
+): HistogramBucketValues {
   return {
     positiveDeltas: [],
     negativeDeltas: [],
     positiveCounts: decodeFloatBucketSeries(
-      state.reader, index, state.positiveBucketBits, state.positiveBucketWindows,
+      state.reader,
+      index,
+      state.positiveBucketBits,
+      state.positiveBucketWindows,
     ),
     negativeCounts: decodeFloatBucketSeries(
-      state.reader, index, state.negativeBucketBits, state.negativeBucketWindows,
+      state.reader,
+      index,
+      state.negativeBucketBits,
+      state.negativeBucketWindows,
     ),
   };
 }
@@ -285,22 +415,32 @@ function decodeFloatBucketSeries(
 ): number[] {
   const values: number[] = [];
   for (let index = 0; index < previousBits.length; index += 1) {
-    const bits = sampleIndex === 0
-      ? reader.readBits(64)
-      : readXorFloat(reader, previousBits[index]!, windows[index]!);
+    const bits =
+      sampleIndex === 0
+        ? reader.readBits(64)
+        : readXorFloat(reader, previousBits[index]!, windows[index]!);
     previousBits[index] = bits;
     values.push(numberFromBits(bits));
   }
   return values;
 }
 
-function decodeIntegerHistogramBuckets(state: HistogramDecodeState, index: number): HistogramBucketValues {
+function decodeIntegerHistogramBuckets(
+  state: HistogramDecodeState,
+  index: number,
+): HistogramBucketValues {
   return {
     positiveDeltas: decodeIntegerBucketSeries(
-      state.reader, index, state.positiveBucketDeltas, state.positiveBucketDeltaDeltas,
+      state.reader,
+      index,
+      state.positiveBucketDeltas,
+      state.positiveBucketDeltaDeltas,
     ),
     negativeDeltas: decodeIntegerBucketSeries(
-      state.reader, index, state.negativeBucketDeltas, state.negativeBucketDeltaDeltas,
+      state.reader,
+      index,
+      state.negativeBucketDeltas,
+      state.negativeBucketDeltaDeltas,
     ),
     positiveCounts: [],
     negativeCounts: [],
@@ -319,7 +459,8 @@ function decodeIntegerBucketSeries(
     if (sampleIndex === 0) {
       previousValues[index] = encoded;
     } else {
-      previousDeltas[index] = sampleIndex > 1 ? previousDeltas[index]! + encoded : encoded;
+      previousDeltas[index] =
+        sampleIndex > 1 ? previousDeltas[index]! + encoded : encoded;
       previousValues[index] = previousValues[index]! + previousDeltas[index]!;
     }
     values.push(previousValues[index]!);
@@ -332,18 +473,27 @@ function decodeHistogramStartTimestamp(
   index: number,
   previousTimestamp: bigint,
 ): bigint | undefined {
-  if (!state.usesStartTimestamp) {return undefined;}
+  if (!state.usesStartTimestamp) {
+    return undefined;
+  }
   if (index === 0 && state.startTimestampKnown) {
     state.startTimestampDifference = state.reader.readSignedVarint();
-    state.previousStartTimestamp = state.timestamp - state.startTimestampDifference;
+    state.previousStartTimestamp =
+      state.timestamp - state.startTimestampDifference;
     return state.previousStartTimestamp;
   }
-  if (index > 0 && state.startTimestampChangedOn > 0 && index >= state.startTimestampChangedOn) {
+  if (
+    index > 0 &&
+    state.startTimestampChangedOn > 0 &&
+    index >= state.startTimestampChangedOn
+  ) {
     const encodedDifference = readVarbitInt(state.reader);
-    state.startTimestampDifference = index === state.startTimestampChangedOn
-      ? encodedDifference
-      : state.startTimestampDifference + encodedDifference;
-    state.previousStartTimestamp = previousTimestamp - state.startTimestampDifference;
+    state.startTimestampDifference =
+      index === state.startTimestampChangedOn
+        ? encodedDifference
+        : state.startTimestampDifference + encodedDifference;
+    state.previousStartTimestamp =
+      previousTimestamp - state.startTimestampDifference;
   }
   return state.previousStartTimestamp;
 }
@@ -355,10 +505,20 @@ function createDecodedHistogramSample(
   startTimestamp: bigint | undefined,
 ): NativeHistogramSample {
   const timestamp = Number(state.timestamp);
-  if (!Number.isSafeInteger(timestamp)) {throw new RangeError('Histogram timestamp exceeds safe integer millisecond precision');}
-  const parsedStartTimestamp = startTimestamp === undefined ? undefined : Number(startTimestamp);
-  if (parsedStartTimestamp !== undefined && !Number.isSafeInteger(parsedStartTimestamp)) {
-    throw new RangeError('Histogram start timestamp exceeds safe integer millisecond precision');
+  if (!Number.isSafeInteger(timestamp)) {
+    throw new RangeError(
+      'Histogram timestamp exceeds safe integer millisecond precision',
+    );
+  }
+  const parsedStartTimestamp =
+    startTimestamp === undefined ? undefined : Number(startTimestamp);
+  if (
+    parsedStartTimestamp !== undefined &&
+    !Number.isSafeInteger(parsedStartTimestamp)
+  ) {
+    throw new RangeError(
+      'Histogram start timestamp exceeds safe integer millisecond precision',
+    );
   }
   const histogram = state.usesFloatCounts
     ? createFloatHistogram(state, buckets, stale)
@@ -366,7 +526,9 @@ function createDecodedHistogramSample(
   return createNativeHistogramSample({
     labels: state.labels,
     timestamp,
-    ...(parsedStartTimestamp === undefined ? {} : { startTimestamp: parsedStartTimestamp }),
+    ...(parsedStartTimestamp === undefined
+      ? {}
+      : { startTimestamp: parsedStartTimestamp }),
     ...(stale ? { stale: true as const } : {}),
     histogram,
   });
@@ -411,5 +573,7 @@ export function decodeNativeHistogramChunk(
   data: Buffer,
   labels: readonly Label[],
 ): readonly NativeHistogramSample[] {
-  return Object.freeze([...decodeNativeHistogramChunkSamples(encoding, data, labels)]);
+  return Object.freeze([
+    ...decodeNativeHistogramChunkSamples(encoding, data, labels),
+  ]);
 }

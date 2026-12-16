@@ -2,7 +2,14 @@ import {
   writeIndex,
   type PrometheusBlockIndexSeriesInput,
 } from './index-writing.js';
-import { mkdir, mkdtemp, open, rename, rm, type FileHandle } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  rename,
+  rm,
+  type FileHandle,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { compareLabelSets } from '../../model/labels.js';
@@ -31,20 +38,36 @@ import {
   type PrometheusBlockParent,
   type PrometheusBlock,
 } from './index-cache.js';
-import { prometheusSampleChunks, encodeXor2Chunk, encodeXorChunk, makeUlid } from './xor-encoding.js';
+import {
+  prometheusSampleChunks,
+  encodeXor2Chunk,
+  encodeXorChunk,
+  makeUlid,
+} from './xor-encoding.js';
 import { parseBlockMeta } from './meta-validation.js';
 
-type ChunkAppender = (samples: readonly Sample[], encoding: number, data: Buffer) => Promise<void>;
+type ChunkAppender = (
+  samples: readonly Sample[],
+  encoding: number,
+  data: Buffer,
+) => Promise<void>;
 
-async function appendEncodedChunk(samples: readonly Sample[], appendChunk: ChunkAppender): Promise<void> {
+async function appendEncodedChunk(
+  samples: readonly Sample[],
+  appendChunk: ChunkAppender,
+): Promise<void> {
   const sample = samples[0]!;
   if (isNativeHistogramSample(sample)) {
-    const encoded = encodeNativeHistogramSamplesChunk(samples as readonly NativeHistogramSample[]);
+    const encoded = encodeNativeHistogramSamplesChunk(
+      samples as readonly NativeHistogramSample[],
+    );
     await appendChunk(samples, encoded.encoding, encoded.data);
     return;
   }
   const floatSamples = samples as readonly FloatSample[];
-  if (floatSamples.some((candidate) => candidate.startTimestamp !== undefined)) {
+  if (
+    floatSamples.some((candidate) => candidate.startTimestamp !== undefined)
+  ) {
     await appendChunk(floatSamples, 4, encodeXor2Chunk(floatSamples));
   } else {
     await appendChunk(floatSamples, 1, encodeXorChunk(floatSamples));
@@ -54,14 +77,16 @@ async function appendEncodedChunk(samples: readonly Sample[], appendChunk: Chunk
 export async function writeChunks(
   series: Iterable<NormalizedSeries> | AsyncIterable<NormalizedSeries>,
   directory: string,
-): Promise<Readonly<{
-  metas: readonly (readonly ChunkMeta[])[];
-  minTime: number;
-  latestSampleTime: number;
-  numSamples: number;
-  numFloatSamples: number;
-  numHistogramSamples: number;
-}>> {
+): Promise<
+  Readonly<{
+    metas: readonly (readonly ChunkMeta[])[];
+    minTime: number;
+    latestSampleTime: number;
+    numSamples: number;
+    numFloatSamples: number;
+    numHistogramSamples: number;
+  }>
+> {
   let segmentParts: Buffer[] = [];
   let pendingBytes = 0;
   let segmentLength = 0;
@@ -70,8 +95,12 @@ export async function writeChunks(
   const metas: ChunkMeta[][] = [];
 
   const flushSegmentParts = async (): Promise<void> => {
-    if (segmentParts.length === 0) {return;}
-    if (!segmentFile) {throw new Error('Prometheus chunk segment is not open');}
+    if (segmentParts.length === 0) {
+      return;
+    }
+    if (!segmentFile) {
+      throw new Error('Prometheus chunk segment is not open');
+    }
     const buffer = Buffer.concat(segmentParts, pendingBytes);
     await writeBufferFully(segmentFile, buffer);
     segmentParts = [];
@@ -79,7 +108,9 @@ export async function writeChunks(
   };
 
   const closeSegment = async (): Promise<void> => {
-    if (!segmentFile) {return;}
+    if (!segmentFile) {
+      return;
+    }
     await flushSegmentParts();
     await segmentFile.sync();
     await segmentFile.close();
@@ -89,7 +120,10 @@ export async function writeChunks(
   const startSegment = async (): Promise<void> => {
     await closeSegment();
     segmentIndex += 1;
-    segmentFile = await open(join(directory, String(segmentIndex + 1).padStart(6, '0')), 'wx');
+    segmentFile = await open(
+      join(directory, String(segmentIndex + 1).padStart(6, '0')),
+      'wx',
+    );
     const header = Buffer.alloc(chunkSegmentHeaderSize);
     header.writeUInt32BE(chunksMagic, 0);
     header[4] = 1;
@@ -105,22 +139,54 @@ export async function writeChunks(
   let numSamples = 0;
   let numFloatSamples = 0;
   let numHistogramSamples = 0;
+  const observeChunk = async (samples: readonly Sample[]): Promise<void> => {
+    for (const sample of samples) {
+      minTime = Math.min(minTime, sample.timestamp);
+      latestSampleTime = Math.max(latestSampleTime, sample.timestamp);
+      numSamples += 1;
+      if (isNativeHistogramSample(sample)) {
+        numHistogramSamples += 1;
+      } else {
+        numFloatSamples += 1;
+      }
+      processedSamples += 1;
+      if (processedSamples % 4_096 === 0) {
+        await yieldToEventLoop();
+      }
+    }
+  };
   try {
     let seriesIndex = 0;
     for await (const item of series) {
       const seriesMetas: ChunkMeta[] = [];
-      const appendChunk = async (samples: readonly Sample[], encodingValue: number, chunkData: Buffer): Promise<void> => {
+      const appendChunk = async (
+        samples: readonly Sample[],
+        encodingValue: number,
+        chunkData: Buffer,
+      ): Promise<void> => {
         const encoding = Buffer.from([encodingValue]);
         const recordWriter = new BinaryWriter();
         recordWriter.writeUvarint(chunkData.length);
         recordWriter.write(encoding);
         const recordHeader = recordWriter.toBuffer();
-        const checksumState = crc32cUpdate(crc32cUpdate(0xffffffff, encoding), chunkData);
+        const checksumState = crc32cUpdate(
+          crc32cUpdate(0xffffffff, encoding),
+          chunkData,
+        );
         const checksum = Buffer.allocUnsafe(4);
         checksum.writeUInt32BE((checksumState ^ 0xffffffff) >>> 0);
-        const recordLength = recordHeader.length + chunkData.length + checksum.length;
-        if (segmentIndex < 0 || segmentLength + recordLength > maxChunkSegmentBytes) {await startSegment();}
-        if (pendingBytes > 0 && pendingBytes + recordLength > chunkSegmentWriteBufferBytes) {
+        const recordLength =
+          recordHeader.length + chunkData.length + checksum.length;
+        if (
+          segmentIndex < 0 ||
+          segmentLength + recordLength > maxChunkSegmentBytes
+        ) {
+          await startSegment();
+        }
+        if (
+          pendingBytes > 0 &&
+          pendingBytes + recordLength > chunkSegmentWriteBufferBytes
+        ) {
           await flushSegmentParts();
         }
         const offset = segmentLength;
@@ -130,29 +196,33 @@ export async function writeChunks(
         segmentLength += recordLength;
         const first = samples[0]!;
         const last = samples.at(-1)!;
-        seriesMetas.push(Object.freeze({ minTime: first.timestamp, maxTime: last.timestamp, ref }));
+        seriesMetas.push(
+          Object.freeze({
+            minTime: first.timestamp,
+            maxTime: last.timestamp,
+            ref,
+          }),
+        );
       };
       for (const chunkSamples of prometheusSampleChunks(item.samples)) {
-        for (const sample of chunkSamples) {
-          minTime = Math.min(minTime, sample.timestamp);
-          latestSampleTime = Math.max(latestSampleTime, sample.timestamp);
-          numSamples += 1;
-          if (isNativeHistogramSample(sample)) {numHistogramSamples += 1;}
-          else {numFloatSamples += 1;}
-          processedSamples += 1;
-          if (processedSamples % 4_096 === 0) {await yieldToEventLoop();}
-        }
+        await observeChunk(chunkSamples);
         await appendEncodedChunk(chunkSamples, appendChunk);
         processedChunks += 1;
-        if (processedChunks % 256 === 0) {await yieldToEventLoop();}
+        if (processedChunks % 256 === 0) {
+          await yieldToEventLoop();
+        }
       }
       metas.push(seriesMetas);
-      if (seriesIndex > 0 && seriesIndex % 512 === 0) {await yieldToEventLoop();}
+      if (seriesIndex > 0 && seriesIndex % 512 === 0) {
+        await yieldToEventLoop();
+      }
       seriesIndex += 1;
     }
     await closeSegment();
   } finally {
-    if (segmentFile) {await segmentFile.close().catch(() => undefined);}
+    if (segmentFile) {
+      await segmentFile.close().catch(() => undefined);
+    }
   }
   return Object.freeze({
     metas: Object.freeze(metas.map((entries) => Object.freeze(entries))),
@@ -164,9 +234,10 @@ export async function writeChunks(
   });
 }
 
-
-
-export async function writeDurableFile(path: string, contents: Buffer | string): Promise<void> {
+export async function writeDurableFile(
+  path: string,
+  contents: Buffer | string,
+): Promise<void> {
   const handle = await open(path, 'wx');
   try {
     await handle.writeFile(contents);
@@ -199,7 +270,12 @@ export function writePrometheusBlock(
   inputSeries: readonly TimeSeries[],
   options: PrometheusBlockWriteOptions = {},
 ): Promise<PrometheusBlock> {
-  return writePrometheusBlockInternal(parentDirectory, inputSeries, options, true);
+  return writePrometheusBlockInternal(
+    parentDirectory,
+    inputSeries,
+    options,
+    true,
+  );
 }
 
 export function writeStoredPrometheusBlock(
@@ -207,7 +283,12 @@ export function writeStoredPrometheusBlock(
   inputSeries: readonly TimeSeries[],
   options: PrometheusBlockWriteOptions = {},
 ): Promise<PrometheusBlock> {
-  return writePrometheusBlockInternal(parentDirectory, inputSeries, options, false);
+  return writePrometheusBlockInternal(
+    parentDirectory,
+    inputSeries,
+    options,
+    false,
+  );
 }
 
 export function writeStoredPrometheusBlockForCompaction(
@@ -241,6 +322,36 @@ export function writeStoredPrometheusBlockFromSeries(
   );
 }
 
+function blockCompactionOptions(
+  ulid: string,
+  options: PrometheusBlockWriteOptions,
+): {
+  compactionLevel: number;
+  sources: string[];
+} {
+  const compactionLevel = options.compactionLevel ?? 1;
+  if (!Number.isSafeInteger(compactionLevel) || compactionLevel < 1) {
+    throw new RangeError(
+      'Block compaction level must be a positive safe integer',
+    );
+  }
+  const sources =
+    options.sources === undefined
+      ? [ulid]
+      : [
+          ...new Set([
+            ...options.sources,
+            ...(options.includeBlockUlidInSources ? [ulid] : []),
+          ]),
+        ].sort();
+  if (
+    sources.some((source) => !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(source))
+  ) {
+    throw new TypeError('Block compaction sources must contain valid ULIDs');
+  }
+  return { compactionLevel, sources };
+}
+
 export async function writePrometheusBlockInternal(
   parentDirectory: string,
   inputSeries: readonly TimeSeries[],
@@ -249,24 +360,14 @@ export async function writePrometheusBlockInternal(
   blockUlid?: string,
 ): Promise<PrometheusBlock> {
   const series = await normalizeSeries(inputSeries, copySamples);
-  if (series.length === 0) {throw new RangeError('A Prometheus block requires at least one non-empty series');}
-
-  const ulid = blockUlid ?? makeUlid(Date.now());
-  const compactionLevel = options.compactionLevel ?? 1;
-  if (!Number.isSafeInteger(compactionLevel) || compactionLevel < 1) {
+  if (series.length === 0) {
     throw new RangeError(
-      'Block compaction level must be a positive safe integer',
+      'A Prometheus block requires at least one non-empty series',
     );
   }
-  const sources = options.sources === undefined
-    ? [ulid]
-    : [...new Set([
-      ...options.sources,
-      ...(options.includeBlockUlidInSources ? [ulid] : []),
-    ])].sort();
-  if (sources.some((source) => !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(source))) {
-    throw new TypeError('Block compaction sources must contain valid ULIDs');
-  }
+
+  const ulid = blockUlid ?? makeUlid(Date.now());
+  const { compactionLevel, sources } = blockCompactionOptions(ulid, options);
   const directory = join(parentDirectory, ulid);
   await mkdir(parentDirectory, { recursive: true });
   const temporaryDirectory = await mkdtemp(
@@ -291,13 +392,13 @@ export async function writePrometheusBlockInternal(
     const blockMinTime = options.timeRange?.minTime ?? minTime;
     const blockMaxTime = options.timeRange?.maxTime ?? latestSampleTime + 1;
     if (
-      !Number.isSafeInteger(blockMinTime)
-      || !Number.isSafeInteger(blockMaxTime)
-      || blockMaxTime <= blockMinTime
+      !Number.isSafeInteger(blockMinTime) ||
+      !Number.isSafeInteger(blockMaxTime) ||
+      blockMaxTime <= blockMinTime
     ) {
       throw new RangeError(
-        'A Prometheus block time range must have safe integer boundaries '
-        + 'with minTime < maxTime',
+        'A Prometheus block time range must have safe integer boundaries ' +
+          'with minTime < maxTime',
       );
     }
     if (minTime < blockMinTime || latestSampleTime >= blockMaxTime) {
@@ -325,21 +426,72 @@ export async function writePrometheusBlockInternal(
       compaction: {
         level: compactionLevel,
         sources,
-        ...(options.parents === undefined || options.parents.length === 0 ? {} : { parents: options.parents }),
-        ...(options.hints === undefined || options.hints.length === 0 ? {} : { hints: options.hints }),
+        ...(options.parents === undefined || options.parents.length === 0
+          ? {}
+          : { parents: options.parents }),
+        ...(options.hints === undefined || options.hints.length === 0
+          ? {}
+          : { hints: options.hints }),
       },
       version: 1,
     });
-    await writeDurableFile(join(temporaryDirectory, 'meta.json'), `${JSON.stringify(meta, null, '\t')}\n`);
+    await writeDurableFile(
+      join(temporaryDirectory, 'meta.json'),
+      `${JSON.stringify(meta, null, '\t')}\n`,
+    );
     await syncDirectory(chunksDirectory);
     await syncDirectory(temporaryDirectory);
     await rename(temporaryDirectory, directory);
     await syncDirectory(parentDirectory);
-    const blockSeries = series.map(({ labels, samples }) => Object.freeze({ labels, samples }));
-    return Object.freeze({ directory, meta, series: Object.freeze(blockSeries) });
+    const blockSeries = series.map(({ labels, samples }) =>
+      Object.freeze({ labels, samples }),
+    );
+    return Object.freeze({
+      directory,
+      meta,
+      series: Object.freeze(blockSeries),
+    });
   } catch (error) {
     await rm(temporaryDirectory, { recursive: true, force: true });
     throw error;
+  }
+}
+
+async function* normalizeStreamedSeries(
+  inputSeries: () => AsyncIterable<TimeSeries>,
+  indexSeries: PrometheusBlockIndexSeriesInput[],
+  returnedSeries: TimeSeries[],
+  includeSeries: boolean,
+): AsyncGenerator<NormalizedSeries> {
+  for await (const input of inputSeries()) {
+    const normalized = (await normalizeSeries([input], false))[0];
+    if (!normalized) {
+      continue;
+    }
+    const previous = indexSeries.at(-1);
+    if (
+      previous &&
+      compareLabelSets(previous.indexLabels, normalized.indexLabels) >= 0
+    ) {
+      throw new TypeError(
+        'Streamed block series must be strictly ordered by labels',
+      );
+    }
+    indexSeries.push(
+      Object.freeze({
+        labels: normalized.labels,
+        indexLabels: normalized.indexLabels,
+      }),
+    );
+    if (includeSeries) {
+      returnedSeries.push(
+        Object.freeze({
+          labels: normalized.labels,
+          samples: normalized.samples,
+        }),
+      );
+    }
+    yield normalized;
   }
 }
 
@@ -351,26 +503,7 @@ async function writeStoredPrometheusBlockFromSeriesInternal(
   blockUlid?: string,
 ): Promise<PrometheusBlock | undefined> {
   const ulid = blockUlid ?? makeUlid(Date.now());
-  const compactionLevel = options.compactionLevel ?? 1;
-  if (!Number.isSafeInteger(compactionLevel) || compactionLevel < 1) {
-    throw new RangeError(
-      'Block compaction level must be a positive safe integer',
-    );
-  }
-  const sources = options.sources === undefined
-    ? [ulid]
-    : [...new Set([
-      ...options.sources,
-      ...(options.includeBlockUlidInSources ? [ulid] : []),
-    ])].sort();
-  const hasInvalidSource = sources.some((source) =>
-    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(source),
-  );
-  if (hasInvalidSource) {
-    throw new TypeError(
-      'Block compaction sources must contain valid ULIDs',
-    );
-  }
+  const { compactionLevel, sources } = blockCompactionOptions(ulid, options);
   const directory = join(parentDirectory, ulid);
   await mkdir(parentDirectory, { recursive: true });
   const temporaryDirectory = await mkdtemp(
@@ -381,33 +514,15 @@ async function writeStoredPrometheusBlockFromSeriesInternal(
     await mkdir(chunksDirectory);
     const indexSeries: PrometheusBlockIndexSeriesInput[] = [];
     const returnedSeries: TimeSeries[] = [];
-    async function* normalizedSeries(): AsyncGenerator<NormalizedSeries> {
-      for await (const input of inputSeries()) {
-        const normalized = (await normalizeSeries([input], false))[0];
-        if (!normalized) {continue;}
-        const previous = indexSeries.at(-1);
-        if (
-          previous
-          && compareLabelSets(previous.indexLabels, normalized.indexLabels) >= 0
-        ) {
-          throw new TypeError(
-            'Streamed block series must be strictly ordered by labels',
-          );
-        }
-        indexSeries.push(Object.freeze({
-          labels: normalized.labels,
-          indexLabels: normalized.indexLabels,
-        }));
-        if (includeSeries) {
-          returnedSeries.push(Object.freeze({
-            labels: normalized.labels,
-            samples: normalized.samples,
-          }));
-        }
-        yield normalized;
-      }
-    }
-    const chunks = await writeChunks(normalizedSeries(), chunksDirectory);
+    const chunks = await writeChunks(
+      normalizeStreamedSeries(
+        inputSeries,
+        indexSeries,
+        returnedSeries,
+        includeSeries,
+      ),
+      chunksDirectory,
+    );
     if (indexSeries.length === 0) {
       await rm(temporaryDirectory, { recursive: true, force: true });
       return undefined;
@@ -427,19 +542,16 @@ async function writeStoredPrometheusBlockFromSeriesInternal(
     const blockMinTime = options.timeRange?.minTime ?? minTime;
     const blockMaxTime = options.timeRange?.maxTime ?? latestSampleTime + 1;
     if (
-      !Number.isSafeInteger(blockMinTime)
-      || !Number.isSafeInteger(blockMaxTime)
-      || blockMaxTime <= blockMinTime
+      !Number.isSafeInteger(blockMinTime) ||
+      !Number.isSafeInteger(blockMaxTime) ||
+      blockMaxTime <= blockMinTime
     ) {
       throw new RangeError(
-        'A Prometheus block time range must have safe boundaries '
-        + 'with minTime < maxTime',
+        'A Prometheus block time range must have safe boundaries ' +
+          'with minTime < maxTime',
       );
     }
-    if (
-      minTime < blockMinTime
-      || latestSampleTime >= blockMaxTime
-    ) {
+    if (minTime < blockMinTime || latestSampleTime >= blockMaxTime) {
       throw new RangeError(
         'A Prometheus block time range must contain every sample',
       );

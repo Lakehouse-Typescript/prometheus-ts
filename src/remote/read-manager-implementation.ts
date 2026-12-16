@@ -1,17 +1,56 @@
-import type { RemoteReadConfig } from "../config/index.js";
-import { matchesLabels, normalizeLabels, type LabelMatcher } from "../model/labels.js";
-import { sampleReadUnits, type Sample, type TimeSeries } from "../model/sample.js";
-import type { PreparedQueryByteLease, QueryCostEstimate, QueryExecutionContext, QuerySelectorRange, Queryable, TimeRange } from "../storage/interfaces.js";
-import { type TimeSeriesDatabase } from "../tsdb/database.js";
-import { HttpClient } from "../util/http-client.js";
-import { Headers } from "undici";
-import { decodeRemoteReadResponseAsync, encodeRemoteReadRequest, type RemoteReadQueryResults } from "./read.js";
-import { maxRemoteReadResponseBytes, maxRemoteReadErrorBytes, type RemoteReadEndpoint, type PreparedRemoteQuery, type RemoteReadMetrics } from './read-manager-types.js';
-import { endpointIdentity, readBody, prepareRemoteQueries, yieldRemoteRead } from './read-manager-utils.js';
+import type { RemoteReadConfig } from '../config/index.js';
+import {
+  matchesLabels,
+  normalizeLabels,
+  type LabelMatcher,
+} from '../model/labels.js';
+import {
+  sampleReadUnits,
+  type Sample,
+  type TimeSeries,
+} from '../model/sample.js';
+import type {
+  PreparedQueryByteLease,
+  QueryCostEstimate,
+  QueryExecutionContext,
+  QuerySelectorRange,
+  Queryable,
+  TimeRange,
+} from '../storage/interfaces.js';
+import { type TimeSeriesDatabase } from '../tsdb/database.js';
+import { HttpClient } from '../util/http-client.js';
+import { Headers } from 'undici';
+import {
+  decodeRemoteReadResponseAsync,
+  encodeRemoteReadRequest,
+  type RemoteReadQueryResults,
+} from './read.js';
+import {
+  maxRemoteReadResponseBytes,
+  maxRemoteReadErrorBytes,
+  type RemoteReadEndpoint,
+  type PreparedRemoteQuery,
+  type RemoteReadMetrics,
+} from './read-manager-types.js';
+import {
+  endpointIdentity,
+  readBody,
+  prepareRemoteQueries,
+  yieldRemoteRead,
+} from './read-manager-utils.js';
 import { RemoteReadSnapshot } from './read-snapshot.js';
 
-type DecodedSampleAccounting = Readonly<{ lease: PreparedQueryByteLease | undefined; releases: readonly (() => void)[]; onSampleDecoded: ((sample: Sample) => void) | undefined; release: () => void }>;
-type RemoteReadPreparationProgress = { processedSeries: number; processedSamples: number; series: TimeSeries[] };
+type DecodedSampleAccounting = Readonly<{
+  lease: PreparedQueryByteLease | undefined;
+  releases: readonly (() => void)[];
+  onSampleDecoded: ((sample: Sample) => void) | undefined;
+  release: () => void;
+}>;
+type RemoteReadPreparationProgress = {
+  processedSeries: number;
+  processedSamples: number;
+  series: TimeSeries[];
+};
 
 export class RemoteReadManager implements Queryable {
   private endpoints: readonly RemoteReadEndpoint[] = [];
@@ -38,12 +77,18 @@ export class RemoteReadManager implements Queryable {
     const identities = new Set<string>();
     for (const config of configs) {
       const identity = endpointIdentity(config);
-      if (identities.has(identity)) {throw new TypeError(`Remote read identity ${JSON.stringify(identity)} must be unique`);}
+      if (identities.has(identity)) {
+        throw new TypeError(
+          `Remote read identity ${JSON.stringify(identity)} must be unique`,
+        );
+      }
       identities.add(identity);
     }
   }
 
-  private async createEndpoints(configs: readonly RemoteReadConfig[]): Promise<readonly RemoteReadEndpoint[]> {
+  private async createEndpoints(
+    configs: readonly RemoteReadConfig[],
+  ): Promise<readonly RemoteReadEndpoint[]> {
     this.assertUniqueIdentities(configs);
     const endpoints: RemoteReadEndpoint[] = [];
     try {
@@ -51,7 +96,13 @@ export class RemoteReadManager implements Queryable {
         const client = new HttpClient(config.httpConfig, this.baseDirectory);
         try {
           await client.validate();
-          endpoints.push(Object.freeze({ config, identity: endpointIdentity(config), client }));
+          endpoints.push(
+            Object.freeze({
+              config,
+              identity: endpointIdentity(config),
+              client,
+            }),
+          );
         } catch (error) {
           await client.close();
           throw error;
@@ -65,19 +116,26 @@ export class RemoteReadManager implements Queryable {
   }
 
   async prepare(): Promise<void> {
-    if (this.prepared) {return;}
+    if (this.prepared) {
+      return;
+    }
     this.endpoints = await this.createEndpoints(this.configs);
     this.prepared = true;
   }
 
-  async reload(configs: readonly RemoteReadConfig[], externalLabels: Readonly<Record<string, string>>): Promise<void> {
+  async reload(
+    configs: readonly RemoteReadConfig[],
+    externalLabels: Readonly<Record<string, string>>,
+  ): Promise<void> {
     const nextEndpoints = await this.createEndpoints(configs);
     const previousEndpoints = this.endpoints;
     this.endpoints = nextEndpoints;
     this.configs = configs;
     this.externalLabels = externalLabels;
     this.prepared = true;
-    await Promise.allSettled(previousEndpoints.map(({ client }) => client.close()));
+    await Promise.allSettled(
+      previousEndpoints.map(({ client }) => client.close()),
+    );
   }
 
   async stop(): Promise<void> {
@@ -112,68 +170,104 @@ export class RemoteReadManager implements Queryable {
     const prepared = await this.database.prepareQuery(selectors, context);
     return prepared.estimateQueryCostAsync
       ? prepared.estimateQueryCostAsync(selectors, context)
-      : prepared.estimateQueryCost?.(selectors, context)
-        ?? this.database.estimateQueryCost(selectors, context);
+      : (prepared.estimateQueryCost?.(selectors, context) ??
+          this.database.estimateQueryCost(selectors, context));
   }
 
-  async prepareQuery(selectors: readonly QuerySelectorRange[], context: QueryExecutionContext): Promise<Queryable> {
+  async prepareQuery(
+    selectors: readonly QuerySelectorRange[],
+    context: QueryExecutionContext,
+  ): Promise<Queryable> {
     await this.prepare();
     context.checkTimeout(true);
-    if (selectors.length === 0) {return this;}
+    if (selectors.length === 0) {
+      return this;
+    }
     const localStartTime = this.database.stats().startTime;
     const requestController = new AbortController();
     const requestSignal = context.signal
       ? AbortSignal.any([context.signal, requestController.signal])
       : requestController.signal;
-    const requestContext: QueryExecutionContext & { signal: AbortSignal } = Object.freeze({
-      signal: requestSignal,
-      ...(context.onSamplePrepared === undefined ? {} : { onSamplePrepared: context.onSamplePrepared }),
-      ...(context.onPreparedSampleUnits === undefined
-        ? {}
-        : { onPreparedSampleUnits: context.onPreparedSampleUnits }),
-      ...(context.reservePreparedQueryBytes === undefined
-        ? {}
-        : { reservePreparedQueryBytes: context.reservePreparedQueryBytes }),
-      ...(context.createPreparedQueryByteLease === undefined
-        ? {}
-        : { createPreparedQueryByteLease: context.createPreparedQueryByteLease }),
-      checkTimeout: (force?: boolean) => {
-        if (requestSignal.aborted) {
-          context.checkTimeout(true);
-          throw requestSignal.reason ?? new DOMException('Remote read preparation was cancelled', 'AbortError');
-        }
-        context.checkTimeout(force);
-      },
-    });
+    const requestContext: QueryExecutionContext & { signal: AbortSignal } =
+      Object.freeze({
+        signal: requestSignal,
+        ...(context.onSamplePrepared === undefined
+          ? {}
+          : { onSamplePrepared: context.onSamplePrepared }),
+        ...(context.onPreparedSampleUnits === undefined
+          ? {}
+          : { onPreparedSampleUnits: context.onPreparedSampleUnits }),
+        ...(context.reservePreparedQueryBytes === undefined
+          ? {}
+          : { reservePreparedQueryBytes: context.reservePreparedQueryBytes }),
+        ...(context.createPreparedQueryByteLease === undefined
+          ? {}
+          : {
+              createPreparedQueryByteLease:
+                context.createPreparedQueryByteLease,
+            }),
+        checkTimeout: (force?: boolean) => {
+          if (requestSignal.aborted) {
+            context.checkTimeout(true);
+            throw (
+              requestSignal.reason ??
+              new DOMException(
+                'Remote read preparation was cancelled',
+                'AbortError',
+              )
+            );
+          }
+          context.checkTimeout(force);
+        },
+      });
     if (this.endpoints.length === 0) {
       return this.database.prepareQuery(selectors, requestContext);
     }
     try {
       const [localSnapshot, remoteResults] = await Promise.all([
         this.database.prepareQuery(selectors, requestContext),
-        Promise.all(this.endpoints.map(async (endpoint): Promise<readonly TimeSeries[]> => {
-        const prepared = prepareRemoteQueries(endpoint.config, selectors, this.externalLabels, localStartTime);
-        if (prepared.length === 0) {return Object.freeze([]);}
-        return this.queryEndpoint(endpoint, prepared, requestContext);
-        })),
+        Promise.all(
+          this.endpoints.map(
+            async (endpoint): Promise<readonly TimeSeries[]> => {
+              const prepared = prepareRemoteQueries(
+                endpoint.config,
+                selectors,
+                this.externalLabels,
+                localStartTime,
+              );
+              if (prepared.length === 0) {
+                return Object.freeze([]);
+              }
+              return this.queryEndpoint(endpoint, prepared, requestContext);
+            },
+          ),
+        ),
       ]);
       context.checkTimeout(true);
-      return new RemoteReadSnapshot(localSnapshot, Object.freeze(remoteResults.flat()));
+      return new RemoteReadSnapshot(
+        localSnapshot,
+        Object.freeze(remoteResults.flat()),
+      );
     } catch (error) {
       requestController.abort(error);
       throw error;
     }
   }
 
-  private createDecodedSampleAccounting(context: QueryExecutionContext): DecodedSampleAccounting {
+  private createDecodedSampleAccounting(
+    context: QueryExecutionContext,
+  ): DecodedSampleAccounting {
     const lease = context.createPreparedQueryByteLease?.();
     const releases: (() => void)[] = [];
     let onSampleDecoded: ((sample: Sample) => void) | undefined;
     if (lease !== undefined) {
-      onSampleDecoded = (sample) => lease.reserve(sampleReadUnits(sample) * 1_024);
+      onSampleDecoded = (sample) =>
+        lease.reserve(sampleReadUnits(sample) * 1_024);
     } else if (context.reservePreparedQueryBytes !== undefined) {
       onSampleDecoded = (sample) => {
-        releases.push(context.reservePreparedQueryBytes!(sampleReadUnits(sample) * 1_024));
+        releases.push(
+          context.reservePreparedQueryBytes!(sampleReadUnits(sample) * 1_024),
+        );
       };
     }
     return {
@@ -182,11 +276,13 @@ export class RemoteReadManager implements Queryable {
       onSampleDecoded,
       release: () => {
         lease?.release();
-        for (const release of releases) {release();}
+        for (const release of releases) {
+          release();
+        }
       },
     };
   }
-  
+
   private async recordEndpointResults(
     results: RemoteReadQueryResults,
     context: QueryExecutionContext,
@@ -202,54 +298,84 @@ export class RemoteReadManager implements Queryable {
         countedSamples += item.samples.length;
         if (countedSeries % 512 === 0 || countedSamples >= 4_096) {
           await yieldRemoteRead(context);
-          if (countedSamples >= 4_096) {countedSamples = 0;}
+          if (countedSamples >= 4_096) {
+            countedSamples = 0;
+          }
         }
       }
     }
   }
-  
+
   private async prepareEndpointResultItem(
     item: TimeSeries,
     request: PreparedRemoteQuery,
     progress: RemoteReadPreparationProgress,
     context: QueryExecutionContext,
   ): Promise<TimeSeries | undefined> {
-    const labels = normalizeLabels(item.labels.filter((label) => !request.stripLabelNames.has(label.name)));
-    const matchers = request.query.matchers.filter((matcher) => !request.stripLabelNames.has(matcher.name));
-    if (!matchesLabels(labels, matchers)) {return undefined;}
+    const labels = normalizeLabels(
+      item.labels.filter((label) => !request.stripLabelNames.has(label.name)),
+    );
+    const matchers = request.query.matchers.filter(
+      (matcher) => !request.stripLabelNames.has(matcher.name),
+    );
+    if (!matchesLabels(labels, matchers)) {
+      return undefined;
+    }
     const samples: Sample[] = [];
     for (const sample of item.samples) {
-      if (sample.timestamp < request.query.start || sample.timestamp > request.query.end) {continue;}
+      if (
+        sample.timestamp < request.query.start ||
+        sample.timestamp > request.query.end
+      ) {
+        continue;
+      }
       const prepared = Object.freeze({ ...sample, labels });
       context.onSamplePrepared?.(prepared);
       samples.push(prepared);
       progress.processedSamples += 1;
-      if (progress.processedSamples % 4_096 === 0) {await yieldRemoteRead(context);}
+      if (progress.processedSamples % 4_096 === 0) {
+        await yieldRemoteRead(context);
+      }
     }
-    if (samples.length === 0) {return undefined;}
+    if (samples.length === 0) {
+      return undefined;
+    }
     return Object.freeze({ labels, samples: Object.freeze(samples) });
   }
-  
+
   private async prepareEndpointResults(
     results: RemoteReadQueryResults,
     preparedQueries: readonly PreparedRemoteQuery[],
     context: QueryExecutionContext,
   ): Promise<readonly TimeSeries[]> {
-    const progress: RemoteReadPreparationProgress = { processedSeries: 0, processedSamples: 0, series: [] };
+    const progress: RemoteReadPreparationProgress = {
+      processedSeries: 0,
+      processedSamples: 0,
+      series: [],
+    };
     for (let index = 0; index < results.length; index += 1) {
       context.checkTimeout();
       const request = preparedQueries[index]!;
       for (const item of results[index]!) {
         context.checkTimeout();
-        const series = await this.prepareEndpointResultItem(item, request, progress, context);
-        if (series) {progress.series.push(series);}
+        const series = await this.prepareEndpointResultItem(
+          item,
+          request,
+          progress,
+          context,
+        );
+        if (series) {
+          progress.series.push(series);
+        }
         progress.processedSeries += 1;
-        if (progress.processedSeries % 512 === 0) {await yieldRemoteRead(context);}
+        if (progress.processedSeries % 512 === 0) {
+          await yieldRemoteRead(context);
+        }
       }
     }
     return Object.freeze(progress.series);
   }
-  
+
   private async queryEndpoint(
     endpoint: RemoteReadEndpoint,
     preparedQueries: readonly PreparedRemoteQuery[],
@@ -260,14 +386,19 @@ export class RemoteReadManager implements Queryable {
     this.queries += queries.length;
     const startedAt = Date.now();
     const headers = new Headers({
-      accept: 'application/x-streamed-protobuf; proto=prometheus.ChunkedReadResponse, application/x-protobuf',
+      accept:
+        'application/x-streamed-protobuf; ' +
+        'proto=prometheus.ChunkedReadResponse, ' +
+        'application/x-protobuf',
       'accept-encoding': 'snappy',
       'content-encoding': 'snappy',
       'content-type': 'application/x-protobuf',
       'user-agent': 'prometheus-ts',
       'x-prometheus-remote-read-version': '0.1.0',
     });
-    for (const [name, value] of Object.entries(endpoint.config.headers)) {headers.set(name, value);}
+    for (const [name, value] of Object.entries(endpoint.config.headers)) {
+      headers.set(name, value);
+    }
     const timeoutSignal = AbortSignal.timeout(endpoint.config.timeoutMs);
     const signal = AbortSignal.any([context.signal, timeoutSignal]);
     try {
@@ -285,7 +416,14 @@ export class RemoteReadManager implements Queryable {
       );
       try {
         if (!response.ok) {
-          throw new Error(`Remote read endpoint ${JSON.stringify(endpoint.identity)} returned HTTP ${response.status}: ${responseBody.body.toString('utf8')}`);
+          throw new Error(
+            'Remote read endpoint ' +
+              `${JSON.stringify(endpoint.identity)}` +
+              ' returned HTTP ' +
+              `${response.status}` +
+              ': ' +
+              `${responseBody.body.toString('utf8')}`,
+          );
         }
         context.checkTimeout(true);
         const accounting = this.createDecodedSampleAccounting(context);
@@ -299,7 +437,11 @@ export class RemoteReadManager implements Queryable {
             context,
           );
           await this.recordEndpointResults(results, context);
-          return await this.prepareEndpointResults(results, preparedQueries, context);
+          return await this.prepareEndpointResults(
+            results,
+            preparedQueries,
+            context,
+          );
         } finally {
           accounting.release();
         }
@@ -310,24 +452,53 @@ export class RemoteReadManager implements Queryable {
       this.errors += queries.length;
       if (context.signal?.aborted) {
         context.checkTimeout(true);
-        throw new Error(`Remote read request to ${JSON.stringify(endpoint.identity)} was cancelled`);
+        throw new Error(
+          'Remote read request to ' +
+            `${JSON.stringify(endpoint.identity)}` +
+            ' was cancelled',
+        );
       }
-      if (timeoutSignal.aborted) {throw new Error(`Remote read endpoint ${JSON.stringify(endpoint.identity)} timed out after ${endpoint.config.timeoutMs}ms`);}
+      if (timeoutSignal.aborted) {
+        throw new Error(
+          'Remote read endpoint ' +
+            `${JSON.stringify(endpoint.identity)}` +
+            ' timed out after ' +
+            `${endpoint.config.timeoutMs}` +
+            'ms',
+        );
+      }
       throw error;
     } finally {
       this.requestDurationSeconds += (Date.now() - startedAt) / 1_000;
     }
   }
 
-  selectInstant(matchers: readonly LabelMatcher[], timestamp: number, lookbackMs: number, context?: QueryExecutionContext): readonly Sample[] {
-    return this.database.selectInstant(matchers, timestamp, lookbackMs, context);
+  selectInstant(
+    matchers: readonly LabelMatcher[],
+    timestamp: number,
+    lookbackMs: number,
+    context?: QueryExecutionContext,
+  ): readonly Sample[] {
+    return this.database.selectInstant(
+      matchers,
+      timestamp,
+      lookbackMs,
+      context,
+    );
   }
 
-  selectRange(matchers: readonly LabelMatcher[], range: TimeRange, context?: QueryExecutionContext): readonly TimeSeries[] {
+  selectRange(
+    matchers: readonly LabelMatcher[],
+    range: TimeRange,
+    context?: QueryExecutionContext,
+  ): readonly TimeSeries[] {
     return this.database.selectRange(matchers, range, context);
   }
 
-  selectSeries(matchers: readonly LabelMatcher[], range?: TimeRange): readonly TimeSeries[] {
+  selectSeries(
+    matchers: readonly LabelMatcher[],
+    range?: TimeRange,
+  ): readonly TimeSeries[] {
     return this.database.selectSeries(matchers, range);
   }
 
@@ -335,7 +506,10 @@ export class RemoteReadManager implements Queryable {
     return this.database.labelNames(matchers);
   }
 
-  labelValues(name: string, matchers?: readonly LabelMatcher[]): readonly string[] {
+  labelValues(
+    name: string,
+    matchers?: readonly LabelMatcher[],
+  ): readonly string[] {
     return this.database.labelValues(name, matchers);
   }
 }

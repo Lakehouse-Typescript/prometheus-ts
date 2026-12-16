@@ -37,7 +37,7 @@ export function processIsRunning(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }
 
@@ -56,8 +56,13 @@ async function readProcessStartTime(pid: number): Promise<string | undefined> {
   try {
     const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
     const commandEnd = stat.lastIndexOf(')');
-    if (commandEnd < 0) {return undefined;}
-    const fields = stat.slice(commandEnd + 1).trim().split(/\s+/u);
+    if (commandEnd < 0) {
+      return undefined;
+    }
+    const fields = stat
+      .slice(commandEnd + 1)
+      .trim()
+      .split(/\s+/u);
     const startTime = fields[19];
     return startTime !== undefined && /^\d+$/u.test(startTime)
       ? startTime
@@ -99,13 +104,15 @@ async function readStorageLockOwner(
     contents = await readFile(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {return null;}
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
     return undefined;
   }
   try {
     const owner: unknown = JSON.parse(contents.toString('utf8'));
     return typeof owner === 'object' && owner !== null
-      ? owner as StorageLockOwner
+      ? (owner as StorageLockOwner)
       : undefined;
   } catch {
     return undefined;
@@ -117,33 +124,55 @@ async function isDeadLocalLockOwner(
   processIdentity: string | undefined,
 ): Promise<boolean> {
   if (
-    owner === undefined
-    || !Number.isSafeInteger(owner.pid)
-    || (owner.pid as number) <= 0
-    || owner.host !== hostname()
-  ) {return false;}
-  const pid = owner.pid as number;
-  if (owner.processIdentity === undefined) {return !processIsRunning(pid);}
-  if (
-    typeof owner.processIdentity !== 'string'
-    || owner.processIdentity.length === 0
-    || processIdentity === undefined
-  ) {return false;}
-  if (owner.processIdentity !== processIdentity) {
-    const ownerBootId = owner.processIdentity.split('/', 1)[0];
-    const currentBootId = processIdentity.split('/', 1)[0];
-    return ownerBootId !== undefined && currentBootId !== undefined && ownerBootId !== currentBootId;
+    owner === undefined ||
+    !Number.isSafeInteger(owner.pid) ||
+    (owner.pid as number) <= 0 ||
+    owner.host !== hostname()
+  ) {
+    return false;
   }
-  if (!processIsRunning(pid)) {return true;}
+  const pid = owner.pid as number;
+  // A legacy lock cannot establish that the PID belongs to this runtime.
+  if (owner.processIdentity === undefined) {
+    return false;
+  }
   if (
-    typeof owner.processStartTime !== 'string'
-    || !/^\d+$/u.test(owner.processStartTime)
+    typeof owner.processIdentity !== 'string' ||
+    owner.processIdentity.length === 0 ||
+    processIdentity === undefined
+  ) {
+    return false;
+  }
+  if (owner.processIdentity !== processIdentity) {
+    const bootIdPattern = new RegExp(
+      '^([0-9a-f]{8}-[0-9a-f]{4}-' +
+        '[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/pid:\\[\\d+\\]$',
+      'iu',
+    );
+    const bootId = (identity: string): string | undefined =>
+      bootIdPattern.exec(identity)?.[1];
+    const previousBoot = bootId(owner.processIdentity);
+    const currentBoot = bootId(processIdentity);
+    return (
+      previousBoot !== undefined &&
+      currentBoot !== undefined &&
+      previousBoot !== currentBoot
+    );
+  }
+  if (!processIsRunning(pid)) {
+    return true;
+  }
+  if (
+    typeof owner.processStartTime !== 'string' ||
+    !/^\d+$/u.test(owner.processStartTime)
   ) {
     return false;
   }
   const currentStartTime = await readProcessStartTime(pid);
-  return currentStartTime !== undefined
-    && currentStartTime !== owner.processStartTime;
+  return (
+    currentStartTime !== undefined &&
+    currentStartTime !== owner.processStartTime
+  );
 }
 
 async function recoverDeadStorageLock(
@@ -161,52 +190,62 @@ async function recoverDeadStorageLock(
       recoveryHandle = await open(recoveryPath, 'wx', 0o600);
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {throw error;}
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
       const recoveryOwner = await readStorageLockOwner(recoveryPath);
-      if (recoveryOwner === null) {continue;}
-      if (typeof recoveryOwner?.token === 'string'
-        && await isDeadLocalLockOwner(recoveryOwner, processIdentity)) {
+      if (recoveryOwner === null) {
+        continue;
+      }
+      if (
+        typeof recoveryOwner?.token === 'string' &&
+        (await isDeadLocalLockOwner(recoveryOwner, processIdentity))
+      ) {
         const currentRecoveryOwner = await readStorageLockOwner(recoveryPath);
-        if (currentRecoveryOwner?.token === recoveryOwner.token
-          && await isDeadLocalLockOwner(currentRecoveryOwner, processIdentity)) {
+        if (
+          currentRecoveryOwner?.token === recoveryOwner.token &&
+          (await isDeadLocalLockOwner(currentRecoveryOwner, processIdentity))
+        ) {
           await rm(recoveryPath, { force: true });
           await syncDirectory(directory);
           continue;
         }
       }
       throw new Error(
-        'TSDB lock recovery is already in progress or needs manual recovery '
-        + `at ${JSON.stringify(recoveryPath)}; confirm its owner `
-        + 'has stopped before removing the marker',
+        'TSDB lock recovery is already in progress or needs manual recovery ' +
+          `at ${JSON.stringify(recoveryPath)}; confirm its owner ` +
+          'has stopped before removing the marker',
       );
     }
   }
   try {
-    await recoveryHandle.writeFile(JSON.stringify({
-      version: 2,
-      pid: process.pid,
-      host: hostname(),
-      ...(processIdentity === undefined ? {} : { processIdentity }),
-      ...(processStartTime === undefined ? {} : { processStartTime }),
-      token: recoveryToken,
-      lockToken: staleToken,
-    }));
+    await recoveryHandle.writeFile(
+      JSON.stringify({
+        version: 2,
+        pid: process.pid,
+        host: hostname(),
+        ...(processIdentity === undefined ? {} : { processIdentity }),
+        ...(processStartTime === undefined ? {} : { processStartTime }),
+        token: recoveryToken,
+        lockToken: staleToken,
+      }),
+    );
     await recoveryHandle.sync();
     await recoveryHandle.close();
   } catch (error) {
     await recoveryHandle.close().catch(() => undefined);
     await rm(recoveryPath, { force: true }).catch(() => undefined);
     throw new Error(
-      'Unable to persist the TSDB lock recovery marker at '
-      + JSON.stringify(recoveryPath),
+      'Unable to persist the TSDB lock recovery marker at ' +
+        JSON.stringify(recoveryPath),
       { cause: error },
     );
   }
   try {
     const currentOwner = await readStorageLockOwner(path);
     if (
-      currentOwner?.token === staleToken
-      && await isDeadLocalLockOwner(currentOwner, processIdentity)
+      currentOwner?.token === staleToken &&
+      (await isDeadLocalLockOwner(currentOwner, processIdentity))
     ) {
       await rm(path, { force: true });
       await syncDirectory(directory);
@@ -227,9 +266,9 @@ async function storageLockOwnerMessage(
   processIdentity: string | undefined,
 ): Promise<string | undefined> {
   if (
-    !owner
-    || !Number.isSafeInteger(owner.pid)
-    || (owner.pid as number) <= 0
+    !owner ||
+    !Number.isSafeInteger(owner.pid) ||
+    (owner.pid as number) <= 0
   ) {
     return 'the lock owner could not be read';
   }
@@ -240,42 +279,62 @@ async function storageLockOwnerMessage(
   if (owner.host !== hostname()) {
     return `process ${pid} on host ${JSON.stringify(owner.host)} owns the lock`;
   }
+  if (
+    typeof owner.token === 'string' &&
+    owner.token.length > 0 &&
+    (await isDeadLocalLockOwner(owner, processIdentity))
+  ) {
+    await recoverDeadStorageLock(directory, path, owner.token, processIdentity);
+    return undefined;
+  }
+  if (owner.processIdentity === undefined) {
+    if (processIsRunning(pid)) {
+      return (
+        `process ${pid} on host ${JSON.stringify(owner.host)}` +
+        ' is still running'
+      );
+    }
+    return (
+      `process ${pid} on host ${JSON.stringify(owner.host)}` +
+      ' left a legacy lock without a runtime identity'
+    );
+  }
   if (owner.processIdentity !== undefined) {
     if (
-      typeof owner.processIdentity !== 'string'
-      || owner.processIdentity.length === 0
+      typeof owner.processIdentity !== 'string' ||
+      owner.processIdentity.length === 0
     ) {
-      return `process ${pid} on host ${JSON.stringify(owner.host)}`
-        + ' has an invalid runtime identity';
+      return (
+        `process ${pid} on host ${JSON.stringify(owner.host)}` +
+        ' has an invalid runtime identity'
+      );
     }
     if (processIdentity === undefined) {
-      return `process ${pid} on host ${JSON.stringify(owner.host)}`
-        + ' has a runtime identity that could not be verified';
+      return (
+        `process ${pid} on host ${JSON.stringify(owner.host)}` +
+        ' has a runtime identity that could not be verified'
+      );
     }
     if (owner.processIdentity !== processIdentity) {
-      const ownerBootId = owner.processIdentity.split('/', 1)[0];
-      const currentBootId = processIdentity.split('/', 1)[0];
-      if (ownerBootId !== undefined && currentBootId !== undefined && ownerBootId !== currentBootId) {
-        // A boot ID change proves that no process from the old runtime can own this local lock.
-      } else {
-        return `process ${pid} on host ${JSON.stringify(owner.host)}`
-          + ' belongs to a different runtime identity';
-      }
+      return (
+        `process ${pid} on host ${JSON.stringify(owner.host)}` +
+        ' belongs to a different runtime identity'
+      );
     }
   }
-  if (
-    await isDeadLocalLockOwner(owner, processIdentity)
-    || !processIsRunning(pid)
-  ) {
+  if (await isDeadLocalLockOwner(owner, processIdentity)) {
     if (typeof owner.token !== 'string' || owner.token.length === 0) {
-      return `process ${pid} on host ${JSON.stringify(owner.host)}`
-        + ' left a lock without an ownership token';
+      return (
+        `process ${pid} on host ${JSON.stringify(owner.host)}` +
+        ' left a lock without an ownership token'
+      );
     }
     await recoverDeadStorageLock(directory, path, owner.token, processIdentity);
     return undefined;
   }
-  return `process ${pid} on host ${JSON.stringify(owner.host)}`
-    + ' is still running';
+  return (
+    `process ${pid} on host ${JSON.stringify(owner.host)}` + ' is still running'
+  );
 }
 
 async function handleStorageLockContention(
@@ -288,19 +347,28 @@ async function handleStorageLockContention(
     await delay(10);
     owner = await readStorageLockOwner(path);
   }
-  if (owner === null) {return;}
+  if (owner === null) {
+    return;
+  }
   const ownerMessage = await storageLockOwnerMessage(
-    directory, path, owner, processIdentity,
+    directory,
+    path,
+    owner,
+    processIdentity,
   );
-  if (ownerMessage === undefined) {return;}
+  if (ownerMessage === undefined) {
+    return;
+  }
   throw new Error(
-    `TSDB directory ${JSON.stringify(directory)} is locked because `
-    + `${ownerMessage}; verify the owner is stopped before removing `
-    + JSON.stringify(path),
+    `TSDB directory ${JSON.stringify(directory)} is locked because ` +
+      `${ownerMessage}; verify the owner is stopped before removing ` +
+      JSON.stringify(path),
   );
 }
 
-export async function acquireStorageLock(directory: string): Promise<StorageLock> {
+export async function acquireStorageLock(
+  directory: string,
+): Promise<StorageLock> {
   const path = join(directory, 'LOCK');
   const token = randomUUID();
   const [processIdentity, processStartTime] = await Promise.all([
@@ -313,21 +381,25 @@ export async function acquireStorageLock(directory: string): Promise<StorageLock
       handle = await open(path, 'wx', 0o600);
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {throw error;}
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
       await handleStorageLockContention(directory, path, processIdentity);
     }
   }
 
   try {
-    await handle.writeFile(JSON.stringify({
-      version: 2,
-      pid: process.pid,
-      host: hostname(),
-      ...(processIdentity === undefined ? {} : { processIdentity }),
-      ...(processStartTime === undefined ? {} : { processStartTime }),
-      token,
-      createdAt: Date.now(),
-    }));
+    await handle.writeFile(
+      JSON.stringify({
+        version: 2,
+        pid: process.pid,
+        host: hostname(),
+        ...(processIdentity === undefined ? {} : { processIdentity }),
+        ...(processStartTime === undefined ? {} : { processStartTime }),
+        token,
+        createdAt: Date.now(),
+      }),
+    );
     await handle.sync();
     await handle.close();
   } catch (error) {
@@ -347,10 +419,14 @@ export async function acquireStorageLock(directory: string): Promise<StorageLock
     path,
     token,
     release: async () => {
-      if (released) {return;}
+      if (released) {
+        return;
+      }
       let owner: { token?: unknown };
       try {
-        owner = JSON.parse((await readFile(path)).toString('utf8')) as { token?: unknown };
+        owner = JSON.parse((await readFile(path)).toString('utf8')) as {
+          token?: unknown;
+        };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -359,20 +435,28 @@ export async function acquireStorageLock(directory: string): Promise<StorageLock
         }
         throw error;
       }
-      if (owner.token !== token) {throw new Error(`TSDB lock ownership changed for ${JSON.stringify(path)}`);}
+      if (owner.token !== token) {
+        throw new Error(
+          `TSDB lock ownership changed for ${JSON.stringify(path)}`,
+        );
+      }
       try {
         await rm(path);
         await syncDirectory(directory);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR') {throw error;}
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          throw error;
+        }
       }
       released = true;
     },
   });
 }
 
-export async function releaseStorageLocks(locks: readonly StorageLock[]): Promise<unknown[]> {
+export async function releaseStorageLocks(
+  locks: readonly StorageLock[],
+): Promise<unknown[]> {
   const errors: unknown[] = [];
   for (const lock of [...locks].reverse()) {
     try {

@@ -6,7 +6,6 @@ import {
   type NativeHistogramSample,
 } from '../../model/histogram.js';
 
-
 export const staleNaNBits = 0x7ff0000000000002n;
 export const counterResetBits = Object.freeze({
   unknown: 0b00000000,
@@ -14,7 +13,9 @@ export const counterResetBits = Object.freeze({
   reset: 0b10000000,
   gauge: 0b11000000,
 });
-export const resetHintByBits: Readonly<Record<number, HistogramCounterResetHint>> = Object.freeze({
+export const resetHintByBits: Readonly<
+  Record<number, HistogramCounterResetHint>
+> = Object.freeze({
   0b00000000: 'unknown',
   0b01000000: 'no-reset',
   0b10000000: 'reset',
@@ -37,11 +38,15 @@ export class BitWriter {
   }
 
   writeBits(value: bigint, count: number): void {
-    for (let bit = count - 1; bit >= 0; bit -= 1) {this.writeBit(Number((value >> BigInt(bit)) & 1n));}
+    for (let bit = count - 1; bit >= 0; bit -= 1) {
+      this.writeBit(Number((value >> BigInt(bit)) & 1n));
+    }
   }
 
   toBuffer(): Buffer {
-    if (this.bitsInCurrentByte > 0) {this.bytes.push(this.currentByte << (8 - this.bitsInCurrentByte));}
+    if (this.bitsInCurrentByte > 0) {
+      this.bytes.push(this.currentByte << (8 - this.bitsInCurrentByte));
+    }
     return Buffer.from(this.bytes);
   }
 }
@@ -52,7 +57,9 @@ export class BitReader {
   constructor(private readonly bytes: Buffer) {}
 
   readBit(): number {
-    if (this.cursor >= this.bytes.length * 8) {throw new TypeError('Unexpected end of histogram chunk');}
+    if (this.cursor >= this.bytes.length * 8) {
+      throw new TypeError('Unexpected end of histogram chunk');
+    }
     const byte = this.bytes[Math.floor(this.cursor / 8)]!;
     const result = (byte >> (7 - (this.cursor % 8))) & 1;
     this.cursor += 1;
@@ -61,8 +68,23 @@ export class BitReader {
 
   readBits(count: number): bigint {
     let value = 0n;
-    for (let index = 0; index < count; index += 1) {value = (value << 1n) | BigInt(this.readBit());}
+    for (let index = 0; index < count; index += 1) {
+      value = (value << 1n) | BigInt(this.readBit());
+    }
     return value;
+  }
+
+  hasOnlyPadding(): boolean {
+    const remaining = this.bytes.length * 8 - this.cursor;
+    if (remaining > 7) {
+      return false;
+    }
+    for (let bit = this.cursor; bit < this.bytes.length * 8; bit += 1) {
+      if (((this.bytes[Math.floor(bit / 8)]! >> (7 - (bit % 8))) & 1) !== 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   readVarint(): bigint {
@@ -70,16 +92,20 @@ export class BitReader {
     let shift = 0n;
     while (true) {
       const byte = this.readBits(8);
-      if (shift === 63n && byte > 1n) {throw new TypeError('Histogram varint exceeds 64 bits');}
+      if (shift === 63n && byte > 1n) {
+        throw new TypeError('Histogram varint exceeds 64 bits');
+      }
       value |= (byte & 0x7fn) << shift;
-      if ((byte & 0x80n) === 0n) {return value;}
+      if ((byte & 0x80n) === 0n) {
+        return value;
+      }
       shift += 7n;
     }
   }
 
   readSignedVarint(): bigint {
     const value = this.readVarint();
-    return (value >> 1n) ^ (-(value & 1n));
+    return (value >> 1n) ^ -(value & 1n);
   }
 }
 
@@ -162,13 +188,19 @@ export function writeVarbitUint(writer: BitWriter, value: bigint): void {
   }
 }
 
-export function readVarbitPrefix(reader: BitReader): Readonly<{ width: number; zero: boolean }> {
+export function readVarbitPrefix(
+  reader: BitReader,
+): Readonly<{ width: number; zero: boolean }> {
   let leadingOnes = 0;
   while (leadingOnes < 8) {
-    if (reader.readBit() === 0) {break;}
+    if (reader.readBit() === 0) {
+      break;
+    }
     leadingOnes += 1;
   }
-  if (leadingOnes === 0) {return { width: 0, zero: true };}
+  if (leadingOnes === 0) {
+    return { width: 0, zero: true };
+  }
   const widths = [0, 3, 6, 9, 12, 18, 25, 56, 64];
   const width = widths[leadingOnes]!;
   return { width, zero: false };
@@ -181,15 +213,25 @@ export function readVarbitUint(reader: BitReader): bigint {
 
 export function readVarbitInt(reader: BitReader): bigint {
   const prefix = readVarbitPrefix(reader);
-  if (prefix.zero) {return 0n;}
+  if (prefix.zero) {
+    return 0n;
+  }
   const value = reader.readBits(prefix.width);
-  if (prefix.width === 64) {return BigInt.asIntN(64, value);}
+  if (prefix.width === 64) {
+    return BigInt.asIntN(64, value);
+  }
   const midpoint = 1n << BigInt(prefix.width - 1);
   return value > midpoint ? value - (1n << BigInt(prefix.width)) : value;
 }
 
-export function readXorFloat(reader: BitReader, previous: bigint, window: XorWindow): bigint {
-  if (reader.readBit() === 0) {return previous;}
+export function readXorFloat(
+  reader: BitReader,
+  previous: bigint,
+  window: XorWindow,
+): bigint {
+  if (reader.readBit() === 0) {
+    return previous;
+  }
   let leading: number;
   let significantBits: number;
   let trailing: number;
@@ -200,8 +242,12 @@ export function readXorFloat(reader: BitReader, previous: bigint, window: XorWin
   } else {
     leading = Number(reader.readBits(5));
     significantBits = Number(reader.readBits(6));
-    if (significantBits === 0) {significantBits = 64;}
-    if (leading + significantBits > 64) {throw new TypeError('Invalid histogram float XOR window');}
+    if (significantBits === 0) {
+      significantBits = 64;
+    }
+    if (leading + significantBits > 64) {
+      throw new TypeError('Invalid histogram float XOR window');
+    }
     trailing = 64 - leading - significantBits;
     window.leading = leading;
     window.trailing = trailing;
@@ -236,12 +282,19 @@ export function writeZeroThreshold(writer: BitWriter, threshold: number): void {
 
 export function readZeroThreshold(reader: BitReader): number {
   const tag = Number(reader.readBits(8));
-  if (tag === 0) {return 0;}
-  if (tag === 255) {return readFloat64(reader);}
+  if (tag === 0) {
+    return 0;
+  }
+  if (tag === 255) {
+    return readFloat64(reader);
+  }
   return 2 ** (tag - 244);
 }
 
-export function writeSpans(writer: BitWriter, spans: readonly HistogramSpan[]): void {
+export function writeSpans(
+  writer: BitWriter,
+  spans: readonly HistogramSpan[],
+): void {
   writeVarbitUint(writer, BigInt(spans.length));
   for (const span of spans) {
     writeVarbitUint(writer, BigInt(span.length));
@@ -249,22 +302,36 @@ export function writeSpans(writer: BitWriter, spans: readonly HistogramSpan[]): 
   }
 }
 
-export function readSpans(reader: BitReader, context: string): readonly HistogramSpan[] {
+export function readSpans(
+  reader: BitReader,
+  context: string,
+): readonly HistogramSpan[] {
   const count = readVarbitUint(reader);
-  if (count > 100_000n) {throw new RangeError(`${context} span count exceeds the chunk limit`);}
+  if (count > 100_000n) {
+    throw new RangeError(`${context} span count exceeds the chunk limit`);
+  }
   const spans: HistogramSpan[] = [];
   for (let index = 0; index < Number(count); index += 1) {
     const length = readVarbitUint(reader);
     const offset = readVarbitInt(reader);
-    if (length > 0xffff_ffffn || offset < -(1n << 31n) || offset > (1n << 31n) - 1n) {
+    if (
+      length > 0xffff_ffffn ||
+      offset < -(1n << 31n) ||
+      offset > (1n << 31n) - 1n
+    ) {
       throw new RangeError(`${context} span value is outside its wire range`);
     }
-    spans.push(Object.freeze({ offset: Number(offset), length: Number(length) }));
+    spans.push(
+      Object.freeze({ offset: Number(offset), length: Number(length) }),
+    );
   }
   return Object.freeze(spans);
 }
 
-export function writeCustomValues(writer: BitWriter, values: readonly number[]): void {
+export function writeCustomValues(
+  writer: BitWriter,
+  values: readonly number[],
+): void {
   writeVarbitUint(writer, BigInt(values.length));
   for (const value of values) {
     const scaled = value * 1_000;
@@ -278,20 +345,28 @@ export function writeCustomValues(writer: BitWriter, values: readonly number[]):
   }
 }
 
-export function readCustomValues(reader: BitReader, schema: number): readonly number[] {
-  const count = readVarbitUint(reader);
+export function readCustomValues(
+  reader: BitReader,
+  schema: number,
+): readonly number[] {
   if (schema !== -53) {
-    if (count !== 0n) {throw new TypeError('Standard histogram chunks cannot contain custom values');}
     return Object.freeze([]);
   }
-  if (count > 1_000_000n) {throw new RangeError('Histogram chunk custom boundary count exceeds the limit');}
+  const count = readVarbitUint(reader);
+  if (count > 1_000_000n) {
+    throw new RangeError(
+      'Histogram chunk custom boundary count exceeds the limit',
+    );
+  }
   const values: number[] = [];
   for (let index = 0; index < Number(count); index += 1) {
     if (reader.readBit() === 0) {
       values.push(readFloat64(reader));
     } else {
       const value = readVarbitUint(reader);
-      if (value === 0n) {throw new TypeError('Invalid compact custom boundary');}
+      if (value === 0n) {
+        throw new TypeError('Invalid compact custom boundary');
+      }
       values.push(Number(value - 1n) / 1_000);
     }
   }
@@ -311,60 +386,126 @@ export function bitWriterVarint(writer: BitWriter, value: bigint): void {
   throw new RangeError('Histogram timestamp varint exceeds 64 bits');
 }
 
-export function writeHistogramLayout(writer: BitWriter, histogram: NativeHistogram): void {
+export function writeHistogramLayout(
+  writer: BitWriter,
+  histogram: NativeHistogram,
+): void {
   writeZeroThreshold(writer, histogram.zeroThreshold);
   writeVarbitInt(writer, BigInt(histogram.schema));
   writeSpans(writer, histogram.positiveSpans);
   writeSpans(writer, histogram.negativeSpans);
-  writeCustomValues(writer, histogram.customValues);
+  if (histogram.schema === -53) {
+    writeCustomValues(writer, histogram.customValues);
+  }
 }
 
-export function histogramForChunk(sample: NativeHistogramSample): NativeHistogram {
+export function histogramForChunk(
+  sample: NativeHistogramSample,
+): NativeHistogram {
   const sourceHistogram = createNativeHistogram(sample.histogram);
   return sample.stale
-    ? createNativeHistogram(sourceHistogram.representation === 'integer'
-      ? {
-          representation: 'integer', schema: 0, count: 0n, sum: Number.NaN, zeroCount: 0n,
-          zeroThreshold: 0, positiveSpans: [], negativeSpans: [], customValues: [], positiveDeltas: [], negativeDeltas: [],
-          counterResetHint: sourceHistogram.counterResetHint,
-        }
-      : {
-          representation: 'float', schema: 0, count: 0, sum: Number.NaN, zeroCount: 0,
-          zeroThreshold: 0, positiveSpans: [], negativeSpans: [], customValues: [], positiveCounts: [], negativeCounts: [],
-          counterResetHint: sourceHistogram.counterResetHint,
-        })
+    ? createNativeHistogram(
+        sourceHistogram.representation === 'integer'
+          ? {
+              representation: 'integer',
+              schema: 0,
+              count: 0n,
+              sum: Number.NaN,
+              zeroCount: 0n,
+              zeroThreshold: 0,
+              positiveSpans: [],
+              negativeSpans: [],
+              customValues: [],
+              positiveDeltas: [],
+              negativeDeltas: [],
+              counterResetHint: sourceHistogram.counterResetHint,
+            }
+          : {
+              representation: 'float',
+              schema: 0,
+              count: 0,
+              sum: Number.NaN,
+              zeroCount: 0,
+              zeroThreshold: 0,
+              positiveSpans: [],
+              negativeSpans: [],
+              customValues: [],
+              positiveCounts: [],
+              negativeCounts: [],
+              counterResetHint: sourceHistogram.counterResetHint,
+            },
+      )
     : sourceHistogram;
 }
 
-export function sameHistogramLayout(left: NativeHistogram, right: NativeHistogram): boolean {
-  const spansEqual = (first: readonly HistogramSpan[], second: readonly HistogramSpan[]): boolean =>
-    first.length === second.length && first.every((span, index) => {
+export function sameHistogramLayout(
+  left: NativeHistogram,
+  right: NativeHistogram,
+): boolean {
+  const spansEqual = (
+    first: readonly HistogramSpan[],
+    second: readonly HistogramSpan[],
+  ): boolean =>
+    first.length === second.length &&
+    first.every((span, index) => {
       const candidate = second[index]!;
-      return span.offset === candidate.offset && span.length === candidate.length;
+      return (
+        span.offset === candidate.offset && span.length === candidate.length
+      );
     });
-  return left.representation === right.representation
-    && left.schema === right.schema
-    && Object.is(left.zeroThreshold, right.zeroThreshold)
-    && spansEqual(left.positiveSpans, right.positiveSpans)
-    && spansEqual(left.negativeSpans, right.negativeSpans)
-    && left.customValues.length === right.customValues.length
-    && left.customValues.every((value, index) => Object.is(value, right.customValues[index]));
+  return (
+    left.representation === right.representation &&
+    left.schema === right.schema &&
+    Object.is(left.zeroThreshold, right.zeroThreshold) &&
+    spansEqual(left.positiveSpans, right.positiveSpans) &&
+    spansEqual(left.negativeSpans, right.negativeSpans) &&
+    left.customValues.length === right.customValues.length &&
+    left.customValues.every((value, index) =>
+      Object.is(value, right.customValues[index]),
+    )
+  );
 }
 
-export function writeXorFloat(writer: BitWriter, value: bigint, previous: bigint, window: XorWindow): void {
+export function writeXorFloat(
+  writer: BitWriter,
+  value: bigint,
+  previous: bigint,
+  window: XorWindow,
+): void {
   const difference = value ^ previous;
   if (difference === 0n) {
     writer.writeBit(0);
     return;
   }
   let leading = 0;
-  for (let bit = 63n; bit >= 0n && ((difference >> bit) & 1n) === 0n; bit -= 1n) {leading += 1;}
+  for (
+    let bit = 63n;
+    bit >= 0n && ((difference >> bit) & 1n) === 0n;
+    bit -= 1n
+  ) {
+    leading += 1;
+  }
   let trailing = 0;
-  for (let bit = 0n; bit < 64n && ((difference >> bit) & 1n) === 0n; bit += 1n) {trailing += 1;}
-  if (leading >= 32) {leading = 31;}
-  if (window.leading !== 0xff && leading >= window.leading && trailing >= window.trailing) {
+  for (
+    let bit = 0n;
+    bit < 64n && ((difference >> bit) & 1n) === 0n;
+    bit += 1n
+  ) {
+    trailing += 1;
+  }
+  if (leading >= 32) {
+    leading = 31;
+  }
+  if (
+    window.leading !== 0xff &&
+    leading >= window.leading &&
+    trailing >= window.trailing
+  ) {
     writer.writeBits(0b10n, 2);
-    writer.writeBits(difference >> BigInt(window.trailing), 64 - window.leading - window.trailing);
+    writer.writeBits(
+      difference >> BigInt(window.trailing),
+      64 - window.leading - window.trailing,
+    );
     return;
   }
   const significantBits = 64 - leading - trailing;
@@ -376,8 +517,6 @@ export function writeXorFloat(writer: BitWriter, value: bigint, previous: bigint
   writer.writeBits(difference >> BigInt(trailing), significantBits);
 }
 
-
 export function spanCount(spans: readonly HistogramSpan[]): number {
   return spans.reduce((total, span) => total + span.length, 0);
 }
-
