@@ -1,14 +1,25 @@
 import type { PromQLQueryExecutionContext } from './engine-runtime.js';
 import type { CallExpression, Expression, PromQLValue } from '../ast.js';
 import type { Queryable } from '../../storage/interfaces.js';
-import { type Sample } from '../../model/sample.js';
+import { sampleReadUnits, type Sample } from '../../model/sample.js';
 import { formatPromQL } from '../format.js';
-import { promQLExecutionError, queryLogTimestamp, PromQLQueryTimeoutError, type PromQLQueryEvaluationOptions, type PromQLQueryCostTracker } from './engine-query-context.js';
+import {
+  promQLExecutionError,
+  queryLogTimestamp,
+  PromQLQueryTimeoutError,
+  type PromQLQueryEvaluationOptions,
+  type PromQLQueryCostTracker,
+} from './engine-query-context.js';
 import { resolveExpressionDurations } from './engine-duration-hash.js';
-import { type PromQLQueryContext, type PromQLRangeResult } from './engine-query-cost.js';
+import {
+  type PromQLQueryContext,
+  type PromQLRangeResult,
+} from './engine-query-cost.js';
 import { labelsForAbsent, vector } from './engine-label-matching.js';
 
-type ResolvedEvaluationOptions = ReturnType<PromQLQueryExecutionContext['options']['resolveEvaluationOptions']>;
+type ResolvedEvaluationOptions = ReturnType<
+  PromQLQueryExecutionContext['options']['resolveEvaluationOptions']
+>;
 
 function createInstantExecutionContext(
   runtime: PromQLQueryExecutionContext,
@@ -17,9 +28,14 @@ function createInstantExecutionContext(
   storage: Queryable,
   resolved: ResolvedEvaluationOptions,
   checkTimeout: (force?: boolean) => void,
-): Readonly<{ context: PromQLQueryContext; tracker: PromQLQueryCostTracker | undefined }> {
+): Readonly<{
+  context: PromQLQueryContext;
+  tracker: PromQLQueryCostTracker | undefined;
+}> {
   const tracker = runtime.options.createCostTracker(resolved, options);
-  const queryStorage = tracker ? runtime.options.trackQueryable(storage, tracker) : storage;
+  const queryStorage = tracker
+    ? runtime.options.trackQueryable(storage, tracker)
+    : storage;
   const context: PromQLQueryContext = {
     start: timestamp,
     end: timestamp,
@@ -30,10 +46,19 @@ function createInstantExecutionContext(
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     storage: queryStorage,
     lookbackDeltaMs: runtime.options.resolveLookbackDeltaMs(options),
-    useStartTimestamps: options.useStartTimestamps ?? runtime.state.useStartTimestamps,
+    useStartTimestamps:
+      options.useStartTimestamps ?? runtime.state.useStartTimestamps,
     annotations: new Set(),
-    ...(options.onAnnotation === undefined ? {} : { onAnnotation: options.onAnnotation }),
-    budget: { samples: 0, peakSamples: 0, subqueryEvaluations: 0 },
+    ...(options.onAnnotation === undefined
+      ? {}
+      : { onAnnotation: options.onAnnotation }),
+    budget: {
+      samples: 0,
+      peakSamples: 0,
+      subqueryEvaluations: 0,
+      subquerySamples: 0,
+      resultSamples: 0,
+    },
   };
   return { context, tracker };
 }
@@ -46,56 +71,116 @@ function recordInstantExecutionMetrics(
   succeeded: boolean,
 ): void {
   tracker?.setPeakSamples(context.budget.peakSamples);
-  if (!tracker) {return;}
+  if (!tracker) {
+    return;
+  }
   const cost = tracker.snapshot();
-  if (runtime.state.enableQueryCost) {runtime.options.recordQueryCost(cost);}
+  if (runtime.state.enableQueryCost) {
+    runtime.options.recordQueryCost(cost);
+  }
   if (runtime.state.enablePerStepStats || options.includeQueryStats) {
     const stats = tracker.statisticsSnapshot();
-    if (runtime.state.enablePerStepStats) {runtime.options.recordQuerySamples(stats.totalQueryableSamples, stats.samplesRead);}
-    if (succeeded && options.includeQueryStats) {options.onQueryStats?.(stats);}
+    if (runtime.state.enablePerStepStats) {
+      runtime.options.recordQuerySamples(
+        stats.totalQueryableSamples,
+        stats.samplesRead,
+      );
+    }
+    if (succeeded && options.includeQueryStats) {
+      options.onQueryStats?.(stats);
+    }
   }
-  if (succeeded) {options.onCost?.(cost);}
+  if (succeeded) {
+    options.onCost?.(cost);
+  }
 }
 
 export class PromQLQueryExecutionService {
   constructor(private readonly runtime: PromQLQueryExecutionContext) {}
 
-evaluateWithStorage(
+  evaluateWithStorage(
     query: string | Expression,
     timestamp: number,
     options: PromQLQueryEvaluationOptions,
     storage: Queryable,
     timeoutReason?: 'timeout' | 'max_duration',
   ): PromQLValue {
-    if (!Number.isSafeInteger(timestamp)) {throw new RangeError('Query timestamp must be safe integer milliseconds');}
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new RangeError('Query timestamp must be safe integer milliseconds');
+    }
     const resolved = this.runtime.options.resolveEvaluationOptions(options);
-    const checkTimeout = this.runtime.queryCost.createTimeoutCheck(resolved.timeoutMs, timeoutReason ?? resolved.timeoutReason, options.signal);
+    const checkTimeout = this.runtime.queryCost.createTimeoutCheck(
+      resolved.timeoutMs,
+      timeoutReason ?? resolved.timeoutReason,
+      options.signal,
+    );
     checkTimeout(true);
     const parsedExpression = this.runtime.queryCost.parseQuery(query);
     const expression = resolveExpressionDurations(parsedExpression, {
       start: timestamp,
       end: timestamp,
       step: 0,
-      enableExperimentalFunctions: this.runtime.state.enableExperimentalFunctions,
+      enableExperimentalFunctions:
+        this.runtime.state.enableExperimentalFunctions,
     });
     checkTimeout(true);
-    const { context, tracker } = createInstantExecutionContext(this.runtime, timestamp, options, storage, resolved, checkTimeout);
+    const { context, tracker } = createInstantExecutionContext(
+      this.runtime,
+      timestamp,
+      options,
+      storage,
+      resolved,
+      checkTimeout,
+    );
     let succeeded = false;
     try {
-      const value = this.runtime.metricNameFinalization.evaluateExpression(expression, timestamp, context);
-      if (value.kind === 'vector') {this.runtime.subqueries.consumeSamples(context, value.samples.length);}
+      const value = this.runtime.metricNameFinalization.evaluateExpression(
+        expression,
+        timestamp,
+        context,
+      );
+      if (value.kind === 'vector') {
+        this.runtime.subqueries.consumeSamples(context, value.samples.length);
+      }
+      if (value.kind === 'vector') {
+        for (const sample of value.samples) {
+          this.runtime.subqueries.reserveResultSamples(
+            context,
+            sampleReadUnits(sample),
+          );
+        }
+      } else if (value.kind === 'scalar') {
+        this.runtime.subqueries.reserveResultSamples(context, 1);
+      } else if (value.kind === 'matrix') {
+        for (const series of value.series) {
+          for (const sample of series.samples) {
+            this.runtime.subqueries.reserveResultSamples(
+              context,
+              sampleReadUnits(sample),
+            );
+          }
+        }
+      }
       checkTimeout(true);
-      const result = this.runtime.metricNameFinalization.finalizeMetricNames(value);
+      const result =
+        this.runtime.metricNameFinalization.finalizeMetricNames(value);
       succeeded = true;
       return result;
     } catch (error) {
       throw promQLExecutionError(error);
     } finally {
-      recordInstantExecutionMetrics(this.runtime, tracker, context, options, succeeded);
+      this.runtime.subqueries.releaseSubquerySamples(context);
+      recordInstantExecutionMetrics(
+        this.runtime,
+        tracker,
+        context,
+        options,
+        succeeded,
+      );
     }
   }
 
-async evaluateWithStorageAsync(
+  async evaluateWithStorageAsync(
     expression: Expression,
     timestamp: number,
     options: PromQLQueryEvaluationOptions,
@@ -104,28 +189,63 @@ async evaluateWithStorageAsync(
     reserveQueryResultUnits: (units: number) => void,
     timeoutReason?: 'timeout' | 'max_duration',
   ): Promise<PromQLValue> {
-    if (!Number.isSafeInteger(timestamp)) {throw new RangeError('Query timestamp must be safe integer milliseconds');}
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new RangeError('Query timestamp must be safe integer milliseconds');
+    }
     const resolved = this.runtime.options.resolveEvaluationOptions(options);
-    const checkTimeout = this.runtime.queryCost.createTimeoutCheck(resolved.timeoutMs, timeoutReason ?? resolved.timeoutReason, options.signal);
+    const checkTimeout = this.runtime.queryCost.createTimeoutCheck(
+      resolved.timeoutMs,
+      timeoutReason ?? resolved.timeoutReason,
+      options.signal,
+    );
     checkTimeout(true);
-    const { context, tracker } = createInstantExecutionContext(this.runtime, timestamp, options, storage, resolved, checkTimeout);
+    const { context, tracker } = createInstantExecutionContext(
+      this.runtime,
+      timestamp,
+      options,
+      storage,
+      resolved,
+      checkTimeout,
+    );
     let succeeded = false;
     try {
-      const value = await this.runtime.metricNameFinalization.evaluateExpressionAsync(expression, timestamp, context);
-      if (value.kind === 'vector') {this.runtime.subqueries.consumeSamples(context, value.samples.length);}
-      if (value.kind === 'scalar') {reserveQueryResultUnits(1);}
+      const value =
+        await this.runtime.metricNameFinalization.evaluateExpressionAsync(
+          expression,
+          timestamp,
+          context,
+        );
+      if (value.kind === 'vector') {
+        this.runtime.subqueries.consumeSamples(context, value.samples.length);
+      }
+      if (value.kind === 'scalar') {
+        reserveQueryResultUnits(1);
+      }
       checkTimeout(true);
-      const result = await this.runtime.metricNameFinalization.finalizeMetricNamesCooperatively(value, context, reserveQueryResultSample);
+      const result =
+        await this.runtime.metricNameFinalization
+          .finalizeMetricNamesCooperatively(
+          value,
+          context,
+          reserveQueryResultSample,
+        );
       succeeded = true;
       return result;
     } catch (error) {
       throw promQLExecutionError(error);
     } finally {
-      recordInstantExecutionMetrics(this.runtime, tracker, context, options, succeeded);
+      this.runtime.subqueries.releaseSubquerySamples(context);
+      recordInstantExecutionMetrics(
+        this.runtime,
+        tracker,
+        context,
+        options,
+        succeeded,
+      );
     }
   }
 
-async evaluateAbsentWithoutSeriesAsync(
+  async evaluateAbsentWithoutSeriesAsync(
     expression: Expression,
     timestamp: number,
     options: PromQLQueryEvaluationOptions,
@@ -195,7 +315,9 @@ async evaluateAbsentWithoutSeriesAsync(
       const result =
         this.runtime.metricNameFinalization.finalizeMetricNames(value);
       if (result.kind === 'vector') {
-        for (const sample of result.samples) {reserveQueryResultSample(sample);}
+        for (const sample of result.samples) {
+          reserveQueryResultSample(sample);
+        }
       }
       checkTimeout(true);
       succeeded = true;
@@ -203,6 +325,7 @@ async evaluateAbsentWithoutSeriesAsync(
     } catch (error) {
       throw promQLExecutionError(error);
     } finally {
+      this.runtime.subqueries.releaseSubquerySamples(context);
       recordInstantExecutionMetrics(
         this.runtime,
         tracker,
@@ -213,27 +336,36 @@ async evaluateAbsentWithoutSeriesAsync(
     }
   }
 
-evaluateRange(
+  evaluateRange(
     query: string | Expression,
     start: number,
     end: number,
     step: number,
     options: PromQLQueryEvaluationOptions = {},
   ): PromQLRangeResult {
-    if (!this.runtime.state.tracingManager?.enabled) {return this.evaluateRangeWithoutTracing(query, start, end, step, options);}
-    const queryText = typeof query === 'string'
-      ? query
-      : formatPromQL(query, { allowUnquotedUTF8Names: this.runtime.state.enableUnquotedUTF8Names });
-    return this.runtime.state.tracingManager.withSpanSync('prometheus.query_range', {
-      attributes: {
-        'db.system': 'prometheus',
-        'db.operation.name': 'query_range',
-        'promql.query': queryText.slice(0, 4_096),
+    if (!this.runtime.state.tracingManager?.enabled) {
+      return this.evaluateRangeWithoutTracing(query, start, end, step, options);
+    }
+    const queryText =
+      typeof query === 'string'
+        ? query
+        : formatPromQL(query, {
+            allowUnquotedUTF8Names: this.runtime.state.enableUnquotedUTF8Names,
+          });
+    return this.runtime.state.tracingManager.withSpanSync(
+      'prometheus.query_range',
+      {
+        attributes: {
+          'db.system': 'prometheus',
+          'db.operation.name': 'query_range',
+          'promql.query': queryText.slice(0, 4_096),
+        },
       },
-    }, () => this.evaluateRangeWithoutTracing(query, start, end, step, options));
+      () => this.evaluateRangeWithoutTracing(query, start, end, step, options),
+    );
   }
 
-evaluateRangeWithoutTracing(
+  evaluateRangeWithoutTracing(
     query: string | Expression,
     start: number,
     end: number,
@@ -247,50 +379,87 @@ evaluateRangeWithoutTracing(
       step: step / 1_000,
     };
     try {
-      const result = this.runtime.rangeEvaluation.evaluateRangeWithStorage(query, start, end, step, options, this.runtime.state.storage);
+      const result = this.runtime.rangeEvaluation.evaluateRangeWithStorage(
+        query,
+        start,
+        end,
+        step,
+        options,
+        this.runtime.state.storage,
+      );
       const innerEvalTime = (performance.now() - startedAt) / 1_000;
-      this.runtime.options.writeQueryLog(query, params, {
-        evalTotalTime: innerEvalTime,
-        execQueueTime: 0,
-        execTotalTime: innerEvalTime,
-        queryPreparationTime: 0,
-        innerEvalTime,
-      }, options.queryLogContext, undefined, options.logQuery !== false);
+      this.runtime.options.writeQueryLog(
+        query,
+        params,
+        {
+          evalTotalTime: innerEvalTime,
+          execQueueTime: 0,
+          execTotalTime: innerEvalTime,
+          queryPreparationTime: 0,
+          innerEvalTime,
+        },
+        options.queryLogContext,
+        undefined,
+        options.logQuery !== false,
+      );
       return result;
     } catch (error) {
       const innerEvalTime = (performance.now() - startedAt) / 1_000;
-      this.runtime.options.writeQueryLog(query, params, {
-        evalTotalTime: innerEvalTime,
-        execQueueTime: 0,
-        execTotalTime: innerEvalTime,
-        queryPreparationTime: 0,
-        innerEvalTime,
-      }, options.queryLogContext, error, options.logQuery !== false);
+      this.runtime.options.writeQueryLog(
+        query,
+        params,
+        {
+          evalTotalTime: innerEvalTime,
+          execQueueTime: 0,
+          execTotalTime: innerEvalTime,
+          queryPreparationTime: 0,
+          innerEvalTime,
+        },
+        options.queryLogContext,
+        error,
+        options.logQuery !== false,
+      );
       throw error;
     }
   }
 
-async evaluateRangeAsync(
+  async evaluateRangeAsync(
     query: string | Expression,
     start: number,
     end: number,
     step: number,
     options: PromQLQueryEvaluationOptions = {},
   ): Promise<PromQLRangeResult> {
-    if (!this.runtime.state.tracingManager?.enabled) {return this.evaluateRangeAsyncWithoutTracing(query, start, end, step, options);}
-    const queryText = typeof query === 'string'
-      ? query
-      : formatPromQL(query, { allowUnquotedUTF8Names: this.runtime.state.enableUnquotedUTF8Names });
-    return this.runtime.state.tracingManager.withSpan('prometheus.query_range', {
-      attributes: {
-        'db.system': 'prometheus',
-        'db.operation.name': 'query_range',
-        'promql.query': queryText.slice(0, 4_096),
+    if (!this.runtime.state.tracingManager?.enabled) {
+      return this.evaluateRangeAsyncWithoutTracing(
+        query,
+        start,
+        end,
+        step,
+        options,
+      );
+    }
+    const queryText =
+      typeof query === 'string'
+        ? query
+        : formatPromQL(query, {
+            allowUnquotedUTF8Names: this.runtime.state.enableUnquotedUTF8Names,
+          });
+    return this.runtime.state.tracingManager.withSpan(
+      'prometheus.query_range',
+      {
+        attributes: {
+          'db.system': 'prometheus',
+          'db.operation.name': 'query_range',
+          'promql.query': queryText.slice(0, 4_096),
+        },
       },
-    }, () => this.evaluateRangeAsyncWithoutTracing(query, start, end, step, options));
+      () =>
+        this.evaluateRangeAsyncWithoutTracing(query, start, end, step, options),
+    );
   }
 
-async evaluateRangeAsyncWithoutTracing(
+  async evaluateRangeAsyncWithoutTracing(
     query: string | Expression,
     start: number,
     end: number,
@@ -306,31 +475,50 @@ async evaluateRangeAsyncWithoutTracing(
     let releasePermit: (() => void) | undefined;
     let releasePreparedSamples: (() => void) | undefined;
     try {
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
-        throw new RangeError('Range query requires safe timestamps with start <= end');
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start > end
+      ) {
+        throw new RangeError(
+          'Range query requires safe timestamps with start <= end',
+        );
       }
       if (!Number.isSafeInteger(step) || step <= 0) {
-        throw new RangeError('Range query step must be a positive millisecond integer');
+        throw new RangeError(
+          'Range query step must be a positive millisecond integer',
+        );
       }
       const stepCount = Math.floor((end - start) / step);
-      if (stepCount > 11_000) {throw new RangeError('Range query exceeds the 11000 step limit');}
+      if (stepCount > 11_000) {
+        throw new RangeError('Range query exceeds the 11000 step limit');
+      }
       const resolved = this.runtime.options.resolveEvaluationOptions(options);
-      const lookbackDeltaMs = this.runtime.options.resolveLookbackDeltaMs(options);
+      const lookbackDeltaMs =
+        this.runtime.options.resolveLookbackDeltaMs(options);
       const parsedExpression = this.runtime.queryCost.parseQuery(query);
       const expression = resolveExpressionDurations(parsedExpression, {
         start,
         end,
         step,
-        enableExperimentalFunctions: this.runtime.state.enableExperimentalFunctions,
+        enableExperimentalFunctions:
+          this.runtime.state.enableExperimentalFunctions,
       });
-      releasePermit = await this.runtime.options.acquireQueryPermit(startedAt, resolved, (seconds) => {
-        execQueueTime = seconds;
-        options.onExecutionQueueTime?.(seconds);
-      });
+      releasePermit = await this.runtime.options.acquireQueryPermit(
+        startedAt,
+        resolved,
+        (seconds) => {
+          execQueueTime = seconds;
+          options.onExecutionQueueTime?.(seconds);
+        },
+      );
       const remainingTimeoutMs = resolved.timeoutMs - (Date.now() - startedAt);
       if (remainingTimeoutMs <= 0) {
         this.runtime.options.recordQueryTimeout(resolved.timeoutReason);
-        throw new PromQLQueryTimeoutError(resolved.timeoutMs, resolved.timeoutReason);
+        throw new PromQLQueryTimeoutError(
+          resolved.timeoutMs,
+          resolved.timeoutReason,
+        );
       }
       const prepared = await this.runtime.queryPreparation.prepareQueryable(
         expression,
@@ -342,7 +530,10 @@ async evaluateRangeAsyncWithoutTracing(
         options.signal,
       );
       releasePreparedSamples = prepared.releasePreparedSamples;
-      queryPreparationTime = Math.max(0, (performance.now() - logStartedAt) / 1_000 - execQueueTime);
+      queryPreparationTime = Math.max(
+        0,
+        (performance.now() - logStartedAt) / 1_000 - execQueueTime,
+      );
       evaluationStartedAt = performance.now();
       const result =
         await this.runtime.rangeEvaluation.evaluateRangeWithStorageAsync(
@@ -361,17 +552,24 @@ async evaluateRangeAsyncWithoutTracing(
         );
       innerEvalTime = (performance.now() - evaluationStartedAt) / 1_000;
       const evalTotalTime = queryPreparationTime + innerEvalTime;
-      this.runtime.options.writeQueryLog(query, {
-        start: queryLogTimestamp(start),
-        end: queryLogTimestamp(end),
-        step: step / 1_000,
-      }, {
-        evalTotalTime,
-        execQueueTime,
-        execTotalTime: evalTotalTime + execQueueTime,
-        queryPreparationTime,
-        innerEvalTime,
-      }, options.queryLogContext, undefined, options.logQuery !== false);
+      this.runtime.options.writeQueryLog(
+        query,
+        {
+          start: queryLogTimestamp(start),
+          end: queryLogTimestamp(end),
+          step: step / 1_000,
+        },
+        {
+          evalTotalTime,
+          execQueueTime,
+          execTotalTime: evalTotalTime + execQueueTime,
+          queryPreparationTime,
+          innerEvalTime,
+        },
+        options.queryLogContext,
+        undefined,
+        options.logQuery !== false,
+      );
       const releaseRangeResultUnits = prepared.transferQueryResultLease();
       if (options.onRangeResultLease) {
         try {
@@ -385,20 +583,33 @@ async evaluateRangeAsyncWithoutTracing(
       }
       return result;
     } catch (error) {
-      if (evaluationStartedAt !== undefined) {innerEvalTime = (performance.now() - evaluationStartedAt) / 1_000;}
-      else {queryPreparationTime = Math.max(0, (performance.now() - logStartedAt) / 1_000 - execQueueTime);}
+      if (evaluationStartedAt !== undefined) {
+        innerEvalTime = (performance.now() - evaluationStartedAt) / 1_000;
+      } else {
+        queryPreparationTime = Math.max(
+          0,
+          (performance.now() - logStartedAt) / 1_000 - execQueueTime,
+        );
+      }
       const evalTotalTime = queryPreparationTime + innerEvalTime;
-      this.runtime.options.writeQueryLog(query, {
-        start: queryLogTimestamp(start),
-        end: queryLogTimestamp(end),
-        step: step / 1_000,
-      }, {
-        evalTotalTime,
-        execQueueTime,
-        execTotalTime: evalTotalTime + execQueueTime,
-        queryPreparationTime,
-        innerEvalTime,
-      }, options.queryLogContext, error, options.logQuery !== false);
+      this.runtime.options.writeQueryLog(
+        query,
+        {
+          start: queryLogTimestamp(start),
+          end: queryLogTimestamp(end),
+          step: step / 1_000,
+        },
+        {
+          evalTotalTime,
+          execQueueTime,
+          execTotalTime: evalTotalTime + execQueueTime,
+          queryPreparationTime,
+          innerEvalTime,
+        },
+        options.queryLogContext,
+        error,
+        options.logQuery !== false,
+      );
       throw error;
     } finally {
       releasePreparedSamples?.();
@@ -406,8 +617,13 @@ async evaluateRangeAsyncWithoutTracing(
     }
   }
 
-cacheableRangeRateCalls(expression: Expression): readonly CallExpression[] {
-    const cachedRateFunctions = new Set(['rate', 'increase', 'irate', 'resets']);
+  cacheableRangeRateCalls(expression: Expression): readonly CallExpression[] {
+    const cachedRateFunctions = new Set([
+      'rate',
+      'increase',
+      'irate',
+      'resets',
+    ]);
     const candidates: CallExpression[] = [];
     const visit = (node: Expression): void => {
       switch (node.kind) {
@@ -424,16 +640,27 @@ cacheableRangeRateCalls(expression: Expression): readonly CallExpression[] {
           return;
         case 'aggregate':
           visit(node.expression);
-          if (node.parameter) {visit(node.parameter);}
+          if (node.parameter) {
+            visit(node.parameter);
+          }
           return;
         case 'call':
-          if (cachedRateFunctions.has(node.name) && node.arguments.length === 1) {
+          if (
+            cachedRateFunctions.has(node.name) &&
+            node.arguments.length === 1
+          ) {
             const selector = node.arguments[0];
-            if (selector?.kind === 'selector' && selector.rangeMs !== undefined && selector.rangeModifier === undefined) {
+            if (
+              selector?.kind === 'selector' &&
+              selector.rangeMs !== undefined &&
+              selector.rangeModifier === undefined
+            ) {
               candidates.push(node);
             }
           }
-          for (const argument of node.arguments) {visit(argument);}
+          for (const argument of node.arguments) {
+            visit(argument);
+          }
           return;
         case 'number':
         case 'string':

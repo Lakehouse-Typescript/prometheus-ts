@@ -1,7 +1,7 @@
 import type { QueryExecutionContext } from '../../storage/interfaces.js';
 import { sampleReadUnits, type Sample } from '../../model/sample.js';
 import {
-  PromQLQueryExecutionError,
+  PromQLQuerySampleLimitError,
   type PromQLQueryPreparationLimiter,
 } from './engine-query-context.js';
 
@@ -39,6 +39,9 @@ export class QueryPreparationResourceManager {
         'AbortError',
       );
     }
+    if (units > this.maxSamplesPerQuery - this.reservedQueryResultUnits) {
+      throw new PromQLQuerySampleLimitError();
+    }
     this.limiter.reserve(units);
     this.reservedQueryResultUnits += units;
   };
@@ -54,12 +57,7 @@ export class QueryPreparationResourceManager {
       );
     }
     if (units > this.maxSamplesPerQuery - this.preparedSampleUnits) {
-      throw new PromQLQueryExecutionError(
-        new RangeError(
-          `Query exceeded the configured sample limit of ` +
-            this.maxSamplesPerQuery,
-        ),
-      );
+      throw new PromQLQuerySampleLimitError();
     }
     this.reserveQueryUnits(units);
     this.preparedSampleUnits += units;

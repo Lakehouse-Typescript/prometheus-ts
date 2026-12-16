@@ -1,7 +1,7 @@
 import type { PromQLRangeEvaluationContext } from './engine-runtime.js';
 import type { Expression, PromQLValue, PromQLVectorSample } from '../ast.js';
 import type { Label } from '../../model/index.js';
-import type { Sample } from '../../model/sample.js';
+import { sampleReadUnits, type Sample } from '../../model/sample.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   hasDropMetricNameMarker,
@@ -36,7 +36,6 @@ import {
 import {
   PromQLSelectorRangeFastPathService,
 } from './engine-range-selector-fast-path.js';
-
 
 export class PromQLRangeOutputService {
   protected readonly rangeCacheSetup: PromQLRangeCacheSetupService;
@@ -85,6 +84,10 @@ export class PromQLRangeOutputService {
     if (value.kind === 'vector') {
       for (const sample of value.samples) {
         checkTimeout();
+        this.runtime.subqueries.reserveResultSamples(
+          context,
+          sampleReadUnits(sample),
+        );
         appendRangeSample(
           sample,
           timestamp,
@@ -97,6 +100,7 @@ export class PromQLRangeOutputService {
       return;
     }
     if (value.kind === 'scalar') {
+      this.runtime.subqueries.reserveResultSamples(context, 1);
       appendScalarSample(series, timestamp, value.value);
       this.runtime.subqueries.consumeSamples(context, 1);
       return;
@@ -108,6 +112,10 @@ export class PromQLRangeOutputService {
         const { start, end } = sampleRangeAtTimestamp(item.samples, timestamp);
         for (let sampleIndex = start; sampleIndex < end; sampleIndex += 1) {
           const sample = item.samples[sampleIndex]!;
+          this.runtime.subqueries.reserveResultSamples(
+            context,
+            sampleReadUnits(sample),
+          );
           appendRangeSample(
             sample as PromQLVectorSample,
             timestamp,
@@ -402,8 +410,8 @@ export class PromQLRangeOutputService {
       expression.kind === 'aggregate' &&
       expression.expression.kind === 'selector' &&
       expression.parameter === undefined &&
-        (await this.selectorAggregateFastPath
-          .appendDirectSelectorAggregateRangeCooperatively(
+      (await this.selectorAggregateFastPath
+        .appendDirectSelectorAggregateRangeCooperatively(
         expression,
         expression.expression,
         start,
@@ -479,6 +487,4 @@ export class PromQLRangeOutputService {
       reserveRangeResultUnits,
     );
   }
-
-
 }

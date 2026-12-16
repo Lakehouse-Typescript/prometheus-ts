@@ -41,7 +41,10 @@ const binaryPrecedence: Readonly<Record<string, number>> = {
   atan2: 6,
 };
 
-type DurationOperator = Extract<DurationExpression, { kind: 'binary' }>['operator'];
+type DurationOperator = Extract<
+  DurationExpression,
+  { kind: 'binary' }
+>['operator'];
 
 const durationPrecedence: Readonly<Record<DurationOperator, number>> = {
   '+': 1,
@@ -59,11 +62,17 @@ function quote(value: string): string {
 }
 
 export function formatPromQLNumber(value: number): string {
-  if (!Number.isFinite(value)) {return formatPrometheusFloat(value);}
-  if (Object.is(value, -0)) {return '-0';}
+  if (!Number.isFinite(value)) {
+    return formatPrometheusFloat(value);
+  }
+  if (Object.is(value, -0)) {
+    return '-0';
+  }
   const source = String(value);
   const exponentAt = source.search(/[eE]/u);
-  if (exponentAt < 0) {return source;}
+  if (exponentAt < 0) {
+    return source;
+  }
 
   const exponent = Number(source.slice(exponentAt + 1));
   const mantissa = source.slice(0, exponentAt);
@@ -73,21 +82,28 @@ export function formatPromQLNumber(value: number): string {
   const integerDigits = decimalAt < 0 ? unsigned.length : decimalAt;
   const digits = unsigned.replace('.', '');
   const decimalPosition = integerDigits + exponent;
-  const expanded = decimalPosition <= 0
-    ? `0.${'0'.repeat(-decimalPosition)}${digits}`
-    : `${digits}${'0'.repeat(decimalPosition - digits.length)}`;
+  const expanded =
+    decimalPosition <= 0
+      ? `0.${'0'.repeat(-decimalPosition)}${digits}`
+      : `${digits}${'0'.repeat(decimalPosition - digits.length)}`;
   return `${negative ? '-' : ''}${expanded}`;
 }
 
 export function formatPrometheusDuration(milliseconds: number): string {
-  if (!Number.isFinite(milliseconds)) {throw new RangeError('PromQL duration must be finite');}
+  if (!Number.isFinite(milliseconds)) {
+    throw new RangeError('PromQL duration must be finite');
+  }
   let remaining = Math.trunc(milliseconds);
-  if (remaining === 0) {return '0s';}
+  if (remaining === 0) {
+    return '0s';
+  }
   const sign = remaining < 0 ? '-' : '';
   remaining = Math.abs(remaining);
   const parts: string[] = [];
   const append = (unit: string, multiplier: number, exact = false): void => {
-    if (exact && remaining % multiplier !== 0) {return;}
+    if (exact && remaining % multiplier !== 0) {
+      return;
+    }
     const amount = Math.floor(remaining / multiplier);
     if (amount > 0) {
       parts.push(`${amount}${unit}`);
@@ -104,15 +120,21 @@ export function formatPrometheusDuration(milliseconds: number): string {
   return sign + parts.join('');
 }
 
-function labelRequiresQuoting(name: string, options: PromQLFormatOptions): boolean {
-  return options.allowUnquotedUTF8Names === true
-    ? !isUnquotedPromQLLabelName(name)
+function labelRequiresQuoting(
+  name: string,
+  options: PromQLFormatOptions,
+): boolean {
+  return options.allowUnquotedUTF8Names !== false
+    ? !isUnquotedPromQLLabelName(name, true)
     : !legacyLabelName.test(name);
 }
 
-function metricRequiresQuoting(name: string, options: PromQLFormatOptions): boolean {
-  return options.allowUnquotedUTF8Names === true
-    ? !isUnquotedPromQLMetricName(name)
+function metricRequiresQuoting(
+  name: string,
+  options: PromQLFormatOptions,
+): boolean {
+  return options.allowUnquotedUTF8Names !== false
+    ? !isUnquotedPromQLMetricName(name, true)
     : !legacyMetricName.test(name);
 }
 
@@ -120,53 +142,102 @@ function formatLabelName(name: string, options: PromQLFormatOptions): string {
   return labelRequiresQuoting(name, options) ? quote(name) : name;
 }
 
-function formatLabelList(labels: readonly string[], options: PromQLFormatOptions): string {
+function formatLabelList(
+  labels: readonly string[],
+  options: PromQLFormatOptions,
+): string {
   return labels.map((label) => formatLabelName(label, options)).join(', ');
 }
 
-function formatMatcher(matcher: LabelMatcher, options: PromQLFormatOptions): string {
-  return `${formatLabelName(matcher.name, options)}${matcher.operator}${quote(matcher.value)}`;
+function formatMatcher(
+  matcher: LabelMatcher,
+  options: PromQLFormatOptions,
+): string {
+  return (
+    `${formatLabelName(matcher.name, options)}` +
+    `${matcher.operator}` +
+    `${quote(matcher.value)}`
+  );
 }
 
-function formatSelectorCore(expression: SelectorExpression, options: PromQLFormatOptions): string {
+function formatSelectorCore(
+  expression: SelectorExpression,
+  options: PromQLFormatOptions,
+): string {
   const name = expression.name ?? '';
-  const validUnquotedName = name !== '' && !metricRequiresQuoting(name, options);
+  const validUnquotedName =
+    name !== '' && !metricRequiresQuoting(name, options);
   const matchers = [...expression.matchers];
   if (validUnquotedName) {
-    const nameMatcher = matchers.findIndex((matcher) => matcher.name === '__name__'
-      && matcher.operator === '=' && matcher.value === name);
-    if (nameMatcher >= 0) {matchers.splice(nameMatcher, 1);}
-  } else if (name !== '' && !matchers.some((matcher) => matcher.name === '__name__'
-    && matcher.operator === '=' && matcher.value === name)) {
+    const nameMatcher = matchers.findIndex(
+      (matcher) =>
+        matcher.name === '__name__' &&
+        matcher.operator === '=' &&
+        matcher.value === name,
+    );
+    if (nameMatcher >= 0) {
+      matchers.splice(nameMatcher, 1);
+    }
+  } else if (
+    name !== '' &&
+    !matchers.some(
+      (matcher) =>
+        matcher.name === '__name__' &&
+        matcher.operator === '=' &&
+        matcher.value === name,
+    )
+  ) {
     matchers.push({ name: '__name__', operator: '=', value: name });
   }
 
-  const formattedMatchers = matchers.map((matcher) => formatMatcher(matcher, options)).sort();
-  const selector = `${validUnquotedName ? name : ''}${formattedMatchers.length > 0 ? `{${formattedMatchers.join(',')}}` : ''}`;
+  const formattedMatchers = matchers
+    .map((matcher) => formatMatcher(matcher, options))
+    .sort();
+  const selector = `${validUnquotedName ? name : ''}${
+    formattedMatchers.length > 0 ? `{${formattedMatchers.join(',')}}` : ''
+  }`;
   return selector || '{}';
 }
 
 function formatAtModifier(modifier: AtModifier | undefined): string {
-  if (!modifier) {return '';}
-  if (modifier.kind !== 'timestamp') {return ` @ ${modifier.kind}()`;}
+  if (!modifier) {
+    return '';
+  }
+  if (modifier.kind !== 'timestamp') {
+    return ` @ ${modifier.kind}()`;
+  }
   return ` @ ${(modifier.timestampMs / 1_000).toFixed(3)}`;
 }
 
-function formatOffset(offsetMs: number, expression: DurationExpression | undefined): string {
-  if (expression) {return ` offset ${formatDurationExpression(expression)}`;}
-  if (offsetMs === 0) {return '';}
+function formatOffset(
+  offsetMs: number,
+  expression: DurationExpression | undefined,
+): string {
+  if (expression) {
+    return ` offset ${formatDurationExpression(expression)}`;
+  }
+  if (offsetMs === 0) {
+    return '';
+  }
   return offsetMs < 0
     ? ` offset -${formatPrometheusDuration(-offsetMs)}`
     : ` offset ${formatPrometheusDuration(offsetMs)}`;
 }
 
-function formatSelector(expression: SelectorExpression, options: PromQLFormatOptions): string {
+function formatSelector(
+  expression: SelectorExpression,
+  options: PromQLFormatOptions,
+): string {
   let output = formatSelectorCore(expression, options);
   if (expression.rangeMs !== undefined) {
-    output += `[${expression.rangeExpression
-      ? formatDurationExpression(expression.rangeExpression)
-      : formatPrometheusDuration(expression.rangeMs)}]`;
-    if (expression.rangeModifier) {output += ` ${expression.rangeModifier}`;}
+    output += `[${
+      expression.rangeExpression
+        ? formatDurationExpression(expression.rangeExpression)
+        : formatPrometheusDuration(expression.rangeMs)
+    }]`;
+    if (expression.rangeModifier) {
+      output += ` ${expression.rangeModifier}`;
+    }
   }
   output += formatAtModifier(expression.at);
   output += formatOffset(expression.offsetMs, expression.offsetExpression);
@@ -180,9 +251,15 @@ function durationNeedsParentheses(
 ): boolean {
   const current = durationPrecedence[expression.operator];
   const parent = durationPrecedence[parentOperator];
-  if (current < parent) {return true;}
-  if (current > parent) {return false;}
-  if (parentOperator === '^') {return side === 'left';}
+  if (current < parent) {
+    return true;
+  }
+  if (current > parent) {
+    return false;
+  }
+  if (parentOperator === '^') {
+    return side === 'left';
+  }
   return side === 'right';
 }
 
@@ -194,9 +271,10 @@ function formatDurationExpression(
   let output: string;
   switch (expression.kind) {
     case 'literal':
-      output = expression.durationLiteral === true
-        ? formatPrometheusDuration(Math.round(expression.seconds * 1_000))
-        : formatPromQLNumber(expression.seconds);
+      output =
+        expression.durationLiteral === true
+          ? formatPrometheusDuration(Math.round(expression.seconds * 1_000))
+          : formatPromQLNumber(expression.seconds);
       break;
     case 'unary': {
       const body = formatDurationExpression(expression.expression);
@@ -204,25 +282,50 @@ function formatDurationExpression(
       break;
     }
     case 'binary': {
-      const left = formatDurationExpression(expression.left, expression.operator, 'left');
-      const right = formatDurationExpression(expression.right, expression.operator, 'right');
+      const left = formatDurationExpression(
+        expression.left,
+        expression.operator,
+        'left',
+      );
+      const right = formatDurationExpression(
+        expression.right,
+        expression.operator,
+        'right',
+      );
       output = `${left} ${expression.operator} ${right}`;
-      if (parentOperator && durationNeedsParentheses(expression, parentOperator, side)) {
+      if (
+        parentOperator &&
+        durationNeedsParentheses(expression, parentOperator, side)
+      ) {
         output = `(${output})`;
       }
       break;
     }
     case 'function':
-      output = `${expression.name}(${expression.arguments.map((argument) => formatDurationExpression(argument)).join(', ')})`;
+      output =
+        `${expression.name}` +
+        '(' +
+        `${expression.arguments
+          .map((argument) => formatDurationExpression(argument))
+          .join(', ')}` +
+        ')';
       break;
   }
-  if (expression.wrapped && !output.startsWith('(')) {output = `(${output})`;}
+  if (expression.wrapped && !output.startsWith('(')) {
+    output = `(${output})`;
+  }
   return output;
 }
 
-function formatSubquery(expression: SubqueryExpression, options: PromQLFormatOptions): string {
+function formatSubquery(
+  expression: SubqueryExpression,
+  options: PromQLFormatOptions,
+): string {
   let body = formatExpression(expression.expression, options);
-  if (expression.expression.kind === 'binary' || expression.expression.kind === 'unary') {
+  if (
+    expression.expression.kind === 'binary' ||
+    expression.expression.kind === 'unary'
+  ) {
     body = `(${body})`;
   }
   const range = expression.rangeExpression
@@ -240,11 +343,25 @@ function formatSubquery(expression: SubqueryExpression, options: PromQLFormatOpt
   return body;
 }
 
-function formatVectorMatching(matching: VectorMatching | undefined, options: PromQLFormatOptions): string {
-  if (!matching) {return '';}
+function formatVectorMatching(
+  matching: VectorMatching | undefined,
+  options: PromQLFormatOptions,
+): string {
+  if (!matching) {
+    return '';
+  }
   let output = '';
-  if (matching.labels.length > 0 || matching.mode === 'on' || matching.cardinality !== undefined) {
-    output += ` ${matching.mode} (${formatLabelList(matching.labels, options)})`;
+  if (
+    matching.labels.length > 0 ||
+    matching.mode === 'on' ||
+    matching.cardinality !== undefined
+  ) {
+    output +=
+      ' ' +
+      `${matching.mode}` +
+      ' (' +
+      `${formatLabelList(matching.labels, options)}` +
+      ')';
   }
   if (matching.cardinality) {
     const group = matching.cardinality === 'many-to-one' ? 'left' : 'right';
@@ -255,18 +372,31 @@ function formatVectorMatching(matching: VectorMatching | undefined, options: Pro
   if (left !== undefined && right !== undefined && Object.is(left, right)) {
     output += ` fill (${formatPrometheusFloat(left)})`;
   } else {
-    if (left !== undefined) {output += ` fill_left (${formatPrometheusFloat(left)})`;}
-    if (right !== undefined) {output += ` fill_right (${formatPrometheusFloat(right)})`;}
+    if (left !== undefined) {
+      output += ` fill_left (${formatPrometheusFloat(left)})`;
+    }
+    if (right !== undefined) {
+      output += ` fill_right (${formatPrometheusFloat(right)})`;
+    }
   }
   return output;
 }
 
-function formatAggregate(expression: AggregateExpression, options: PromQLFormatOptions): string {
+function formatAggregate(
+  expression: AggregateExpression,
+  options: PromQLFormatOptions,
+): string {
   const grouping = expression.grouping
-    ? ` ${expression.grouping.mode} (${formatLabelList(expression.grouping.labels, options)})`
+    ? ' ' +
+      `${expression.grouping.mode}` +
+      ' (' +
+      `${formatLabelList(expression.grouping.labels, options)}` +
+      ')'
     : '';
   const args = expression.parameter
-    ? `${formatExpression(expression.parameter, options)}, ${formatExpression(expression.expression, options)}`
+    ? `${formatExpression(expression.parameter, options)}` +
+      ', ' +
+      `${formatExpression(expression.expression, options)}`
     : formatExpression(expression.expression, options);
   return `${expression.operator}${grouping} (${args})`;
 }
@@ -276,54 +406,99 @@ function childNeedsParentheses(
   parentOperator: string,
   side: 'left' | 'right',
 ): boolean {
-  if (child.kind !== 'binary') {return false;}
+  if (child.kind !== 'binary') {
+    return false;
+  }
   const childPrecedence = binaryPrecedence[child.operator] ?? 0;
   const parent = binaryPrecedence[parentOperator] ?? 0;
-  if (childPrecedence < parent) {return true;}
-  if (childPrecedence > parent) {return false;}
-  if (parentOperator === '^') {return side === 'left';}
+  if (childPrecedence < parent) {
+    return true;
+  }
+  if (childPrecedence > parent) {
+    return false;
+  }
+  if (parentOperator === '^') {
+    return side === 'left';
+  }
   return side === 'right';
 }
 
-function formatBinary(expression: BinaryExpression, options: PromQLFormatOptions): string {
+function formatBinary(
+  expression: BinaryExpression,
+  options: PromQLFormatOptions,
+): string {
   let left = formatExpression(expression.left, options);
   let right = formatExpression(expression.right, options);
-  if (childNeedsParentheses(expression.left, expression.operator, 'left')
-    || (expression.operator === '^' && expression.left.kind === 'unary')) {
+  if (
+    childNeedsParentheses(expression.left, expression.operator, 'left') ||
+    (expression.operator === '^' && expression.left.kind === 'unary')
+  ) {
     left = `(${left})`;
   }
-  if (childNeedsParentheses(expression.right, expression.operator, 'right')) {right = `(${right})`;}
+  if (childNeedsParentheses(expression.right, expression.operator, 'right')) {
+    right = `(${right})`;
+  }
   const bool = expression.bool ? ' bool' : '';
   const matching = formatVectorMatching(expression.vectorMatching, options);
   return `${left} ${expression.operator}${bool}${matching} ${right}`;
 }
 
-function formatUnary(expression: Extract<Expression, { kind: 'unary' }>, options: PromQLFormatOptions): string {
+function formatUnary(
+  expression: Extract<Expression, { kind: 'unary' }>,
+  options: PromQLFormatOptions,
+): string {
   const child = expression.expression;
   if (child.kind === 'number') {
-    if (Number.isNaN(child.value)) {return 'NaN';}
-    if (child.value === Infinity) {return expression.operator === '-' ? '-Inf' : '+Inf';}
+    if (Number.isNaN(child.value)) {
+      return 'NaN';
+    }
+    if (child.value === Infinity) {
+      return expression.operator === '-' ? '-Inf' : '+Inf';
+    }
   }
   let body = formatExpression(child, options);
-  if (child.kind === 'binary') {body = `(${body})`;}
+  if (child.kind === 'binary') {
+    body = `(${body})`;
+  }
   return `${expression.operator}${body}`;
 }
 
-function formatExpression(expression: Expression, options: PromQLFormatOptions): string {
+function formatExpression(
+  expression: Expression,
+  options: PromQLFormatOptions,
+): string {
   switch (expression.kind) {
-    case 'number': return formatPromQLNumber(expression.value);
-    case 'string': return quote(expression.value);
-    case 'selector': return formatSelector(expression, options);
-    case 'subquery': return formatSubquery(expression, options);
-    case 'unary': return formatUnary(expression, options);
-    case 'binary': return formatBinary(expression, options);
-    case 'aggregate': return formatAggregate(expression, options);
+    case 'number':
+      return formatPromQLNumber(expression.value);
+    case 'string':
+      return quote(expression.value);
+    case 'selector':
+      return formatSelector(expression, options);
+    case 'subquery':
+      return formatSubquery(expression, options);
+    case 'unary':
+      return formatUnary(expression, options);
+    case 'binary':
+      return formatBinary(expression, options);
+    case 'aggregate':
+      return formatAggregate(expression, options);
     case 'call':
-      return `${expression.name}(${expression.arguments.map((argument) => formatExpression(argument, options)).join(', ')})`;
+      return (
+        `${expression.name}` +
+        '(' +
+        `${expression.arguments
+          .map((argument) => formatExpression(argument, options))
+          .join(', ')}` +
+        ')'
+      );
   }
 }
 
-export function formatPromQL(query: string | Expression, options: PromQLFormatOptions = {}): string {
-  const expression = typeof query === 'string' ? parsePromQL(query, options) : query;
+export function formatPromQL(
+  query: string | Expression,
+  options: PromQLFormatOptions = {},
+): string {
+  const expression =
+    typeof query === 'string' ? parsePromQL(query, options) : query;
   return formatExpression(expression, options);
 }

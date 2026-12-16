@@ -1,6 +1,18 @@
-import { validateLabelName as validateModelLabelName, validateMetricName as validateModelMetricName } from '../model/labels.js';
-import { compilePrometheusRegex, matchesPrometheusRegex } from '../util/prometheus-regex.js';
-import type { AtModifier, DurationExpression, Expression, SelectorExpression, SubqueryExpression } from './ast.js';
+import {
+  validateLabelName as validateModelLabelName,
+  validateMetricName as validateModelMetricName,
+} from '../model/labels.js';
+import {
+  compilePrometheusRegex,
+  matchesPrometheusRegex,
+} from '../util/prometheus-regex.js';
+import type {
+  AtModifier,
+  DurationExpression,
+  Expression,
+  SelectorExpression,
+  SubqueryExpression,
+} from './ast.js';
 import {
   durationPrecedence,
   parsePromQLDuration,
@@ -24,15 +36,22 @@ export abstract class PromQLSelectorParser {
     this.tokens = tokenizePromQL(source, options);
   }
 
-  protected parseSelector(metricName?: string, allowEmptyMatchers = false): Expression {
+  protected parseSelector(
+    metricName?: string,
+    allowEmptyMatchers = false,
+  ): Expression {
     const selectorName = metricName ?? '';
     const matchers = this.parseSelectorMatchers(metricName);
-    if (metricName !== undefined) {this.validateMetricName(metricName, true);}
+    if (metricName !== undefined) {
+      this.validateMetricName(metricName, true);
+    }
     this.validateSelectorMatchers(matchers, metricName, allowEmptyMatchers);
     return this.parseSelectorRange(selectorName, matchers);
   }
 
-  private parseSelectorMatchers(metricName?: string): SelectorExpression['matchers'][number][] {
+  private parseSelectorMatchers(
+    metricName?: string,
+  ): SelectorExpression['matchers'][number][] {
     const matchers: SelectorExpression['matchers'][number][] = [];
     if (metricName !== undefined) {
       this.validateMetricName(metricName);
@@ -45,40 +64,68 @@ export abstract class PromQLSelectorParser {
     return matchers;
   }
 
-  private parseSelectorMatcherList(matchers: SelectorExpression['matchers'][number][]): void {
+  private parseSelectorMatcherList(
+    matchers: SelectorExpression['matchers'][number][],
+  ): void {
     let sawQuotedMetricName = false;
     while (this.current().value !== '}') {
       const nameToken = this.current();
       if (this.isQuotedMetricName(nameToken)) {
-        if (sawQuotedMetricName) {this.fail('A selector can only contain one quoted metric name');}
+        if (sawQuotedMetricName) {
+          this.fail('A selector can only contain one quoted metric name');
+        }
         this.validateMetricName(nameToken.value);
-        matchers.push({ name: '__name__', operator: '=', value: nameToken.value });
+        matchers.push({
+          name: '__name__',
+          operator: '=',
+          value: nameToken.value,
+        });
         sawQuotedMetricName = true;
         this.index += 1;
-        if (this.consumePunctuation(',')) {continue;}
-        if (this.current().value !== '}') {this.fail('Expected a comma or closing brace after a quoted metric name');}
+        if (this.consumePunctuation(',')) {
+          continue;
+        }
+        if (this.current().value !== '}') {
+          this.fail(
+            'Expected a comma or closing brace after a quoted metric name',
+          );
+        }
         break;
       }
       this.parseLabelMatcher(matchers);
-      if (!this.consumePunctuation(',')) {break;}
+      if (!this.consumePunctuation(',')) {
+        break;
+      }
     }
   }
 
   private isQuotedMetricName(token: Token): boolean {
-    return token.kind === 'string' && !['=', '!=', '=~', '!~'].includes(this.peek(1).value);
+    return (
+      token.kind === 'string' &&
+      !['=', '!=', '=~', '!~'].includes(this.peek(1).value)
+    );
   }
 
-  private parseLabelMatcher(matchers: SelectorExpression['matchers'][number][]): void {
+  private parseLabelMatcher(
+    matchers: SelectorExpression['matchers'][number][],
+  ): void {
     const nameToken = this.current();
-    if (nameToken.kind !== 'identifier' && nameToken.kind !== 'string') {this.fail('Expected a label name');}
+    if (nameToken.kind !== 'identifier' && nameToken.kind !== 'string') {
+      this.fail('Expected a label name');
+    }
     this.index += 1;
     const operatorToken = this.current();
-    if (operatorToken.kind !== 'operator' || !['=', '!=', '=~', '!~'].includes(operatorToken.value)) {
+    if (
+      operatorToken.kind !== 'operator' ||
+      !['=', '!=', '=~', '!~'].includes(operatorToken.value)
+    ) {
       this.fail('Expected a label matcher operator');
     }
     this.index += 1;
     const valueToken = this.current();
-    if (valueToken.kind !== 'string') {this.fail('Expected a quoted label value');}
+    if (valueToken.kind !== 'string') {
+      this.fail('Expected a quoted label value');
+    }
     this.index += 1;
     this.validateLabelName(nameToken.value, nameToken.kind === 'identifier');
     this.validateMatcherRegex(operatorToken.value, valueToken.value);
@@ -90,7 +137,9 @@ export abstract class PromQLSelectorParser {
   }
 
   private validateMatcherRegex(operator: string, value: string): void {
-    if (operator !== '=~' && operator !== '!~') {return;}
+    if (operator !== '=~' && operator !== '!~') {
+      return;
+    }
     try {
       compilePrometheusRegex(value);
     } catch (error) {
@@ -103,9 +152,18 @@ export abstract class PromQLSelectorParser {
     metricName: string | undefined,
     allowEmptyMatchers: boolean,
   ): void {
-    if (matchers.length === 0 && !allowEmptyMatchers) {this.fail('A selector needs a metric name or at least one label matcher');}
-    if (!allowEmptyMatchers && metricName === undefined && !matchers.some((matcher) => this.matchesEmpty(matcher) === false)) {
-      this.fail('A selector must include a matcher that does not match the empty string');
+    if (matchers.length === 0 && !allowEmptyMatchers) {
+      this.fail('A selector needs a metric name or at least one label matcher');
+    }
+    if (
+      !allowEmptyMatchers &&
+      metricName === undefined &&
+      !matchers.some((matcher) => this.matchesEmpty(matcher) === false)
+    ) {
+      this.fail(
+        'A selector must include a matcher that ' +
+          'does not match the empty string',
+      );
     }
   }
 
@@ -119,10 +177,19 @@ export abstract class PromQLSelectorParser {
       const parsedRange = this.parseDurationExpression();
       const staticRangeMs = staticDurationMilliseconds(parsedRange);
       rangeMs = staticRangeMs ?? 0;
-      if (staticRangeMs === undefined) {rangeExpression = parsedRange;}
-      if (staticRangeMs !== undefined && staticRangeMs <= 0) {this.fail('A range selector range must be greater than zero');}
+      if (staticRangeMs === undefined) {
+        rangeExpression = parsedRange;
+      }
+      if (staticRangeMs !== undefined && staticRangeMs <= 0) {
+        this.fail('A range selector range must be greater than zero');
+      }
       if (this.consumePunctuation(':')) {
-        return this.parseSelectorSubquery(selectorName, matchers, parsedRange, staticRangeMs);
+        return this.parseSelectorSubquery(
+          selectorName,
+          matchers,
+          parsedRange,
+          staticRangeMs,
+        );
       }
       this.expectPunctuation(']');
     }
@@ -154,18 +221,30 @@ export abstract class PromQLSelectorParser {
     }
     return {
       kind: 'subquery',
-      expression: { kind: 'selector', name: selectorName, matchers, offsetMs: 0 },
+      expression: {
+        kind: 'selector',
+        name: selectorName,
+        matchers,
+        offsetMs: 0,
+      },
       rangeMs: staticRangeMs ?? 0,
       ...(staticRangeMs === undefined ? { rangeExpression } : {}),
       ...(stepMs === undefined ? {} : { stepMs }),
-      ...(stepExpression === undefined || staticDurationMilliseconds(stepExpression) !== undefined
-        ? {} : { stepExpression }),
+      ...(stepExpression === undefined ||
+      staticDurationMilliseconds(stepExpression) !== undefined
+        ? {}
+        : { stepExpression }),
       ...modifiers,
     };
   }
 
-  private parseSubqueryStep(): { stepExpression?: DurationExpression; stepMs?: number } {
-    if (this.current().kind === 'punctuation' && this.current().value === ']') {return {};}
+  private parseSubqueryStep(): {
+    stepExpression?: DurationExpression;
+    stepMs?: number;
+  } {
+    if (this.current().kind === 'punctuation' && this.current().value === ']') {
+      return {};
+    }
     const stepExpression = this.parseDurationExpression();
     const staticStepMs = staticDurationMilliseconds(stepExpression);
     const stepMs = staticStepMs ?? 0;
@@ -187,19 +266,34 @@ export abstract class PromQLSelectorParser {
     let at: AtModifier | undefined;
     let rangeModifier: 'anchored' | 'smoothed' | undefined;
     while (true) {
-      if (this.current().kind === 'identifier' && this.current().value.toLowerCase() === 'offset') {
-        if (hasOffset) {this.fail('A selector can only have one offset modifier');}
+      if (
+        this.current().kind === 'identifier' &&
+        this.current().value.toLowerCase() === 'offset'
+      ) {
+        if (hasOffset) {
+          this.fail('A selector can only have one offset modifier');
+        }
         const parsedOffset = this.parseOffset();
         offsetMs = parsedOffset.offsetMs;
         offsetExpression = parsedOffset.offsetExpression;
         hasOffset = true;
-      } else if (this.current().kind === 'punctuation' && this.current().value === '@') {
-        if (at) {this.fail('A selector can only have one @ modifier');}
+      } else if (
+        this.current().kind === 'punctuation' &&
+        this.current().value === '@'
+      ) {
+        if (at) {
+          this.fail('A selector can only have one @ modifier');
+        }
         at = this.parseAtModifier();
-      } else if (this.current().kind === 'identifier'
-        && ['anchored', 'smoothed'].includes(this.current().value.toLowerCase())) {
-        if (rangeModifier !== undefined) {this.fail('A selector can only have one extended range modifier');}
-        rangeModifier = this.current().value.toLowerCase() as 'anchored' | 'smoothed';
+      } else if (
+        this.current().kind === 'identifier' &&
+        ['anchored', 'smoothed'].includes(this.current().value.toLowerCase())
+      ) {
+        if (rangeModifier !== undefined) {
+          this.fail('A selector can only have one extended range modifier');
+        }
+        rangeModifier = this.current().value.toLowerCase() as
+          'anchored' | 'smoothed';
         this.index += 1;
       } else {
         break;
@@ -216,7 +310,10 @@ export abstract class PromQLSelectorParser {
   protected parseAtModifier(): AtModifier {
     this.expectPunctuation('@');
     const atKeyword = this.current().value.toLowerCase();
-    if (this.current().kind === 'identifier' && (atKeyword === 'start' || atKeyword === 'end')) {
+    if (
+      this.current().kind === 'identifier' &&
+      (atKeyword === 'start' || atKeyword === 'end')
+    ) {
       const kind = atKeyword as 'start' | 'end';
       this.index += 1;
       this.expectPunctuation('(');
@@ -224,17 +321,30 @@ export abstract class PromQLSelectorParser {
       return { kind };
     }
     let sign = 1;
-    if (this.consumeOperator('-')) {sign = -1;}
-    else {this.consumeOperator('+');}
+    if (this.consumeOperator('-')) {
+      sign = -1;
+    } else {
+      this.consumeOperator('+');
+    }
     const value = this.current();
-    if (value.kind !== 'number') {this.fail('Expected a timestamp, start(), or end() after @');}
-    const timestampMs = Math.round(sign * parsePromQLNumber(value.value) * 1_000);
-    if (!Number.isSafeInteger(timestampMs)) {this.fail('The @ timestamp must be a safe millisecond integer');}
+    if (value.kind !== 'number' && value.kind !== 'duration') {
+      this.fail('Expected a timestamp, start(), or end() after @');
+    }
+    const timestampMs =
+      value.kind === 'duration'
+        ? sign * parsePromQLDuration(value.value)
+        : Math.round(sign * parsePromQLNumber(value.value) * 1_000);
+    if (!Number.isSafeInteger(timestampMs)) {
+      this.fail('The @ timestamp must be a safe millisecond integer');
+    }
     this.index += 1;
     return { kind: 'timestamp', timestampMs };
   }
 
-  protected parseOffset(): { offsetMs: number; offsetExpression?: DurationExpression } {
+  protected parseOffset(): {
+    offsetMs: number;
+    offsetExpression?: DurationExpression;
+  } {
     this.index += 1; // parseSelectorModifiers matched the offset keyword.
     let expression: DurationExpression;
     if (this.consumePunctuation('(')) {
@@ -242,10 +352,15 @@ export abstract class PromQLSelectorParser {
       this.expectPunctuation(')');
     } else {
       let sign: '+' | '-' | undefined;
-      if (this.consumeOperator('-')) {sign = '-';}
-      else if (this.consumeOperator('+')) {sign = '+';}
+      if (this.consumeOperator('-')) {
+        sign = '-';
+      } else if (this.consumeOperator('+')) {
+        sign = '+';
+      }
       expression = this.parseDurationPrimary();
-      if (sign) {expression = { kind: 'unary', operator: sign, expression };}
+      if (sign) {
+        expression = { kind: 'unary', operator: sign, expression };
+      }
     }
     const milliseconds = staticDurationMilliseconds(expression);
     return milliseconds === undefined
@@ -259,7 +374,9 @@ export abstract class PromQLSelectorParser {
       const token = this.current();
       const operator = token.kind === 'operator' ? token.value : '';
       const rank = durationPrecedence[operator];
-      if (rank === undefined || rank < minimumPrecedence) {break;}
+      if (rank === undefined || rank < minimumPrecedence) {
+        break;
+      }
       this.index += 1;
       const nextMinimum = operator === '^' ? rank : rank + 1;
       const right = this.parseDurationExpression(nextMinimum);
@@ -275,10 +392,18 @@ export abstract class PromQLSelectorParser {
 
   protected parseDurationUnary(): DurationExpression {
     if (this.consumeOperator('-')) {
-      return { kind: 'unary', operator: '-', expression: this.parseDurationExpression(durationPrecedence['^']!) };
+      return {
+        kind: 'unary',
+        operator: '-',
+        expression: this.parseDurationExpression(durationPrecedence['^']!),
+      };
     }
     if (this.consumeOperator('+')) {
-      return { kind: 'unary', operator: '+', expression: this.parseDurationExpression(durationPrecedence['^']!) };
+      return {
+        kind: 'unary',
+        operator: '+',
+        expression: this.parseDurationExpression(durationPrecedence['^']!),
+      };
     }
     return this.parseDurationPrimary();
   }
@@ -287,12 +412,18 @@ export abstract class PromQLSelectorParser {
     const token = this.current();
     if (token.kind === 'duration') {
       this.index += 1;
-      return { kind: 'literal', seconds: parsePromQLDuration(token.value) / 1_000, durationLiteral: true };
+      return {
+        kind: 'literal',
+        seconds: parsePromQLDuration(token.value) / 1_000,
+        durationLiteral: true,
+      };
     }
     if (token.kind === 'number') {
       this.index += 1;
       const seconds = parsePromQLNumber(token.value);
-      if (!Number.isFinite(seconds)) {this.fail('A duration number must be finite');}
+      if (!Number.isFinite(seconds)) {
+        this.fail('A duration number must be finite');
+      }
       return { kind: 'literal', seconds, durationLiteral: false };
     }
     if (token.kind === 'punctuation' && token.value === '(') {
@@ -305,9 +436,11 @@ export abstract class PromQLSelectorParser {
       return { ...expression, wrapped: true };
     }
     const durationFunctionName = token.value.toLowerCase();
-    if (token.kind === 'identifier'
-      && ['step', 'range', 'min_of', 'max_of'].includes(durationFunctionName)
-      && this.tokens[this.index + 1]?.value === '(') {
+    if (
+      token.kind === 'identifier' &&
+      ['step', 'range', 'min_of', 'max_of'].includes(durationFunctionName) &&
+      this.tokens[this.index + 1]?.value === '('
+    ) {
       this.index += 1;
       this.expectPunctuation('(');
       const args: DurationExpression[] = [];
@@ -318,7 +451,10 @@ export abstract class PromQLSelectorParser {
         }
       }
       this.expectPunctuation(')');
-      const expected = durationFunctionName === 'min_of' || durationFunctionName === 'max_of' ? 2 : 0;
+      const expected =
+        durationFunctionName === 'min_of' || durationFunctionName === 'max_of'
+          ? 2
+          : 0;
       if (args.length !== expected) {
         this.fail(`${token.value} expects ${expected} duration arguments`);
       }
@@ -328,7 +464,9 @@ export abstract class PromQLSelectorParser {
         arguments: args,
       };
     }
-    this.fail(`Expected a duration value, found ${JSON.stringify(token.value)}`);
+    this.fail(
+      `Expected a duration value, found ${JSON.stringify(token.value)}`,
+    );
   }
 
   protected parseLabelList(): readonly string[] {
@@ -336,14 +474,23 @@ export abstract class PromQLSelectorParser {
     const labels: string[] = [];
     if (this.current().value !== ')') {
       const first = this.current();
-      if (first.kind !== 'identifier' && first.kind !== 'string') {this.fail('Expected a grouping label');}
+      if (first.kind !== 'identifier' && first.kind !== 'string') {
+        this.fail('Expected a grouping label');
+      }
       this.validateLabelName(first.value, first.kind === 'identifier');
       labels.push(first.value);
       this.index += 1;
       while (this.consumePunctuation(',')) {
-        if (this.current().kind === 'punctuation' && this.current().value === ')') {break;}
+        if (
+          this.current().kind === 'punctuation' &&
+          this.current().value === ')'
+        ) {
+          break;
+        }
         const label = this.current();
-        if (label.kind !== 'identifier' && label.kind !== 'string') {this.fail('Expected a grouping label');}
+        if (label.kind !== 'identifier' && label.kind !== 'string') {
+          this.fail('Expected a grouping label');
+        }
         this.validateLabelName(label.value, label.kind === 'identifier');
         labels.push(label.value);
         this.index += 1;
@@ -353,21 +500,27 @@ export abstract class PromQLSelectorParser {
     return labels;
   }
 
-  protected matchesEmpty(matcher: SelectorExpression['matchers'][number]): boolean {
+  protected matchesEmpty(
+    matcher: SelectorExpression['matchers'][number],
+  ): boolean {
     switch (matcher.operator) {
-      case '=': return matcher.value === '';
-      case '!=': return matcher.value !== '';
-      case '=~': return matchesPrometheusRegex(matcher.value, '');
-      case '!~': return !matchesPrometheusRegex(matcher.value, '');
+      case '=':
+        return matcher.value === '';
+      case '!=':
+        return matcher.value !== '';
+      case '=~':
+        return matchesPrometheusRegex(matcher.value, '');
+      case '!~':
+        return !matchesPrometheusRegex(matcher.value, '');
     }
   }
 
   protected validateMetricName(name: string, unquoted = false): void {
     if (
-      unquoted
-      && !isUnquotedPromQLMetricName(
+      unquoted &&
+      !isUnquotedPromQLMetricName(
         name,
-        this.options.allowUnquotedUTF8Names ?? false,
+        this.options.allowUnquotedUTF8Names ?? true,
       )
     ) {
       this.fail(`Invalid unquoted metric name: ${JSON.stringify(name)}`);
@@ -381,10 +534,10 @@ export abstract class PromQLSelectorParser {
 
   protected validateLabelName(name: string, unquoted: boolean): void {
     if (
-      unquoted
-      && !isUnquotedPromQLLabelName(
+      unquoted &&
+      !isUnquotedPromQLLabelName(
         name,
-        this.options.allowUnquotedUTF8Names ?? false,
+        this.options.allowUnquotedUTF8Names ?? true,
       )
     ) {
       this.fail(`Invalid unquoted label name: ${JSON.stringify(name)}`);
@@ -405,26 +558,37 @@ export abstract class PromQLSelectorParser {
   }
 
   protected expectPunctuation(value: string): void {
-    if (!this.consumePunctuation(value)) {this.fail(`Expected ${JSON.stringify(value)}`);}
+    if (!this.consumePunctuation(value)) {
+      this.fail(`Expected ${JSON.stringify(value)}`);
+    }
   }
 
   protected consumePunctuation(value: string): boolean {
-    if (this.current().kind !== 'punctuation' || this.current().value !== value) {return false;}
+    if (
+      this.current().kind !== 'punctuation' ||
+      this.current().value !== value
+    ) {
+      return false;
+    }
     this.index += 1;
     return true;
   }
 
   protected consumeOperator(value: string): boolean {
-    if (this.current().kind !== 'operator' || this.current().value !== value) {return false;}
+    if (this.current().kind !== 'operator' || this.current().value !== value) {
+      return false;
+    }
     this.index += 1;
     return true;
   }
 
   protected consumeIdentifier(value: string): boolean {
     if (
-      this.current().kind !== 'identifier'
-      || this.current().value.toLowerCase() !== value.toLowerCase()
-    ) {return false;}
+      this.current().kind !== 'identifier' ||
+      this.current().value.toLowerCase() !== value.toLowerCase()
+    ) {
+      return false;
+    }
     this.index += 1;
     return true;
   }

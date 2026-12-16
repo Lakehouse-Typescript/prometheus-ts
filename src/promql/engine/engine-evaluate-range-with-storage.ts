@@ -16,12 +16,24 @@ import type { RangeSeriesMap } from './engine-range-storage-common.js';
 import { PromQLRangeOutputService } from './engine-range-output-service.js';
 
 function validateRangeBounds(start: number, end: number, step: number): void {
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
-    throw new RangeError('Range query requires safe timestamps with start <= end');
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start > end
+  ) {
+    throw new RangeError(
+      'Range query requires safe timestamps with start <= end',
+    );
   }
-  if (!Number.isSafeInteger(step) || step <= 0) {throw new RangeError('Range query step must be a positive millisecond integer');}
+  if (!Number.isSafeInteger(step) || step <= 0) {
+    throw new RangeError(
+      'Range query step must be a positive millisecond integer',
+    );
+  }
   const stepCount = Math.floor((end - start) / step);
-  if (stepCount > 11_000) {throw new RangeError('Range query exceeds the 11000 step limit');}
+  if (stepCount > 11_000) {
+    throw new RangeError('Range query exceeds the 11000 step limit');
+  }
 }
 
 export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
@@ -60,6 +72,7 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
     tracker: PromQLQueryCostTracker | undefined,
     options: PromQLQueryEvaluationOptions,
   ): void {
+    this.runtime.subqueries.releaseSubquerySamples(context);
     tracker?.setPeakSamples(context.budget.peakSamples);
     if (!tracker) {
       return;

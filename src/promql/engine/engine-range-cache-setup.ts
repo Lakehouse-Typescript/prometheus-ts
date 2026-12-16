@@ -51,7 +51,13 @@ export class PromQLRangeCacheSetupService {
       ...(options.onAnnotation === undefined
         ? {}
         : { onAnnotation: options.onAnnotation }),
-      budget: { samples: 0, peakSamples: 0, subqueryEvaluations: 0 },
+      budget: {
+        samples: 0,
+        peakSamples: 0,
+        subqueryEvaluations: 0,
+        subquerySamples: 0,
+        resultSamples: 0,
+      },
       rangeEvaluation: tracker === undefined ? {} : { costTracker: tracker },
     };
     return { context, tracker };
