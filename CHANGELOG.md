@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Adds benchmark suites for PromQL compatibility and TSDB ingestion.
+- Improves query evaluation and block storage with cooperative processing and
+  more efficient indexed-series access.
+- Bounds remote-write memory use and compacts queued requests while preserving
+  durable retry behavior.
+- Improves remote-read, OTLP, histogram, and WAL error handling.
+- Adds configuration and operational guidance for the new capabilities.
+
 ## 0.2.0 — 2026-12-12
 
 - Expands PromQL support with UTF-8 and dotted names, extended selectors,

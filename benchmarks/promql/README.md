@@ -1,11 +1,10 @@
 # PromQL performance comparison
 
 This benchmark compares the TypeScript query engine with the upstream Prometheus
-Go query engine from `v3.16.0`
-(`e2e28adeee2c5883d000fc82aca6008cfbf7e96d`). Its workloads cover instant
-selectors, label matchers, range functions, aggregations, label functions,
-vector joins, and classic histogram queries. They follow Prometheus query
-benchmark categories.
+Go query engine from `v3.16.0` (`e2e28adeee2c5883d000fc82aca6008cfbf7e96d`). Its
+workloads cover instant selectors, label matchers, range functions,
+aggregations, label functions, vector joins, and classic histogram queries. They
+follow Prometheus query benchmark categories.
 
 Both engines receive the same deterministic fixture: 3,900 series with 241
 samples per series, 15-second spacing, 300 instances, API and worker jobs, route
@@ -37,3 +36,39 @@ TypeScript runner uses the asynchronous prepared query API used by server
 requests; the Go runner creates and executes a standard engine query for each
 request. Both runtimes use a matching fixture, and the output includes
 per-workload latencies for focused profiling.
+
+## Upstream compatibility suite
+
+Run the pinned Prometheus v3.16.0 query fixtures with
+
+```sh
+npm run test:promql-upstream
+```
+
+The runner downloads fixtures from the upstream repository and verifies each
+SHA-256 checksum against `upstream-manifest.json`. It reuses verified files in
+the system temporary directory. Set `PROMQL_UPSTREAM_DIR` to a directory of
+verified fixtures for an offline run.
+
+The CI gate compares failures with `upstream-baseline.json`. The baseline
+records known compatibility differences by fixture line and failure fingerprint.
+New or changed failures fail the gate. Resolved entries are reported so they can
+be removed. Set `PROMQL_UPSTREAM_STRICT=1` to require every case to pass.
+`PROMQL_UPSTREAM_FILTER` selects fixture filenames and `PROMQL_UPSTREAM_REPORT`
+writes the full failure report as JSON.
+
+The runner covers instant and range results, expected failures, ordering,
+annotations and native histogram values. The fixture adapter supplies in-memory
+storage and converts classic histogram fixtures to native buckets.
+
+## HTTP query latency
+
+Run the local HTTP comparison with
+
+```sh
+node --import tsx benchmarks/promql/run-http.ts
+```
+
+The benchmark seeds 1,000 series with 60 samples each, warms both paths and
+reports median latency over nine trials. HTTP measurements include response
+serialization and local network transport.

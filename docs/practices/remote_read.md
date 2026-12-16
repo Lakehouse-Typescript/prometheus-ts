@@ -54,6 +54,9 @@ with local samples by labels and timestamp. Local samples take precedence
 for duplicate timestamps. The PromQL deadline also cancels outstanding
 remote requests.
 
+A query uses every selected endpoint and returns after those requests succeed.
+If an endpoint fails, the query reports that failure and stops sibling requests.
+
 Check `/metrics` for remote endpoint and query counts, returned series and
 samples, request duration, and failures.
 Remote Read responses support up to 100,000 time series and 1,000,000 samples,

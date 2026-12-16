@@ -17,10 +17,10 @@ Set your exporter's metrics endpoint to
 `http/json`. For SDKs that support environment variables, pick the URL that
 matches the variable you set.
 
-| Variable | URL for a local receiver |
-| --- | --- |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | `http://127.0.0.1:9090/api/v1/otlp/v1/metrics` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://127.0.0.1:9090/api/v1/otlp` when the SDK appends `/v1/metrics` automatically |
+- **`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`**.
+  `http://127.0.0.1:9090/api/v1/otlp/v1/metrics`
+- **`OTEL_EXPORTER_OTLP_ENDPOINT`**. `http://127.0.0.1:9090/api/v1/otlp` when
+  the SDK appends `/v1/metrics` automatically
 
 The receiver accepts gzip-compressed requests. It responds in the request's
 encoding and reports rejected data point counts in partial-success responses.
@@ -40,26 +40,44 @@ otlp:
   label_name_preserve_multiple_underscores: true
 ```
 
-`UnderscoreEscapingWithSuffixes` is the default. It normalizes metric and label names for Prometheus and appends unit and metric-type suffixes where appropriate. `UnderscoreEscapingWithoutSuffixes`, `NoUTF8EscapingWithSuffixes`, and `NoTranslation` provide alternative naming behavior.
+`UnderscoreEscapingWithSuffixes` is the default. It normalizes metric and label
+names for Prometheus and appends unit and metric-type suffixes where
+appropriate. `UnderscoreEscapingWithoutSuffixes`, `NoUTF8EscapingWithSuffixes`,
+and `NoTranslation` provide alternative naming behavior.
 
-By default, resource attributes are represented in `target_info`; `service.name`, `service.namespace`, and `service.instance.id` also identify `job` and `instance`. Promote selected attributes into each metric's labels with `promote_resource_attributes`. Set `promote_all_resource_attributes: true` to promote every resource attribute, and use `ignore_resource_attributes` to keep selected attributes in `target_info`. These two options work together. Set `keep_identifying_resource_attributes: true` to retain the identifying service attributes in `target_info` as well.
+By default, resource attributes are represented in `target_info`;
+`service.name`, `service.namespace`, and `service.instance.id` also identify
+`job` and `instance`. Promote selected attributes into each metric's labels with
+`promote_resource_attributes`. Set `promote_all_resource_attributes: true` to
+promote every resource attribute, and use `ignore_resource_attributes` to keep
+selected attributes in `target_info`. These two options work together. Set
+`keep_identifying_resource_attributes: true` to retain the identifying service
+attributes in `target_info` as well.
 
-Set `promote_scope_metadata: true` to attach instrumentation scope name, version, schema URL, and attributes as `otel_scope_*` labels. The default label sanitization makes names compatible with common Prometheus label conventions while preserving repeated underscores.
+Set `promote_scope_metadata: true` to attach instrumentation scope name,
+version, schema URL, and attributes as `otel_scope_*` labels. The default label
+sanitization makes names compatible with common Prometheus label conventions
+while preserving repeated underscores.
 
 ## Metrics and temporality
 
-The receiver translates gauges and sums into float samples, histograms into classic histogram series by default, exponential histograms into Prometheus native histograms, and summaries into `_sum`, `_count`, and quantile series. Metric descriptions and units are retained as metadata. Exemplars preserve trace and span identifiers and filtered attributes.
+The receiver translates gauges and sums into float samples, histograms into
+classic histogram series by default, exponential histograms into Prometheus
+native histograms, and summaries into `_sum`, `_count`, and quantile series.
+Metric descriptions and units are retained as metadata. Exemplars preserve trace
+and span identifiers and filtered attributes.
 
 OTLP cumulative sums and histograms are accepted by default. For delta
 temporality, choose one mode per process:
 
-| Feature | How to query the result |
-| --- | --- |
-| `otlp-native-delta-ingestion` | Use `sum_over_time(delta_metric[range])` to add the received deltas. Divide by the window duration in seconds for a per-second value. |
-| `otlp-deltatocumulative` | Use cumulative functions such as `rate()` and `increase()` on the converted stream. |
+- **`otlp-native-delta-ingestion`**. Use `sum_over_time(delta_metric[range])` to
+  add the received deltas. Divide by the window duration in seconds for a
+  per-second value.
+- **`otlp-deltatocumulative`**. Use cumulative functions such as `rate()` and
+  `increase()` on the converted stream.
 
-Native delta ingestion stores each delta directly and marks its metric
-metadata type as `unknown`.
+Native delta ingestion stores each delta directly and marks its metric metadata
+type as `unknown`.
 
 ```sh
 node dist/cli.js --config.file=prometheus.yml \
@@ -70,7 +88,8 @@ node dist/cli.js --config.file=prometheus.yml \
 Enable `st-storage` to retain OTLP start timestamps with samples. Enable
 `use-start-timestamps` to use those timestamps in supported PromQL functions.
 
-Enable stateful delta conversion when you want delta temporality converted into cumulative series:
+Enable stateful delta conversion when you want delta temporality converted into
+cumulative series:
 
 ```sh
 node dist/cli.js --config.file=prometheus.yml \
@@ -83,11 +102,12 @@ exponential histograms. It tracks contiguous intervals per resource, scope,
 metric, and data point attributes. Set `convert_histograms_to_nhcb: true` to
 store classic histograms as native histograms with custom bucket boundaries.
 
-The receiver accepts requests up to 64 MiB by default, including after gzip
+The receiver accepts requests up to 8 MiB by default, including after gzip
 decompression. Set `--web.otlp.max-request-bytes` to choose another byte
-ceiling. Request, error, accepted datapoint, rejected datapoint, and cumulative
-request-duration metrics are exposed at `/metrics` as
-`prometheus_otlp_receiver_*` series.
+ceiling. Up to two requests are processed concurrently; configure this with
+`--web.otlp.max-concurrent-requests`. Request, error, accepted datapoint,
+rejected datapoint, and cumulative request-duration metrics are exposed at
+`/metrics` as `prometheus_otlp_receiver_*` series.
 
 ## Protocol references
 

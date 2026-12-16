@@ -45,6 +45,7 @@ A result of `1` means the scrape succeeded. See
 
 ## Guides
 
+- [Changelog](CHANGELOG.md)
 - [Server configuration](docs/configuration.md) and [service discovery](docs/discovery.md)
 - [HTTP and TypeScript APIs](docs/api.md)
 - [Recording and alerting rules](docs/rules.md)
