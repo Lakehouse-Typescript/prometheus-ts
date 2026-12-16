@@ -1,6 +1,6 @@
 {
   "name": "prometheus-ts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A TypeScript monitoring server for Node.js with PromQL, service discovery, alerting, and durable local time-series storage.",
   "repository": {
     "type": "git",
@@ -117,6 +117,8 @@
     "prepack": "npm run build",
     "pretest": "node scripts/install-provider-test-dependencies.mjs",
     "test": "vitest run",
+    "test:promql-upstream": "tsx benchmarks/promql/run-upstream.ts",
+    "bench:ingest": "node --expose-gc --import tsx benchmarks/ingest/run.ts",
     "precoverage": "node scripts/install-provider-test-dependencies.mjs",
     "coverage": "vitest run --coverage --testTimeout=120000",
     "start": "node dist/main.js"

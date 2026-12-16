@@ -6,7 +6,9 @@ import ts from 'typescript-compiler-api';
 
 const maxLength = 80;
 const verbatim = new Set([
-  'package-lock.json', 'benchmarks/go/go.sum', 'benchmarks/rust/Cargo.lock',
+  'package-lock.json',
+  'benchmarks/go/go.sum',
+  'benchmarks/rust/Cargo.lock',
 ]);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -18,17 +20,24 @@ const pathspec = [
   ...ignorePatterns.map((pattern) => `:(exclude,glob)${pattern}`),
 ];
 const baseSha = process.env.LINE_LENGTH_BASE_SHA;
-const diffRange = baseSha && !/^0+$/u.test(baseSha)
-  ? `${baseSha}...HEAD`
-  : process.env.GITHUB_ACTIONS === 'true'
-    ? 'HEAD^..HEAD'
-    : 'HEAD';
-const diff = execFileSync('git', [
-  'diff', diffRange, '--unified=0', '--no-color', '--', ...pathspec,
-], { cwd: root, encoding: 'utf8' });
-const untracked = execFileSync('git', [
-  'ls-files', '--others', '--exclude-standard', '-z', '--', ...pathspec,
-], { cwd: root, encoding: 'utf8' });
+let diffRange = process.env.GITHUB_ACTIONS === 'true' ? 'HEAD^..HEAD' : 'HEAD';
+if (baseSha && !/^0+$/u.test(baseSha)) {
+  diffRange = `${baseSha}...HEAD`;
+}
+const diff = execFileSync(
+  'git',
+  ['diff', diffRange, '--unified=0', '--no-color', '--', ...pathspec],
+  {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  },
+);
+const untracked = execFileSync(
+  'git',
+  ['ls-files', '--others', '--exclude-standard', '-z', '--', ...pathspec],
+  { cwd: root, encoding: 'utf8' },
+);
 const changedLines = new Map();
 let currentFile;
 let currentLine = 0;
@@ -115,7 +124,9 @@ function checkFile(name, selectedLines) {
   const indices = selectedLines ?? lines.keys();
   for (const index of indices) {
     const line = lines[index];
-    if (line === undefined) {continue;}
+    if (line === undefined) {
+      continue;
+    }
     const length = Array.from(line).length;
     if (length > maxLength) {
       const code = withoutTitles(line, titles.get(index));
@@ -131,8 +142,12 @@ function checkFile(name, selectedLines) {
 }
 
 for (const [name, indices] of changedLines) {
-  if (!verbatim.has(name)) {checkFile(name, indices);}
+  if (!verbatim.has(name)) {
+    checkFile(name, indices);
+  }
 }
 for (const name of untracked.split('\0').filter(Boolean).sort()) {
-  if (!changedLines.has(name) && !verbatim.has(name)) {checkFile(name);}
+  if (!changedLines.has(name) && !verbatim.has(name)) {
+    checkFile(name);
+  }
 }
