@@ -27,6 +27,7 @@ import {
   nativeHistogramNumberOfBuckets,
   normalizeLabels,
   reduceNativeHistogramResolution,
+  replaceLabel,
   sampleReadUnits,
   samplesEqual,
   validateLabelName,
@@ -86,6 +87,17 @@ describe('labels', () => {
     expect(() => validateMetricName('\u0000')).not.toThrow();
   });
 
+  test('validates label values and preserves special label names', () => {
+    const invalid = [{ name: 'job', value: '\ud800' }];
+    expect(() => validateLabelNames(invalid)).toThrow('Invalid value');
+    expect(() => normalizeLabels(invalid)).toThrow('Invalid value');
+    expect(() => replaceLabel([], 'job', '\udc00')).toThrow('Invalid value');
+    const labels = normalizeLabels([{ name: '__proto__', value: 'example' }]);
+    const object = labelsToObject(labels);
+    expect(Object.hasOwn(object, '__proto__')).toBe(true);
+    expect(object.__proto__).toBe('example');
+  });
+
   test('normalizes, freezes, indexes and matches sorted labels', () => {
     const labels = normalizeLabels([
       { name: 'zone', value: 'west' },
@@ -135,6 +147,26 @@ describe('labels', () => {
     expect(withLabels(labels, additions, { overwrite: true })).toEqual([
       { name: 'job', value: 'worker' }, { name: 'region', value: 'eu' },
     ]);
+  });
+
+  test('replaces and removes labels from raw and normalized sets', () => {
+    const raw = [
+      { name: 'zone', value: 'west' }, { name: 'job', value: 'api' },
+    ];
+    const removed = replaceLabel(raw, 'job', '');
+    expect(removed).toEqual([{ name: 'zone', value: 'west' }]);
+    const replaced = replaceLabel(raw, 'job', 'worker', 'legacy');
+    expect(replaced).toEqual([
+      { name: 'job', value: 'worker' }, { name: 'zone', value: 'west' },
+    ]);
+    expect(replaceLabel(replaced, 'job', 'worker', 'legacy')).toBe(replaced);
+    expect(replaceLabel(replaced, 'missing', '', 'legacy')).toBe(replaced);
+    expect(replaceLabel(replaced, 'region', 'eu', 'legacy')).toEqual([
+      { name: 'job', value: 'worker' }, { name: 'region', value: 'eu' },
+      { name: 'zone', value: 'west' },
+    ]);
+    expect(() => replaceLabel(raw, '__name__', 'bad-name', 'legacy'))
+      .toThrow('Invalid metric name');
   });
 });
 

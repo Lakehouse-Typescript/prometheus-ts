@@ -57,6 +57,7 @@ import { createSample, type FloatSample, type TimeSeries } from '../src/model/sa
 import {
   countPrometheusChunks,
   decodePrometheusChunk,
+  decodePrometheusChunkAsync,
   encodePrometheusXor2Chunk,
   encodePrometheusXorChunk,
   readPrometheusBlock,
@@ -954,6 +955,24 @@ describe('Prometheus block chunks and indexes', () => {
     expect(trailingZeros(0x100n)).toBe(8);
   });
 
+  test('enforces chunk sample limits and increasing timestamps', async () => {
+    const labels = normalizeLabels([{ name: '__name__', value: 'limits' }]);
+    const valid = xorPayload(2, '0');
+    const repeatedTimestamp = xorPayload(2, '0', 0);
+    expect(() => decodePrometheusChunk(1, repeatedTimestamp, labels))
+      .toThrow('timestamps are not increasing');
+    for (const limit of [-1, Number.NaN, 0, 1]) {
+      const message = limit < 0 || Number.isNaN(limit)
+        ? 'sample limit is invalid' : 'exceeds its sample limit';
+      expect(() => decodePrometheusChunk(1, valid, labels, limit))
+        .toThrow(message);
+      await expect(decodePrometheusChunkAsync(
+        1, valid, labels, undefined, undefined, limit,
+      )).rejects.toThrow(message);
+    }
+    expect(decodePrometheusChunk(1, valid, labels, 2)).toHaveLength(2);
+  });
+
   test('covers XOR and XOR2 decoder value windows, timestamp controls, and stale baselines', () => {
     const labels = normalizeLabels([{ name: '__name__', value: 'decoder_controls' }]);
     expect(() => decodePrometheusChunk(1, Buffer.from([0, 1, 0]), labels)).toThrow('Unexpected end of XOR chunk');
@@ -1385,7 +1404,7 @@ describe('Prometheus block chunks and indexes', () => {
     const labels = normalizeLabels([
       { name: 'alpha', value: 'one' },
       { name: 'bravo', value: 'two' },
-      { name: 'charlie', value: 'three' },
+      { name: 'user08', value: 'three' },
       { name: 'delta', value: 'four' },
     ]);
     const block = await writePrometheusBlock(parent, [{ labels, samples: [sample(labels, 10, 1)] }]);

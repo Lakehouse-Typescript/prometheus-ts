@@ -288,7 +288,7 @@ describe('cooperative PromQL aggregation coverage', () => {
         3_000,
         context(),
       ),
-    ).rejects.toThrow('Invalid label name');
+    ).rejects.toThrow('invalid label name');
 
     const sortedWithNaN = await evaluateAggregateCooperatively(
       ungrouped('topk'),
@@ -462,8 +462,10 @@ describe('cooperative PromQL aggregation coverage', () => {
     expect(mixedContext.onAnnotation).toHaveBeenCalled();
 
     const incompatible = histogram(3_000, {
-      ...histogramInput,
-      zeroThreshold: 0.5,
+      representation: 'integer', schema: -53, count: 1n, sum: 1,
+      zeroCount: 0n, zeroThreshold: 0, negativeSpans: [],
+      positiveSpans: [{ offset: 0, length: 1 }], customValues: [1],
+      counterResetHint: 'unknown', negativeDeltas: [], positiveDeltas: [1n],
     });
     const incompatibleContext = context();
     expect(

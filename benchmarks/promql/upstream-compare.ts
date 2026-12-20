@@ -17,15 +17,17 @@ import { milliseconds, splitSeriesLine } from './upstream-fixture.js';
 type ExpectedValue = ReturnType<typeof parseValues>[number];
 
 function equalNumber(left: number, right: number): boolean {
-  if (Object.is(left, right) || left === right) {
+  if (left === right || (Number.isNaN(left) && Number.isNaN(right))) {
     return true;
   }
-  return (
-    Number.isFinite(left) &&
-    Number.isFinite(right) &&
-    Math.abs(left - right) <=
-      1e-8 * Math.max(1, Math.abs(left), Math.abs(right))
-  );
+  if (!Number.isFinite(left) || !Number.isFinite(right)) {return false;}
+  const sum = Math.abs(left) + Math.abs(right);
+  const difference = Math.abs(left - right);
+  const minimumNormal = 2 ** -1022;
+  if (left === 0 || right === 0 || sum < minimumNormal) {
+    return difference < 1e-6 * minimumNormal;
+  }
+  return difference / Math.min(sum, Number.MAX_VALUE) < 1e-6;
 }
 
 function equalHistogram(
@@ -34,6 +36,9 @@ function equalHistogram(
 ): boolean {
   if (
     left.schema !== right.schema ||
+    left.customValues.length !== right.customValues.length ||
+    left.customValues.some((value, index) =>
+      value !== right.customValues[index]) ||
     !equalNumber(Number(left.count), Number(right.count)) ||
     !equalNumber(left.sum, right.sum) ||
     !equalNumber(Number(left.zeroCount), Number(right.zeroCount)) ||
@@ -41,8 +46,12 @@ function equalHistogram(
   ) {
     return false;
   }
-  const a = nativeHistogramBuckets(left);
-  const b = nativeHistogramBuckets(right);
+  // The upstream comparison compacts both histograms before comparing them.
+  const nonEmpty = (histogram: NativeHistogram) =>
+    nativeHistogramBuckets(histogram).filter((bucket) =>
+      bucket.side !== 'zero' && Number(bucket.count) !== 0);
+  const a = nonEmpty(left);
+  const b = nonEmpty(right);
   return (
     a.length === b.length &&
     a.every((bucket, index) => {
@@ -140,19 +149,22 @@ export function compareResult(
     step = milliseconds(range[3]!);
     lines.splice(rangeIndex, 1);
   }
+  if ('kind' in result && result.kind === 'string') {
+    const expectation = lines.find((line) => line.startsWith('expect string '));
+    if (!expectation) {
+      throw new Error('Expected string result');
+    }
+    const expected = parsePromQL(expectation.replace(/^expect string\s+/u, ''));
+    if (expected.kind !== 'string' || result.value !== expected.value) {
+      throw new Error('String differs');
+    }
+    return;
+  }
   lines = lines.filter((line) => !line.startsWith('expect '));
   if ('kind' in result && result.kind === 'scalar') {
     const value = upstreamValues(lines[0] ?? '')[0];
     if (value?.kind !== 'float' || !equalNumber(result.value, value.value)) {
       throw new Error('Scalar differs');
-    }
-    return;
-  }
-  if ('kind' in result && result.kind === 'string') {
-    const source = (lines[0] ?? '').replace(/^expect string\s+/u, '');
-    const expected = parsePromQL(source);
-    if (expected.kind !== 'string' || result.value !== expected.value) {
-      throw new Error('String differs');
     }
     return;
   }

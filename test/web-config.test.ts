@@ -277,18 +277,33 @@ describe('web configuration loading', () => {
 });
 
 describe('basic web authentication', () => {
-  test('authorizes valid passwords, rejects absent or incorrect users, and caches checks', async () => {
+  test('authorizes valid passwords and caches credential checks', async () => {
     const passwordHash = await hash('secret', 4);
-    const users = Object.freeze({ alice: passwordHash });
+    const users = Object.freeze({ user03: passwordHash });
     expect(await authorizeBasicCredentials(undefined, {})).toBe(true);
     expect(await authorizeBasicCredentials(undefined, users)).toBe(false);
-    const credentials = { username: 'alice', password: 'secret' };
+    const credentials = { username: 'user03', password: 'secret' };
     expect(await authorizeBasicCredentials(credentials, users)).toBe(true);
     expect(await authorizeBasicCredentials(credentials, users)).toBe(true);
-    expect(await authorizeBasicCredentials({ username: 'alice', password: 'wrong' }, users)).toBe(false);
-    expect(await authorizeBasicCredentials({ username: 'missing', password: 'secret' }, users)).toBe(false);
-    expect(await authorizeBasicCredentials({ username: 'alice', password: 'x'.repeat(73) }, { alice: await hash('x', 4) }))
-      .toBe(false);
+    const incorrectCredentials = { username: 'user03', password: 'wrong' };
+    expect(
+      await authorizeBasicCredentials(incorrectCredentials, users),
+    ).toBe(false);
+    const missingUserCredentials = { username: 'missing', password: 'secret' };
+    expect(
+      await authorizeBasicCredentials(missingUserCredentials, users),
+    ).toBe(false);
+    const longPasswordCredentials = {
+      username: 'user03',
+      password: 'x'.repeat(73),
+    };
+    const longPasswordUsers = { user03: await hash('x', 4) };
+    expect(
+      await authorizeBasicCredentials(
+        longPasswordCredentials,
+        longPasswordUsers,
+      ),
+    ).toBe(false);
   });
 
   test('handles bcrypt failures and expires cached credentials', async () => {

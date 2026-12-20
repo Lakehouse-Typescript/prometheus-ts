@@ -488,7 +488,8 @@ describe('cooperative call evaluation coverage', () => {
     });
     await expect(unsupported.evaluator.evaluateRangeFunctionCallCooperatively(
       rangeCall('sum_over_time', [anchoredRange]), 200, context(anchoredRange),
-    )).rejects.toThrow('anchored is not supported with sum_over_time');
+    )).rejects.toThrow('anchored modifier can only be used with: '
+      + 'changes, delta, increase, rate, resets - not with sum_over_time');
 
     const supported = rangeFunctionService({
       args: [matrixValue([{ labels, samples: [] }])],

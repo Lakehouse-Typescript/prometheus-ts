@@ -37,6 +37,121 @@ function sample(metric: string) {
   });
 }
 
+function mockSegmentFailures(directory: string, failures: {
+  sync?: Error; truncate?: Error; close?: Error;
+}) {
+  vi.doMock('node:fs/promises', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:fs/promises')>();
+    const wrappedOpen: typeof original.open = async (...args) => {
+      const handle = await original.open(...args);
+      if (String(args[0]) !== join(directory, '00000000')) {return handle;}
+      return new Proxy(handle, {
+        get(target, property) {
+          if (property === 'sync' || property === 'close') {
+            return async () => {
+              const failure = failures[property];
+              delete failures[property];
+              if (property === 'close') {await target.close();}
+              else if (!failure) {await target.sync();}
+              if (failure) {throw failure;}
+            };
+          }
+          if (property === 'truncate') {
+            return async (length?: number) => {
+              await target.truncate(length);
+              if (failures.truncate) {
+                const failure = failures.truncate;
+                delete failures.truncate;
+                throw failure;
+              }
+            };
+          }
+          const value = Reflect.get(target, property, target) as unknown;
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    };
+    return { ...original, open: wrappedOpen };
+  });
+}
+
+test('requires reopening after an append rollback fails', async () => {
+  const directory = await temporaryDirectory();
+  const appendFailure = new Error('WAL sync failed');
+  const rollbackFailure = new Error('WAL truncate failed');
+  const failures: { sync?: Error; truncate?: Error; close?: Error } = {};
+  mockSegmentFailures(directory, failures);
+  const { PrometheusWriteAheadLog } = await import(
+    '../src/tsdb/prometheus-wal.js'
+  );
+  const { wal } = await PrometheusWriteAheadLog.open(directory);
+  await wal.append([sample('first')]);
+  failures.sync = appendFailure;
+  failures.truncate = rollbackFailure;
+  await expect(wal.append([sample('second')])).rejects.toMatchObject({
+    errors: [appendFailure, rollbackFailure],
+  });
+  await expect(wal.append([])).rejects.toThrow('unusable');
+  await expect(wal.createMemorySnapshot(join(directory, 'snapshot'), {
+    samples: [], exemplars: [], metadata: [],
+  })).rejects.toThrow('unusable');
+  await wal.close();
+  const reopened = await PrometheusWriteAheadLog.open(directory);
+  expect(reopened.replay.replay).toEqual([sample('first')]);
+  await reopened.wal.close();
+});
+
+test('restores series references after a failed append', async () => {
+  const directory = await temporaryDirectory();
+  const failures: { sync?: Error; truncate?: Error; close?: Error } = {};
+  mockSegmentFailures(directory, failures);
+  const { PrometheusWriteAheadLog } = await import(
+    '../src/tsdb/prometheus-wal.js'
+  );
+  const { wal } = await PrometheusWriteAheadLog.open(directory);
+  await wal.append([sample('first')]);
+  const failure = new Error('WAL sync failed');
+  failures.sync = failure;
+  await expect(wal.append([sample('second'), sample('third')]))
+    .rejects.toBe(failure);
+  await wal.append([sample('third'), sample('first'), sample('second')]);
+  await wal.close();
+  const reopened = await PrometheusWriteAheadLog.open(directory);
+  expect(reopened.replay.replay).toEqual([
+    sample('first'), sample('third'), sample('first'), sample('second'),
+  ]);
+  await reopened.wal.close();
+});
+
+test.each(['sync', 'close', 'both'] as const)(
+  'reports %s failures when closing a WAL', async (mode) => {
+    const directory = await temporaryDirectory();
+    const syncFailure = new Error('WAL sync failed');
+    const closeFailure = new Error('WAL close failed');
+    const failures: { sync?: Error; truncate?: Error; close?: Error } = {};
+    mockSegmentFailures(directory, failures);
+    const { PrometheusWriteAheadLog } = await import(
+      '../src/tsdb/prometheus-wal.js'
+    );
+    const { wal } = await PrometheusWriteAheadLog.open(directory);
+    await wal.append([sample('stored')]);
+    if (mode !== 'close') {failures.sync = syncFailure;}
+    if (mode !== 'sync') {failures.close = closeFailure;}
+    if (mode === 'both') {
+      await expect(wal.close()).rejects.toMatchObject({
+        errors: [syncFailure, closeFailure],
+      });
+    } else {
+      await expect(wal.close()).rejects.toBe(
+        mode === 'sync' ? syncFailure : closeFailure,
+      );
+    }
+    const reopened = await PrometheusWriteAheadLog.open(directory);
+    expect(reopened.replay.replay).toEqual([sample('stored')]);
+    await reopened.wal.close();
+  },
+);
+
 test('propagates filesystem errors while listing checkpoint directories', async () => {
   const directory = await temporaryDirectory();
   const denied = Object.assign(new Error('WAL discovery denied'), {

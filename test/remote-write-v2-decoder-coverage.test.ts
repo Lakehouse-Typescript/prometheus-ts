@@ -1,5 +1,7 @@
 import { expect, test, vi } from 'vitest';
-import { decodeRemoteWriteV2Async } from '../src/remote/write-v2.js';
+import {
+  decodeRemoteWriteV2, decodeRemoteWriteV2Async,
+} from '../src/remote/write-v2.js';
 
 function varint(value: number | bigint): Buffer {
   let remaining = BigInt(value);
@@ -200,6 +202,31 @@ test('rejects malformed label references on the asynchronous path', async () => 
   await expect(
     decodeRemoteWriteV2Async(request(noMetricSymbols, [series(noMetricRefs)])),
   ).rejects.toThrow('must include a non-empty __name__ label');
+});
+
+test('validates large exemplar labels in both decoder paths', async () => {
+  const symbols = ['', '__name__', 'metric', 'value'];
+  const references: number[] = [];
+  for (let index = 0; index < 257; index += 1) {
+    references.push(symbols.length, 3);
+    symbols.push(`trace_${String(index).padStart(3, '0')}`);
+  }
+  for (const [tail, message] of [
+    [[4], 'name-value pairs'],
+    [[9_999, 3], 'outside the symbol table'],
+    [[0, 3], 'non-empty names'],
+    [[4, 3], 'unique and sorted'],
+  ] as const) {
+    const exemplar = Buffer.concat([
+      protobufBytes(1, Buffer.concat([...references, ...tail].map(varint))),
+      protobufDouble(2, 1), protobufInteger(3, 10),
+    ]);
+    const encoded = request(symbols, [Buffer.concat([
+      series([1, 2]), protobufBytes(4, exemplar),
+    ])]);
+    expect(() => decodeRemoteWriteV2(encoded)).toThrow(message);
+    await expect(decodeRemoteWriteV2Async(encoded)).rejects.toThrow(message);
+  }
 });
 
 test('enforces async modes, payload contents, and timestamp order', async () => {

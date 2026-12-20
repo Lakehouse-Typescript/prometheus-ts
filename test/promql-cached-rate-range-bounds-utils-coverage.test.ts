@@ -97,9 +97,19 @@ describe('cached rate range bounds utilities', () => {
         new Float64Array([3, 6, 9]),
         new Float64Array([0, 0, 0]),
       ],
+      exactIntegerTotals: true,
       windowStartIndex: 0,
       windowEndIndex: 0,
     });
+  });
+
+  test('centers counters before combining fractional changes', () => {
+    const constant = [sample(1_000, 1e16), sample(2_000, 1e16)];
+    const changing = [sample(1_000, 100), sample(2_000, 100.3)];
+    const plan = createAlignedRateAggregatePlan([
+      series(constant), series(changing),
+    ], [0, 0], 1);
+    expect(plan?.cumulativeValues[0]?.[1]).toBeCloseTo(0.3, 12);
   });
 
   test('rejects unsafe aligned plans before and during accumulation', () => {
@@ -107,6 +117,8 @@ describe('cached rate range bounds utilities', () => {
     const sameTime = [sample(1_000, 1), sample(2_000, 2)];
     const mismatchedTime = [sample(1_000, 1), sample(2_500, 2)];
     expect(createAlignedRateAggregatePlan([], [], 1)).toBeUndefined();
+    expect(createAlignedRateAggregatePlan([series([])], [0], 1))
+      .toBeUndefined();
     expect(
       createAlignedRateAggregatePlan([series(first)], [0], 0),
     ).toBeUndefined();
@@ -142,8 +154,9 @@ describe('cached rate range bounds utilities', () => {
     expect(createAlignedRateAggregatePlan([
       series(first), series(sameTime),
     ], [0, 0], 1)).toMatchObject({ safeGroupCounts: [2] });
+    const overflowing = [sample(1_000, 0), sample(2_000, 1e308)];
     expect(createAlignedRateAggregatePlan([
-      series([sample(1_000, 1e308)]), series([sample(1_000, 1e308)]),
+      series(overflowing), series(overflowing),
     ], [0, 0], 1)).toBeUndefined();
     expect(createAlignedRateAggregatePlan([
       series(first), series(mismatchedTime, false),

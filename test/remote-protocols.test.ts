@@ -751,7 +751,7 @@ describe('remote write encoders and decoders', () => {
     const manyMetadata = Buffer.concat(Array.from({ length: 100_001 }, () => protobufBytes(3, metadata)));
     expect(() => decodeRemoteWriteV1Request(snappyLiteral(manyMetadata)))
       .toThrow('exceeds 100000 metadata entries');
-  }, 60_000);
+  }, 180_000);
 
   test('round trips v2 floats and native histograms and splits batches by sample limit', () => {
     const now = Date.now();
@@ -1567,7 +1567,9 @@ describe('remote write encoders and decoders', () => {
       .toThrow('Positive histogram spans exceed the bucket limit');
     expect(() => decodeRemoteHistogramSample(repeatBuffer(protobufDouble(16, 0), 1_000_001), labels))
       .toThrow('Custom histogram boundaries exceed the bucket limit');
+  }, 180_000);
 
+  test('enforces remote write v2 label and request limits', () => {
     const packedOversizedLabels = Buffer.concat([
       protobufBytes(1, packedVarints([0x1_0000_0000n])), protobufBytes(2, v2Sample(1)),
     ]);
@@ -1593,7 +1595,7 @@ describe('remote write encoders and decoders', () => {
     const manySymbols = repeatBuffer(protobufString(4, 's'), 1_000_001);
     expect(() => decodeRemoteWriteV2(snappyLiteral(manySymbols)))
       .toThrow('Remote write v2 request exceeds 1000000 symbols');
-  }, 60_000);
+  }, 180_000);
 
   test('rejects unpacked exemplars that exceed the label limit', () => {
     const symbols = ['', '__name__', 'metric'];

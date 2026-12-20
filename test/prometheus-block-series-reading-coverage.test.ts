@@ -59,6 +59,52 @@ function fileHandleForBytes(bytes: Buffer): FileHandle {
 }
 
 describe('Prometheus block series reading coverage', () => {
+  test('stops asynchronous visitors in sparse, merged, and full scans',
+    async () => {
+      const parent = await mkdtemp(join(tmpdir(), 'prometheus-ts-visitor-'));
+      let file: FileHandle | undefined;
+      try {
+        const input = Array.from({ length: 20 }, (_, index) => {
+          const labels = normalizeLabels([
+            { name: '__name__', value: 'requests' },
+            { name: 'instance', value: String(index) },
+            { name: 'job', value: index === 0 ? 'rare' : 'api' },
+            ...(index < 5 ? [{ name: 'zone', value: 'west' }] : []),
+          ]);
+          return { labels, samples: [createSample({
+            labels, timestamp: 1_000, value: index,
+          })] };
+        });
+        const block = await writePrometheusBlock(parent, input);
+        file = await open(join(block.directory, 'index'), 'r');
+        const matchers = [
+          [{ name: 'job', operator: '=', value: 'rare' }],
+          [{ name: 'zone', operator: '=', value: 'west' }],
+          [{ name: 'job', operator: '=~', value: 'api|rare' }],
+        ] as const;
+        for (const lazySeries of [false, true]) {
+          const index = await readPrometheusBlockIndex(block.directory, {
+            lazySeries,
+          });
+          for (const filter of matchers) {
+            const limit = filter[0].value === 'rare' ? 1 : 2;
+            let visited = 0;
+            const visit = vi.fn(async () => ++visited >= limit);
+            const yieldForWork = vi.fn(async () => undefined);
+            expect(await visitBlockSeriesByMatchers(
+              block.directory, index, filter, async () => file!, visit,
+              undefined, () => true, yieldForWork,
+            )).toBe(true);
+            expect(visit).toHaveBeenCalledTimes(limit);
+            expect(yieldForWork).toHaveBeenCalled();
+          }
+        }
+      } finally {
+        await file?.close();
+        await rm(parent, { recursive: true, force: true });
+      }
+    });
+
   test('maintains bounded posting-list cache entries and key order', () => {
     const prefix = directoryForTest();
     const firstKey = `${prefix}-first`;

@@ -325,4 +325,39 @@ describe('prepared query coverage', () => {
       database.prepareQuery([], { checkTimeout: () => undefined }),
     ).rejects.toThrow('TSDB is closed');
   });
+
+  test('reuses a reopened block for single and overlapping selectors', async () => {
+    directory = await mkdtemp(
+      join(tmpdir(), 'prometheus-ts-query-preparation-reopened-'),
+    );
+    const options = {
+      directory, blockDurationMs: 2_000, retentionDurationMs: 100_000,
+    };
+    database = await TimeSeriesDatabase.open(options);
+    const samples = Array.from({ length: 4_096 }, (_, index) => createSample({
+      labels: normalizeLabels([
+        { name: '__name__', value: 'reopened_metric' },
+        { name: 'instance', value: String(index).padStart(4, '0') },
+      ]),
+      timestamp: 1_000, value: index,
+    }));
+    await database.append(samples);
+    await database.compact();
+    await database.close();
+    database = await TimeSeriesDatabase.open(options);
+    const matchers = [{ name: '__name__', operator: '=' as const,
+      value: 'reopened_metric' }];
+    const selector = { start: 0, end: 1_500, matchers };
+    const units = vi.fn();
+    for (const selectors of [[selector], [selector, selector]]) {
+      const prepared = await database.prepareQuery(selectors, {
+        checkTimeout: () => undefined, onPreparedSampleUnits: units,
+      });
+      const result = prepared.selectRange(matchers, { start: 0, end: 1_500 });
+      expect(result).toHaveLength(samples.length);
+      expect(result[0]?.samples[0]?.timestamp).toBe(1_000);
+      expect(prepared.instantSeriesAreLabelOrdered).toBe(true);
+    }
+    expect(units).toHaveBeenCalled();
+  });
 });

@@ -162,7 +162,7 @@ describe('PromQL histogram quantile service coverage', () => {
     expect(noMetric.samples[0]?.value).toBe(0.5);
     expect(
       [...noMetricContext.annotations].some((annotation) =>
-        annotation.includes('a classic histogram'),
+        annotation.includes('input to histogram_quantile needed to be fixed'),
       ),
     ).toBe(true);
 
@@ -174,7 +174,7 @@ describe('PromQL histogram quantile service coverage', () => {
     ]), 3_000, monotonicContext);
     expect(
       [...monotonicContext.annotations].some((annotation) =>
-        annotation.includes('adjusted non-monotonic'),
+        annotation.includes('fixed for monotonicity'),
       ),
     ).toBe(true);
 
@@ -234,7 +234,7 @@ describe('PromQL histogram quantile service coverage', () => {
     expect(result.samples).toHaveLength(1);
     expect(
       annotations.some((message) =>
-        message.includes('falls above all non-NaN observations'),
+        message.includes('result is NaN'),
       ),
     ).toBe(true);
     await subject.histogramQuantileCooperatively(
@@ -243,7 +243,8 @@ describe('PromQL histogram quantile service coverage', () => {
       nativeContext,
     );
     expect(
-      annotations.some((message) => message.includes('may be skewed high')),
+      annotations.some((message) =>
+        message.includes('result is skewed higher')),
     ).toBe(true);
     const delayedNative = await subject.histogramQuantileCooperatively(
       values(0.5, [native]),

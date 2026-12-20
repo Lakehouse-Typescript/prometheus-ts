@@ -117,7 +117,7 @@ describe('rule loading and dependency planning', () => {
       '      - record: unary_expression',
       '        expr: -up',
       '      - record: scalar_call_left',
-      '        expr: scalar(1) == up',
+      '        expr: scalar(vector(1)) == up',
       '      - record: boolean_comparison',
       '        expr: up == bool 1',
       '      - record: topk_selector',

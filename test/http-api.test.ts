@@ -25,6 +25,9 @@ import { createSample } from '../src/model/sample.js';
 import {
   PromQLQueryCostLimitError,
   PromQLQueryEngine,
+  PromQLQueryExecutionError,
+  PromQLQueryResourceLimitError,
+  PromQLQuerySampleLimitError,
   PromQLQueryTimeoutError,
 } from '../src/promql/engine.js';
 import { OtlpMetricsReceiver } from '../src/otlp/receiver.js';
@@ -5643,6 +5646,24 @@ describe('Prometheus HTTP API', () => {
     const timeout = await fetch(`${baseUrl}/api/v1/query?query=up`);
     expect(timeout.status).toBe(503);
     expect((await timeout.json()).errorType).toBe('timeout');
+
+    for (const [error, status, type] of [
+      [new PromQLQuerySampleLimitError(), 400, 'bad_data'],
+      [new PromQLQueryResourceLimitError(10), 503, 'resource_limit'],
+      [new PromQLQueryExecutionError(new Error('invalid expression')),
+        422, 'execution'],
+    ] as const) {
+      evaluate.mockRejectedValueOnce(error);
+      const response = await fetch(`${baseUrl}/api/v1/query?query=up`);
+      expect(response.status).toBe(status);
+      expect((await response.json()).errorType).toBe(type);
+    }
+
+    const tooManySteps = await fetch(
+      `${baseUrl}/api/v1/query_range?query=up&start=0&end=11001&step=1`,
+    );
+    expect(tooManySteps.status).toBe(400);
+    expect((await tooManySteps.json()).error).toContain('11000 step limit');
 
     evaluate.mockRejectedValueOnce(new SyntaxError('invalid query syntax'));
     const badData = await fetch(`${baseUrl}/api/v1/query?query=up`);

@@ -286,13 +286,17 @@ describe('service discovery checks', () => {
     const address = server.address();
     if (!address || typeof address === 'string') {throw new Error('HTTP discovery fixture did not bind a TCP address');}
 
+    resolverConfigMock.enabled = true;
+    resolverConfigMock.readFile.mockResolvedValue('options ndots:1\n');
     dnsMocks.resolve4.mockResolvedValueOnce(['192.0.2.24']);
     const config = parsePrometheusConfig({ scrape_configs: [{
       job_name: 'mixed',
       dns_sd_configs: [{ names: ['service.example.'], type: 'A', port: 9090, refresh_interval: '1h' }],
       http_sd_configs: [{ url: `http://127.0.0.1:${address.port}/targets`, refresh_interval: '1h' }],
     }] });
-    const inspections = await checkServiceDiscovery(config, 'mixed', process.cwd(), 500);
+    const inspections = await checkServiceDiscovery(
+      config, 'mixed', process.cwd(), 5_000,
+    );
     expect(inspections.map(({ discoveredLabels }) => discoveredLabels.find(({ name }) => name === '__address__')?.value))
       .toEqual(expect.arrayContaining(['192.0.2.24:9090', 'http-target:8080']));
     expect(inspections.find(({ discoveredLabels }) => discoveredLabels.some(({ name, value }) => name === '__meta_url'

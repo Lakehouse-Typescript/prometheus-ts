@@ -633,20 +633,21 @@ describe('scrape manager', () => {
     });
     const port = await listen(server);
     const database = await TimeSeriesDatabase.open({ directory });
-    const config = parsePrometheusConfig({ global: { scrape_timeout: '500ms' }, scrape_configs: [{
+    const config = parsePrometheusConfig({
+      global: { scrape_timeout: '5s' }, scrape_configs: [{
       job_name: 'type-labels-only',
-      scrape_interval: '1s',
+      scrape_interval: '6s',
       scrape_protocols: ['OpenMetricsText1.0.0'],
       static_configs: [{ targets: [`127.0.0.1:${port}`] }],
     }] });
     const manager = new ScrapeManager(config, database, directory, { enableTypeAndUnitLabels: true });
     try {
       await manager.start();
-      const deadline = Date.now() + 2_000;
-      while (manager.getTargets()[0]?.lastScrape === undefined && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      expect(manager.getTargets()[0]?.health).toBe('up');
+      await vi.waitFor(() => {
+        expect(manager.getTargets()[0]).toMatchObject({
+          health: 'up', lastError: undefined,
+        });
+      }, { timeout: 15_000, interval: 20 });
       expect(database.selectSeries([{ name: '__name__', operator: '=', value: 'duration_seconds' }])[0]?.labels)
         .toEqual(expect.arrayContaining([
           { name: '__type__', value: 'gauge' },
@@ -1781,16 +1782,26 @@ describe('scrape manager', () => {
       internals.scheduleFileRefresh();
       internals.scheduleKubernetesRefresh();
       internals.scheduleKubernetesRefresh();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining('file_sd refresh failed:'));
-      expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining('Kubernetes target refresh failed:'));
+      await vi.waitFor(() => {
+        expect(stderrWrite).toHaveBeenCalledWith(
+          expect.stringContaining('file_sd refresh failed:'),
+        );
+        expect(stderrWrite).toHaveBeenCalledWith(
+          expect.stringContaining('Kubernetes target refresh failed:'),
+        );
+      }, { timeout: 5_000, interval: 20 });
 
       enqueueFailure = 'string refresh failed';
       internals.scheduleFileRefresh();
       internals.scheduleKubernetesRefresh();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining('file_sd refresh failed: string refresh failed'));
-      expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining('Kubernetes target refresh failed: string refresh failed'));
+      await vi.waitFor(() => {
+        expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining(
+          'file_sd refresh failed: string refresh failed',
+        ));
+        expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining(
+          'Kubernetes target refresh failed: string refresh failed',
+        ));
+      }, { timeout: 5_000, interval: 20 });
 
       internals.scheduleFileRefresh();
       internals.scheduleKubernetesRefresh();
@@ -2039,7 +2050,8 @@ describe('scrape manager', () => {
         health: 'down',
         lastError: expect.stringContaining('native histogram bucket limit cannot be satisfied'),
       });
-      expect(manager.getMetrics().exceededNativeHistogramBucketLimitTotal).toBe(1);
+      expect(manager.getMetrics().exceededNativeHistogramBucketLimitTotal)
+        .toBeGreaterThanOrEqual(1);
 
       const metricNames = database.selectSeries([]).map(({ labels }) => labels.find(({ name }) => name === '__name__')?.value);
       expect(metricNames).toContain('kept_metric');

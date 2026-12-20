@@ -39,6 +39,53 @@ const matcher: readonly LabelMatcher[] = [
   { name: 'job', operator: '=', value: 'api' },
 ];
 
+test('yields while scanning matching, excluded and out-of-range head labels',
+  async () => {
+    const heads: HeadSeries[] = Array.from({ length: 4_096 }, (_, index) => ({
+      labels: normalizeLabels([
+        { name: '__name__', value: 'requests' },
+        { name: 'instance', value: String(index) },
+        { name: 'job', value: 'api' },
+      ]),
+      sampleIndexes: [], store: {} as never,
+    }));
+    const series = new Map(heads.map((head) =>
+      [labelsFingerprint(head.labels), head]));
+    const runtime = {
+      state: { series, labelIndex: new Map(), blocks: [] },
+      headState: {
+        lowerBoundHeadSeries: (_head: HeadSeries, time: number) =>
+          time > 100 ? 1 : 0,
+        headSeriesSampleAt: (_head: HeadSeries, index: number) =>
+          index === 0 ? { timestamp: 100 } : undefined,
+      },
+    } as unknown as DatabaseLabelQueryContext;
+    const service = new DatabaseLabelQueryService(runtime);
+    const excluded: LabelMatcher[] = [
+      { name: 'job', operator: '!=', value: 'api' },
+    ];
+    for (const [matchers, range, expected] of [
+      [excluded, undefined, 0], [[], { start: 200, end: 300 }, 0],
+      [[], { start: 0, end: 200 }, heads.length],
+    ] as const) {
+      let visited = 0;
+      let yielded = false;
+      setImmediate(() => {yielded = true;});
+      await service.visitHeadSeriesLabels(matchers, range, undefined, () => {
+        visited += 1;
+        return false;
+      }, { processed: 0 });
+      expect(visited).toBe(expected);
+      expect(yielded).toBe(true);
+    }
+    const controller = new AbortController();
+    const failure = new Error('label scan cancelled');
+    setImmediate(() => controller.abort(failure));
+    await expect(service.visitHeadSeriesLabels(
+      [], undefined, controller.signal, () => false, { processed: 0 },
+    )).rejects.toBe(failure);
+  });
+
 function sample(timestamp: number, stale = false): Sample {
   return createSample({
     labels: seriesLabels[stale ? 1 : 0]!,

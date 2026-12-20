@@ -370,7 +370,7 @@ describe('cooperative vector binary matching coverage', () => {
       1_000,
       matchingContext(),
       onJob,
-    )).rejects.toThrow('Many-to-many vector matching is not supported');
+    )).rejects.toThrow('found duplicate series for the match group');
 
     await expect(
       service().evaluateVectorVectorBinaryCooperatively(
@@ -383,7 +383,7 @@ describe('cooperative vector binary matching coverage', () => {
         { ...onJob, cardinality: 'many-to-one' },
       ),
     ).rejects.toThrow(
-      'group_left requires the right side to have unique matching labels',
+      'on the right hand-side of the operation',
     );
 
     await expect(
@@ -397,7 +397,7 @@ describe('cooperative vector binary matching coverage', () => {
         { ...onJob, cardinality: 'one-to-many' },
       ),
     ).rejects.toThrow(
-      'group_right requires the left side to have unique matching labels',
+      'on the left hand-side of the operation',
     );
   });
 });

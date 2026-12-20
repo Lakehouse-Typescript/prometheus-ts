@@ -24,6 +24,45 @@ import {
 
 const labels = normalizeLabels([{ name: '__name__', value: 'latency' }]);
 
+test('rejects negative bucket increases with a no-reset hint', async () => {
+  const first = histogram(1_000, 4, {
+    negativeCount: 1, zeroCount: 1, positiveCount: 2,
+  });
+  for (const current of [
+    histogram(2_000, 6, {
+      negativeCount: 0.5, zeroCount: 1, positiveCount: 4.5,
+      counterResetHint: 'no-reset',
+    }),
+    histogram(2_000, 6, {
+      negativeCount: 2, zeroCount: 3, positiveCount: 1,
+      counterResetHint: 'no-reset',
+    }),
+  ]) {
+    expect(nativeHistogramCounterIncrease([first, current], false))
+      .toBeUndefined();
+    expect(await nativeHistogramCounterIncreaseCooperatively(
+      [first, current], false, undefined, context(),
+    )).toBeUndefined();
+  }
+});
+
+test('recognizes a schema increase before coarsening counter histograms',
+  async () => {
+    const previous = histogram(1_000, 4, { schema: 0 });
+    const current = histogram(2_000, 6, { schema: 1 });
+    expect(nativeHistogramHasReset(previous, current, false)).toBe(true);
+    expect(await nativeHistogramHasResetCooperatively(
+      previous, current, false, context(),
+    )).toBe(true);
+    expect(nativeHistogramCounterIncrease([previous, current], false)?.count)
+      .toBe(6);
+    expect((await nativeHistogramCounterIncreaseCooperatively(
+      [previous, current], false, undefined, context(),
+    ))?.count).toBe(6);
+    const coarse = histogram(3_000, 7, { schema: 0 });
+    expect(nativeHistogramHasReset(current, coarse, false)).toBe(false);
+  });
+
 function histogram(
   timestamp: number,
   count: number,
@@ -134,7 +173,7 @@ describe('PromQL histogram counter helpers', () => {
     ).toBe(false);
   });
 
-  test('detects histogram reset hints, bucket regressions and incompatible custom layouts', async () => {
+  test('detects reset hints and compares reconciled custom buckets', async () => {
     const first = histogram(1_000, 4, {
       negativeCount: 1,
       zeroCount: 1,
@@ -200,6 +239,14 @@ describe('PromQL histogram counter helpers', () => {
         context(),
       ),
     ).toBe(true);
+    const growingGauge = histogram(2_000, 6, {
+      negativeCount: 2, zeroCount: 1, positiveCount: 3,
+      counterResetHint: 'gauge',
+    });
+    expect(nativeHistogramHasReset(first, growingGauge, false)).toBe(false);
+    expect(await nativeHistogramHasResetCooperatively(
+      first, growingGauge, false, context(),
+    )).toBe(false);
     expect(
       await nativeHistogramHasResetCooperatively(
         histogram(1_000, 4, { startTimestamp: 1_000 }),
@@ -242,7 +289,7 @@ describe('PromQL histogram counter helpers', () => {
       customValues: [1, 3],
       positiveCount: 3,
     });
-    expect(nativeHistogramHasReset(customA, customB, false)).toBe(true);
+    expect(nativeHistogramHasReset(customA, customB, false)).toBe(false);
     expect(
       await nativeHistogramHasResetCooperatively(
         customA,
@@ -250,7 +297,7 @@ describe('PromQL histogram counter helpers', () => {
         false,
         context(),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   test('computes differences and counter increases with resets and virtual zero samples', async () => {
@@ -449,6 +496,6 @@ describe('PromQL histogram counter helpers', () => {
         false,
         context(),
       ),
-    ).toBeUndefined();
+    ).toMatchObject({ count: 3, customValues: [1] });
   });
 });

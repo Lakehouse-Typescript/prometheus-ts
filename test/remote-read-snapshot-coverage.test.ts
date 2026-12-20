@@ -277,4 +277,47 @@ describe('remote read snapshot', () => {
     }
     expect(instant).toHaveLength(512);
   });
+
+  test('estimates with range-only storage and filters remote samples', async () => {
+    const local = queryable([series('a', [{ timestamp: 2, value: 2 }])], false);
+    local.selectRawRange = undefined;
+    const select = vi.spyOn(local, 'selectRange');
+    const snapshot = new RemoteReadSnapshot(local, [
+      series('a', [
+        { timestamp: 1, value: 1 }, { timestamp: 2, value: 200 },
+        { timestamp: 8, value: 8 },
+      ]),
+      series('b', [{ timestamp: 3, value: 3 }]),
+      series('stale', [{ timestamp: 2, value: Number.NaN, stale: true }]),
+      series('excluded', [{ timestamp: 2, value: 20 }]),
+    ]);
+    const matchers: readonly LabelMatcher[] = [
+      ...allMatcher, { name: '__name__', operator: '!=', value: 'excluded' },
+    ];
+    const selector = { start: 1, end: 3, matchers };
+    const expected = { seriesTouched: 2, samplesRead: 3 };
+    expect(snapshot.estimateQueryCost([selector], context())).toEqual(expected);
+    expect(await snapshot.estimateQueryCostAsync([selector], context()))
+      .toEqual(expected);
+    const actual: TimeSeries[] = [];
+    for await (const item of snapshot.iterateRawRange(matchers, selector)) {
+      actual.push(item);
+    }
+    expect(actual.map(({ samples }) => samples.map(({ value }) => value)))
+      .toEqual([[1, 2], [3], [Number.NaN]]);
+    expect(select).toHaveBeenCalled();
+  });
+
+  test('yields while estimating large individual series', async () => {
+    const points = Array.from({ length: 4_100 }, (_, index) => ({
+      timestamp: index + 1, value: index,
+    }));
+    const remote = [series('a', points)];
+    const snapshot = new RemoteReadSnapshot(queryable([]), remote);
+    const selector = { start: 1, end: 4_100, matchers: allMatcher };
+    const expected = snapshot.estimateQueryCost([selector], context());
+    expect(await snapshot.estimateQueryCostAsync([selector], context()))
+      .toEqual(expected);
+    expect(expected).toEqual({ seriesTouched: 1, samplesRead: 4_100 });
+  });
 });

@@ -168,6 +168,32 @@ describe('HTTP protocol validation edges', () => {
     expect(success.headers.get('content-type')).toBe('application/json');
   });
 
+  test('returns a retry response while OTLP request slots are occupied', async () => {
+    const first = receiver.tryAcquireRequest();
+    const second = receiver.tryAcquireRequest();
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    try {
+      const response = await postBodyWithHeaders(
+        `${baseUrl}/api/v1/otlp/v1/metrics`,
+        { 'content-type': 'application/json' }, '{}',
+      );
+      expect(response.statusCode).toBe(503);
+      expect(response.headers['retry-after']).toBe('1');
+      expect(response.body).toContain('OTLP receiver is busy');
+      first!();
+      first!();
+      const retried = await postBodyWithHeaders(
+        `${baseUrl}/api/v1/otlp/v1/metrics`,
+        { 'content-type': 'application/json' }, '{}',
+      );
+      expect(retried.statusCode).toBe(200);
+    } finally {
+      first?.();
+      second?.();
+    }
+  });
+
   test('rejects a malformed OTLP content length after the HTTP parser accepts the request', async () => {
     const httpServer = server!;
     const listeners = httpServer.listeners('request');

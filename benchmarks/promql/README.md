@@ -45,10 +45,10 @@ Run the pinned Prometheus v3.16.0 query fixtures with
 npm run test:promql-upstream
 ```
 
-The runner downloads fixtures from the upstream repository and verifies each
-SHA-256 checksum against `upstream-manifest.json`. It reuses verified files in
-the system temporary directory. Set `PROMQL_UPSTREAM_DIR` to a directory of
-verified fixtures for an offline run.
+The pinned fixtures are available in `test/fixtures/promql-upstream-v3.16.0`.
+The runner verifies each SHA-256 checksum against `upstream-manifest.json`.
+Set `PROMQL_UPSTREAM_DIR` to use another directory of verified fixtures.
+The same cases run in the test suite and contribute to coverage.
 
 The CI gate compares failures with `upstream-baseline.json`. The baseline
 records known compatibility differences by fixture line and failure fingerprint.

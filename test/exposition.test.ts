@@ -564,7 +564,7 @@ describe('scrape protocol negotiation', () => {
         'text/plain;version=1.0.0;escaping=unknown',
         'OpenMetricsText0.0.1',
       ),
-    ).toBe('OpenMetricsText0.0.1');
+    ).toBe('PrometheusText1.0.0');
     expect(resolveScrapeProtocol('invalid', undefined)).toBe(
       'PrometheusText0.0.4',
     );
@@ -2274,6 +2274,23 @@ describe('OpenMetrics 2 exposition', () => {
 });
 
 describe('histogram conversion and federation', () => {
+  test('quotes UTF-8 federation names and escapes label values', () => {
+    const sample = createSample({
+      labels: normalizeLabels([
+        { name: '__name__', value: '温度.metric' },
+        { name: 'zone name', value: 'east "wing"\\core\nnext' },
+      ]),
+      timestamp: 1_000, value: 2,
+    });
+    const body = renderFederationResponse([sample], [], {}, undefined)
+      .body.toString();
+    expect(body).toContain('# TYPE "温度.metric" untyped');
+    expect(body).toContain(
+      String.raw`{"温度.metric",instance="",` +
+        String.raw`"zone name"="east \"wing\"\\core\nnext"} 2 1000`,
+    );
+  });
+
   test('converts classic histogram groups cooperatively and updates related series references', async () => {
     const parsed = {
       samples: [
@@ -2796,6 +2813,8 @@ describe('histogram conversion and federation', () => {
         new URLSearchParams('match%5B%5D=%7Bjob%3D%22api%22%7D'),
       ),
     ).toEqual([[{ name: 'job', operator: '=', value: 'api' }]]);
+    expect(() => parseFederationMatcherSets(new URLSearchParams()))
+      .toThrow('At least one match[] parameter');
     expect(() =>
       parseFederationMatcherSets(new URLSearchParams('match%5B%5D=up%5B5m%5D')),
     ).toThrow('Expected a label selector');
@@ -2915,6 +2934,7 @@ describe('histogram conversion and federation', () => {
       Number.NaN,
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
+      -0,
     ].map((value, index) =>
       createExemplar({
         seriesLabels: histogram.labels,
@@ -2946,6 +2966,7 @@ describe('histogram conversion and federation', () => {
     expect(protoTextSpecialValues).toContain('value: nan');
     expect(protoTextSpecialValues).toContain('value: inf');
     expect(protoTextSpecialValues).toContain('value: -inf');
+    expect(protoTextSpecialValues).toContain('value: -0');
 
     const proto = renderFederationResponse(
       [custom],

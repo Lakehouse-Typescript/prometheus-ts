@@ -71,6 +71,22 @@ function bodyText(target: FakeResponse): string {
 }
 
 describe('HTTP response helpers coverage', () => {
+  test('preserves JSON semantics for boxed and raw values', async () => {
+    const shared = { value: 'shared' };
+    const payload = {
+      string: Object('text'), boolean: Object(false), number: Object(12),
+      raw: JSON.rawJSON('123'),
+      repeated: [shared, shared],
+      date: new Date('2026-01-01T00:00:00Z'),
+    };
+    const target = response();
+    await sendJsonAsync(
+      target as unknown as ServerResponse, 200, payload,
+      new AbortController().signal,
+    );
+    expect(bodyText(target)).toBe(JSON.stringify(payload));
+  });
+
   test('serializes JSON values and streams large bodies in bounded chunks', async () => {
     const payload = {
       omitted: undefined,

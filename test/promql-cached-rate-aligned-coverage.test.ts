@@ -235,6 +235,14 @@ describe('aligned cached rate aggregation coverage', () => {
     expect(evaluate(infiniteRate)).toBeUndefined();
   });
 
+  test('falls back when a window delta is too small for grouped totals', () => {
+    const cache = plan('rate', {
+      cumulativeValues: [new Float64Array([0, 1e12, 1e12 + 0.001])],
+    });
+    expect(evaluate(cache)).toBeUndefined();
+    expect(cache.aggregate?.aligned?.windowEndIndex).toBe(0);
+  });
+
   test('covers counter extrapolation boundaries and virtual zero timestamps', () => {
     expect(
       cachedCounterExtrapolationFactor(

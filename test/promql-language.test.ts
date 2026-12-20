@@ -113,9 +113,9 @@ describe('PromQL parser', () => {
     expect(() => parsePromQL('{job=~"["}')).toThrow();
     expect(() => parsePromQL('bool')).toThrow('Reserved PromQL keyword');
     expect(() => parsePromQL('metric[0s]')).toThrow('greater than zero');
-    expect(() => parsePromQL('metric anchored')).toThrow(
-      'requires a range selector',
-    );
+    expect(parsePromQL('metric anchored')).toMatchObject({
+      kind: 'selector', rangeModifier: 'anchored',
+    });
     expect(() => parsePromQL('metric[5ms2s]')).toThrow(
       'Invalid duration unit order',
     );
@@ -204,9 +204,10 @@ describe('PromQL parser', () => {
     expect(() => parsePromQL('info(up, job)')).toThrow(
       'label selector as its second argument',
     );
-    expect(() => parsePromQL('info(up, {job="api"} offset 1m)')).toThrow(
-      'unmodified label selector',
-    );
+    expect(parsePromQL('info(up, {job="api"} offset 1m)')).toMatchObject({
+      kind: 'call',
+      arguments: [{ kind: 'selector' }, { kind: 'selector', offsetMs: 60_000 }],
+    });
     expect(
       parsePromQL('rate(http_requests_total[5m])[1h:5m] @ start() offset 1m'),
     ).toMatchObject({

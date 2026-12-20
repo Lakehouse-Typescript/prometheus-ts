@@ -1,6 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Headers } from 'undici';
 import { OciDiscovery, validateOciSdConfig } from '../src/discovery/oci.js';
@@ -94,6 +96,27 @@ function mock(handler: (url: URL, init: RequestInit) => Response | Promise<Respo
     expect(new Headers(init.headers).get('user-agent')).toMatch(/^prometheus-ts\//);
     return handler(url, init as RequestInit) as never;
   });
+}
+
+async function settleWithFakeTimers<T>(operation: Promise<T>): Promise<T> {
+  let settled = false;
+  const deadline = performance.now() + 10_000;
+  void operation.then(
+    () => {settled = true;},
+    () => {settled = true;},
+  );
+  while (!settled && performance.now() < deadline) {
+    await yieldToEventLoop();
+    if (!settled && vi.getTimerCount() > 0) {
+      await vi.advanceTimersToNextTimerAsync();
+    }
+  }
+  if (!settled) {throw new Error('Operation did not settle with fake timers');}
+  return operation;
+}
+
+function useDiscoveryFakeTimers(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 }
 
 async function readInstances(
@@ -415,15 +438,14 @@ describe('OCI discovery', () => {
   });
 
   test('retries a transient network failure and stops immediately when aborted', async () => {
-    vi.useFakeTimers();
+    useDiscoveryFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       mock(() => response([]));
       request.mockRejectedValueOnce(new Error('transient network failure'));
       const discovery = new OciDiscovery(config({ compartments: ['configured'] }));
       const pending = discovery.read(new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(pending).resolves.toEqual([]);
+      await expect(settleWithFakeTimers(pending)).resolves.toEqual([]);
       await discovery.close();
     } finally {
       random.mockRestore();
@@ -442,7 +464,7 @@ describe('OCI discovery', () => {
   });
 
   test('retries invalid Retry-After dates and preserves empty HTTP error bodies', async () => {
-    vi.useFakeTimers();
+    useDiscoveryFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       let attempts = 0;
@@ -455,8 +477,7 @@ describe('OCI discovery', () => {
       });
       const discovery = new OciDiscovery(config({ compartments: ['configured'] }));
       const pending = discovery.read(new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(pending).resolves.toEqual([]);
+      await expect(settleWithFakeTimers(pending)).resolves.toEqual([]);
       expect(attempts).toBe(2);
       await discovery.close();
     } finally {
@@ -471,7 +492,7 @@ describe('OCI discovery', () => {
   });
 
   test('accepts HTTP-date Retry-After values and caps exhausted retries at eight attempts', async () => {
-    vi.useFakeTimers();
+    useDiscoveryFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       let dateAttempts = 0;
@@ -484,8 +505,7 @@ describe('OCI discovery', () => {
       });
       const dateRetry = new OciDiscovery(config({ compartments: ['configured'] }));
       const pending = dateRetry.read(new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(0);
-      await expect(pending).resolves.toEqual([]);
+      await expect(settleWithFakeTimers(pending)).resolves.toEqual([]);
       await dateRetry.close();
 
       let missingHeaderAttempts = 0;
@@ -496,8 +516,8 @@ describe('OCI discovery', () => {
       });
       const missingHeader = new OciDiscovery(config({ compartments: ['configured'] }));
       const missingHeaderResult = missingHeader.read(new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(missingHeaderResult).resolves.toEqual([]);
+      await expect(settleWithFakeTimers(missingHeaderResult))
+        .resolves.toEqual([]);
       await missingHeader.close();
 
       let attempts = 0;
@@ -507,9 +527,9 @@ describe('OCI discovery', () => {
         return response('retry', { status: 503, headers: { 'retry-after': '0' } });
       });
       const exhausted = new OciDiscovery(config({ compartments: ['configured'] }));
-      const retryExpectation = expect(exhausted.read(new AbortController().signal)).rejects.toThrow('OCI API returned HTTP 503: retry');
-      await vi.runAllTimersAsync();
-      await retryExpectation;
+      const exhaustedResult = exhausted.read(new AbortController().signal);
+      await expect(settleWithFakeTimers(exhaustedResult))
+        .rejects.toThrow('OCI API returned HTTP 503: retry');
       expect(attempts).toBe(8);
       await exhausted.close();
     } finally {
@@ -519,7 +539,7 @@ describe('OCI discovery', () => {
   });
 
   test('rate limits paginated API requests and aborts a pending permit wait', async () => {
-    vi.useFakeTimers();
+    useDiscoveryFakeTimers();
     try {
       let page = 0;
       mock((url) => {
@@ -528,10 +548,11 @@ describe('OCI discovery', () => {
         return response([], { headers: { 'opc-next-page': page < 51 ? `page-${page}` : '' } });
       });
       const discovery = new OciDiscovery(config({ compartments: ['configured'] }));
+      const startedAt = Date.now();
       const pending = discovery.read(new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(100);
-      await expect(pending).resolves.toEqual([]);
+      await expect(settleWithFakeTimers(pending)).resolves.toEqual([]);
       expect(page).toBe(51);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
       await discovery.close();
 
       page = 0;
@@ -543,9 +564,8 @@ describe('OCI discovery', () => {
         return response([], { headers: { 'opc-next-page': `pending-${page}` } });
       });
       const aborted = new OciDiscovery(config({ compartments: ['configured'] }));
-      const waitingExpectation = expect(aborted.read(controller.signal)).rejects.toThrow('permit wait aborted');
-      await vi.advanceTimersByTimeAsync(50);
-      await waitingExpectation;
+      await expect(settleWithFakeTimers(aborted.read(controller.signal)))
+        .rejects.toThrow('permit wait aborted');
       expect(page).toBe(50);
       await aborted.close();
 
@@ -558,9 +578,9 @@ describe('OCI discovery', () => {
         return response([], { headers: { 'opc-next-page': `already-${page}` } });
       });
       const preAbortedWait = new OciDiscovery(config({ compartments: ['configured'] }));
-      const preAbortedExpectation = expect(preAbortedWait.read(alreadyAborted.signal)).rejects.toThrow('permit already aborted');
-      await vi.advanceTimersByTimeAsync(0);
-      await preAbortedExpectation;
+      const preAbortedResult = preAbortedWait.read(alreadyAborted.signal);
+      await expect(settleWithFakeTimers(preAbortedResult))
+        .rejects.toThrow('permit already aborted');
       expect(page).toBe(50);
       await preAbortedWait.close();
     } finally {

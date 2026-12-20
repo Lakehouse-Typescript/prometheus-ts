@@ -4,6 +4,33 @@ import { parsePrometheusConfig } from '../src/config/index.js';
 const scrape = (config: Record<string, unknown>) => ({ scrape_configs: [{ job_name: 'coverage', ...config }] });
 
 describe('configuration validation matrix', () => {
+  test('rejects conflicting client settings at each configuration level', () => {
+    const client = { http_config: {}, follow_redirects: false };
+    const inputs = [
+      { alerting: { alertmanagers: [client] } },
+      { remote_read: [{ url: 'https://read.example', ...client }] },
+      { remote_write: [{ url: 'https://write.example', ...client }] },
+      scrape(client),
+    ];
+    for (const input of inputs) {
+      expect(() => parsePrometheusConfig(input))
+        .toThrow('http_config cannot be combined with top-level');
+    }
+    for (const provider of ['http_sd_configs', 'consul_sd_configs']) {
+      const config = provider === 'http_sd_configs'
+        ? { url: 'https://discovery.example', ...client }
+        : { server: 'discovery.example', ...client };
+      expect(() => parsePrometheusConfig(scrape({ [provider]: [config] })))
+        .toThrow('mixes nested and inline HTTP settings');
+    }
+  });
+
+  test('requires a region for OCI discovery', () => {
+    const config = { auth: 'instance_principal', region: ' ' };
+    expect(() => parsePrometheusConfig(scrape({ oci_sd_configs: [config] })))
+      .toThrow('region must not be empty');
+  });
+
   test('rejects unsupported HTTP client, AWS endpoint, and provider field forms', () => {
     const invalid: readonly unknown[] = [
       { tracing: { unexpected_setting: true } },

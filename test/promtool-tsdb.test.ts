@@ -220,6 +220,47 @@ describe('promtool TSDB import and inspection', () => {
     expect(output).toContain('# EOF');
   });
 
+  test('requires OpenMetrics 2 for UTF-8 metric and label names', () => {
+    const series = (metric: string, label: string) => {
+      const labels = normalizeLabels([
+        { name: '__name__', value: metric },
+        { name: label, value: 'api' },
+      ]);
+      return {
+        series: [{
+          labels,
+          samples: [createSample({ labels, timestamp: 1_000, value: 1 })],
+        }],
+        exemplars: [], metadata: [],
+      };
+    };
+    const metric = series('réponses', 'job');
+    const label = series('responses', 'service.name');
+    expect(() => formatTsdbDumpOpenMetrics(metric))
+      .toThrow('cannot represent metric name');
+    expect(() => formatTsdbDumpOpenMetrics(label))
+      .toThrow('cannot represent label name');
+    expect(formatTsdbDumpOpenMetrics2(metric)).toContain('réponses');
+    expect(formatTsdbDumpOpenMetrics2(label)).toContain('service.name');
+  });
+
+  test('requires OpenMetrics 2 for UTF-8 exemplar labels', () => {
+    const labels = normalizeLabels([{ name: '__name__', value: 'requests' }]);
+    const data = {
+      series: [{
+        labels, samples: [createSample({ labels, timestamp: 1_000, value: 1 })],
+      }],
+      exemplars: [createExemplar({
+        seriesLabels: labels, labels: [{ name: 'trace.id', value: 'abc' }],
+        timestamp: 1_000, value: 1,
+      })],
+      metadata: [],
+    };
+    expect(() => formatTsdbDumpOpenMetrics(data))
+      .toThrow('cannot represent label name');
+    expect(formatTsdbDumpOpenMetrics2(data)).toContain('trace.id');
+  });
+
   test('filters dumps by time and selector, and validates paths, matchers, and limits', async () => {
     const path = await temporaryDirectory();
     await createBlocksFromOpenMetrics(openMetrics, path);

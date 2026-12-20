@@ -22,6 +22,71 @@ function redirect(location: string): Response {
 }
 
 describe('HTTP client cleanup paths', () => {
+  test('follows redirects with the appropriate method and body', async () => {
+    const client = new HttpClient(undefined);
+    const calls: Array<{ method: string; body: unknown }> = [];
+    undiciMock.fetch.mockImplementation(async (_url, init) => {
+      calls.push({ method: init.method, body: init.body });
+      if (calls.length === 1) {
+        return new Response(null, {
+          status: 307, headers: { location: '/next' },
+        });
+      }
+      if (calls.length === 2) {
+        return new Response(null, {
+          status: 303, headers: { location: '/done' },
+        });
+      }
+      return new Response('done');
+    });
+    try {
+      const response = await client.request('http://example.test/start', {
+        method: 'POST', body: 'sample',
+      });
+      expect(await response.text()).toBe('done');
+      expect(calls).toEqual([
+        { method: 'POST', body: 'sample' },
+        { method: 'POST', body: 'sample' },
+        { method: 'GET', body: undefined },
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('respects redirect and header options', async () => {
+    const client = new HttpClient({
+      followRedirects: true,
+      proxyFromEnvironment: false,
+      proxyConnectHeader: {},
+      httpHeaders: {
+        'x-region': { values: ['west'], secrets: [], files: [] },
+      },
+    });
+    const headers: Array<string | null> = [];
+    undiciMock.fetch.mockImplementation(async (_url, init) => {
+      headers.push(init.headers.get('x-region'));
+      return new Response(null, {
+        status: 302, headers: { location: '/next' },
+      });
+    });
+    try {
+      const request = { headers: { 'x-region': 'east' } };
+      const options = { followRedirects: false };
+      expect((await client.request('http://example.test/', request, options))
+        .status).toBe(302);
+      await client.request('http://example.test/', request, {
+        ...options, preserveRequestHeaders: ['x-region'],
+      });
+      await client.request('http://example.test/', request, {
+        ...options, skipConfiguredHeaders: true,
+      });
+      expect(headers).toEqual(['west', 'east', 'east']);
+    } finally {
+      await client.close();
+    }
+  });
+
   test('swallows a response-body cancellation failure after truncation', async () => {
     const body = new ReadableStream<Uint8Array>({
       pull(controller) { controller.enqueue(Uint8Array.from([97, 98])); },
@@ -43,6 +108,42 @@ describe('HTTP client cleanup paths', () => {
     await expect(looping.request('http://origin.example/')).rejects.toThrow('exceeded 10 redirects');
     expect(undiciMock.fetch).toHaveBeenCalledTimes(11);
     await looping.close();
+  });
+
+  test('follows token endpoint redirects with the right request method', async () => {
+    const client = new HttpClient({
+      followRedirects: true, proxyFromEnvironment: false,
+      proxyConnectHeader: {}, httpHeaders: {},
+      oauth2: {
+        clientId: 'metrics', grantType: 'client_credentials',
+        signatureAlgorithm: 'RS256', claims: {}, scopes: [],
+        tokenUrl: 'http://auth.example/token', endpointParams: {},
+      },
+    });
+    const calls: Array<{ method: string; body: unknown }> = [];
+    undiciMock.fetch.mockImplementation(async (_url, init) => {
+      calls.push({ method: init.method, body: init.body });
+      if (calls.length === 1) {
+        return new Response(null, {
+          status: 307, headers: { location: '/next' },
+        });
+      }
+      if (calls.length === 2) {
+        return new Response(null, {
+          status: 303, headers: { location: '/complete' },
+        });
+      }
+      return new Response(JSON.stringify({ access_token: 'sample' }));
+    });
+    try {
+      await expect(client.authorizationHeader()).resolves.toBe('Bearer sample');
+      expect(calls.map(({ method }) => method))
+        .toEqual(['POST', 'POST', 'GET']);
+      expect(calls[0]?.body).toBe(calls[1]?.body);
+      expect(calls[2]?.body).toBeUndefined();
+    } finally {
+      await client.close();
+    }
   });
 
   test('removes failed dispatcher creations so later requests can retry setup', async () => {

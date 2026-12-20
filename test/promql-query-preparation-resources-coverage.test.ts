@@ -125,4 +125,30 @@ describe('PromQL query preparation resource coverage', () => {
       onInstantResultLease: () => {throw new Error('lease callback rejected');},
     })).rejects.toThrow('lease callback rejected');
   });
+
+  test('releases range result resources when the consumer rejects them',
+    async () => {
+      directory = await mkdtemp(
+        join(tmpdir(), 'prometheus-ts-range-resource-'),
+      );
+      database = await TimeSeriesDatabase.open({ directory });
+      const engine = new PromQLQueryEngine(database);
+      let releaseResult: (() => void) | undefined;
+      const result = await engine.evaluateRangeAsync(
+        'absent(missing_metric)', 1_000, 2_000, 1_000, {
+          onRangeResultLease: (release) => {releaseResult = release;},
+        },
+      );
+      expect(result.series).toHaveLength(1);
+      expect(result.series[0]?.samples).toHaveLength(2);
+      expect(releaseResult).toBeDefined();
+      releaseResult!();
+      releaseResult!();
+      const failure = new Error('range consumer failed');
+      await expect(engine.evaluateRangeAsync(
+        'absent(missing_metric)', 1_000, 2_000, 1_000, {
+          onRangeResultLease: () => {throw failure;},
+        },
+      )).rejects.toBe(failure);
+    });
 });

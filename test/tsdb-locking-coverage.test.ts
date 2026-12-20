@@ -212,6 +212,34 @@ test('recovers stale lock tokens and rejects an existing recovery marker', async
   );
 });
 
+test('recovers stale recovery markers from a previous boot', async () => {
+  const identity = await processIdentity();
+  const previousBoot = identity.replace(/^[0-9a-f]/u,
+    (first) => first === '0' ? '1' : '0');
+  const directory = await temporaryDirectory();
+  const owner = {
+    pid: process.pid, host: hostname(), processIdentity: previousBoot,
+    token: 'old-boot',
+  };
+  await writeOwner(directory, owner);
+  await writeFile(join(directory, 'LOCK.recovery'), JSON.stringify(owner));
+  const lock = await acquireStorageLock(directory);
+  expect(lock.token).not.toBe(owner.token);
+  await lock.release();
+  await expect(readFile(join(directory, 'LOCK.recovery')))
+    .rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('preserves invalid lock contents when releasing ownership fails', async () => {
+  const directory = await temporaryDirectory();
+  const lock = await acquireStorageLock(directory);
+  await writeFile(lock.path, '{invalid');
+  await expect(lock.release()).rejects.toBeInstanceOf(SyntaxError);
+  expect(await readFile(lock.path, 'utf8')).toBe('{invalid');
+  await expect(acquireStorageLock(join(directory, 'missing')))
+    .rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 test('reports changed ownership and releases all locks in reverse order', async () => {
   const directory = await temporaryDirectory();
   const lock = await acquireStorageLock(directory);

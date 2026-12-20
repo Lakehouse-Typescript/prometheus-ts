@@ -369,7 +369,8 @@ describe('cooperative call handler C coverage', () => {
         200,
         queryContext,
       ),
-    ).rejects.toThrow('anchored is not supported with count_over_time');
+    ).rejects.toThrow('anchored modifier can only be used with: '
+      + 'changes, delta, increase, rate, resets - not with count_over_time');
     const missingMetadata = makeHandler({ rangeMetadata: undefined });
     missingMetadata.runtime.infoFunction
       .rangeExpressionMetadata.mockReturnValue(undefined);

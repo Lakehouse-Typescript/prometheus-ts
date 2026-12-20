@@ -325,7 +325,7 @@ describe('PromQL query execution', () => {
     );
     expect(engine.evaluate('mixed_smoothed smoothed', 2_000)).toMatchObject({
       kind: 'vector',
-      samples: [expect.objectContaining({ value: 1 })],
+      samples: [],
     });
     expect(engine.evaluate('one_sided_smoothed smoothed', 2_000)).toMatchObject(
       { kind: 'vector', samples: [] },
@@ -596,7 +596,7 @@ describe('PromQL query execution', () => {
         3_000,
       ),
     ).toThrow(
-      'group_left requires the right side to have unique matching labels',
+      'on the right hand-side of the operation',
     );
     const groupRight = engine.evaluate(
       'left_metric + on(job, instance) group_right right_metric',
@@ -626,7 +626,7 @@ describe('PromQL query execution', () => {
     expect(() =>
       engine.evaluate('left_metric + on(job) group_right right_metric', 3_000),
     ).toThrow(
-      'group_right requires the left side to have unique matching labels',
+      'on the left hand-side of the operation',
     );
     expect(() =>
       engine.evaluate(
@@ -718,7 +718,7 @@ describe('PromQL query execution', () => {
         },
         4_000,
       ),
-    ).toThrow('unmodified label selector');
+    ).toThrow('instant label selector');
     expect(() => experimental.evaluate('info(up[1m])', 4_000)).toThrow(
       'expects an instant vector',
     );
@@ -732,7 +732,7 @@ describe('PromQL query execution', () => {
     ]);
     expect(() =>
       experimental.evaluate('info(up, {__name__=~".+_info"})', 4_000),
-    ).toThrow('conflicting values for data label "team"');
+    ).toThrow('conflicting label: team');
   });
 
   test('rejects same-timestamp and native histogram info series', async () => {
@@ -843,7 +843,13 @@ describe('PromQL query execution', () => {
           { name: 'job', value: 'api' },
         ]),
         timestamp: 3_000,
-        histogram: { ...nativeHistogram, zeroThreshold: 0.25 },
+        histogram: {
+          representation: 'integer', schema: -53, count: 2n, sum: 1,
+          zeroCount: 0n, zeroThreshold: 0, negativeSpans: [],
+          positiveSpans: [{ offset: 0, length: 2 }], negativeDeltas: [],
+          positiveDeltas: [1n, 0n], customValues: [1],
+          counterResetHint: 'unknown',
+        },
       }),
       createNativeHistogramSample({
         labels: normalizeLabels([
@@ -1042,7 +1048,7 @@ describe('PromQL query execution', () => {
     ]);
     expect(() =>
       engine.evaluate('left_metric + on(job, instance) ambiguous_right', 3_000),
-    ).toThrow('Many-to-many vector matching is not supported');
+    ).toThrow('found duplicate series for the match group');
   });
 
   test('covers custom and sparse histograms, histogram resets, and classic quantile edges', async () => {
@@ -1213,7 +1219,7 @@ describe('PromQL query execution', () => {
     expect(annotations).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          message: expect.stringContaining('non-monotonic'),
+          message: expect.stringContaining('fixed for monotonicity'),
         }),
       ]),
     );
@@ -1392,8 +1398,17 @@ describe('PromQL query execution', () => {
       startTimestampEngine.evaluate(
         'increase(gauge_histogram[5m] smoothed)',
         3_000,
+        { onAnnotation: (annotation) => annotations.push(annotation) },
       ),
-    ).toMatchObject({ kind: 'vector', samples: [] });
+    ).toMatchObject({
+      kind: 'vector', samples: [expect.objectContaining({ kind: 'histogram' })],
+    });
+    expect(annotations).toContainEqual(expect.objectContaining({
+      level: 'warning',
+      message: expect.stringContaining(
+        'native histogram metric is not a counter',
+      ),
+    }));
     expect(annotations).toContainEqual(
       expect.objectContaining({
         level: 'warning',
@@ -1751,11 +1766,11 @@ describe('PromQL query execution', () => {
     });
     expect(experimental.evaluate('max_of(0 / 0, 5)', 3_000)).toEqual({
       kind: 'scalar',
-      value: 5,
+      value: Number.NaN,
     });
     expect(experimental.evaluate('min_of(0 / 0, 5)', 3_000)).toEqual({
       kind: 'scalar',
-      value: 5,
+      value: Number.NaN,
     });
     expect(
       experimental.evaluate('sort_by_label(temperature_celsius, "room")', 3_000)
@@ -2403,7 +2418,8 @@ describe('PromQL query execution', () => {
     ).toThrow('quantile_over_time expects 2 arguments');
     expect(() =>
       engine.evaluate('irate(temperature_celsius[5m] smoothed)', 3_000),
-    ).toThrow('smoothed is not supported with irate');
+    ).toThrow('smoothed modifier can only be used with: '
+      + 'delta, increase, rate - not with irate');
     expect(
       engine.evaluate('sum_over_time(temperature_celsius[5m])', 3_000).kind,
     ).toBe('vector');
@@ -2455,7 +2471,7 @@ describe('PromQL query execution', () => {
         3_000,
       ).kind,
     ).toBe('vector');
-    expect(
+    expect(() =>
       engine.evaluate(
         {
           kind: 'aggregate',
@@ -2464,7 +2480,7 @@ describe('PromQL query execution', () => {
         } as Expression,
         3_000,
       ),
-    ).toMatchObject({ kind: 'vector', samples: [] });
+    ).toThrow('invalid label name ""');
     expect(engine.evaluate('year(vector(0 / 0))', 3_000)).toMatchObject({
       kind: 'vector',
       samples: [expect.objectContaining({ value: Number.NaN })],
@@ -6131,7 +6147,7 @@ describe('native histogram PromQL', () => {
     });
     expect(
       annotations.some((message) =>
-        message.includes('adjusted non-monotonic bucket counts'),
+        message.includes('input to histogram_quantile needed to be fixed'),
       ),
     ).toBe(true);
     expect(
@@ -6148,7 +6164,7 @@ describe('native histogram PromQL', () => {
     ).toBe('vector');
     expect(
       unnamedAnnotations.some((message) =>
-        message.includes('a classic histogram'),
+        message.includes('input to histogram_quantile needed to be fixed'),
       ),
     ).toBe(true);
 
@@ -6279,7 +6295,7 @@ describe('native histogram PromQL', () => {
     );
     expect(
       annotations.some((message) =>
-        message.includes('falls above all non-NaN observations'),
+        message.includes('result is NaN'),
       ),
     ).toBe(true);
   });
@@ -6593,7 +6609,7 @@ describe('native histogram PromQL', () => {
     ).toBe('vector');
     expect(
       annotations.some((message) =>
-        message.includes('counted only bucketed observations'),
+        message.includes('excluded from all fractions'),
       ),
     ).toBe(true);
   });
@@ -6944,11 +6960,11 @@ describe('native histogram PromQL', () => {
     ) {
       expect(resetIncrease.samples[0].histogram.count).toBe(12);
     }
-    for (const name of [
-      'gauge_transition',
-      'count_decrease',
-      'bucket_decrease',
-    ]) {
+    expect(engine.evaluate('resets(gauge_transition[5m])', 3_000))
+      .toMatchObject({
+      kind: 'vector', samples: [{ value: 0 }],
+    });
+    for (const name of ['count_decrease', 'bucket_decrease']) {
       expect(engine.evaluate(`resets(${name}[5m])`, 3_000)).toMatchObject({
         kind: 'vector',
         samples: [{ value: 1 }],
@@ -7078,7 +7094,7 @@ describe('native histogram PromQL', () => {
       createNativeHistogramSample({
         labels: labels('smoothed_incompatible'),
         timestamp: 3_000,
-        histogram: { ...virtualStandard(4), zeroThreshold: 0.25 },
+        histogram: customHistogram,
       }),
       createNativeHistogramSample({
         labels: labels('smoothed_custom_histogram'),

@@ -199,6 +199,38 @@ test('enforces synchronous series, label, and sample response budgets', () => {
   ).toThrow('series exceeds its label limit');
 });
 
+test('applies external labels and matchers consistently in asynchronous reads', async () => {
+  const externalLabels = { cluster: 'west', region: 'eu' };
+  const externalQuery = {
+    ...query,
+    matchers: [...matchers, {
+      name: 'cluster', operator: '=' as const, value: 'west',
+    }],
+  };
+  const raw = [timeSeries(labels, [sample(1)])];
+  const examples = [exemplar()];
+  const database = asyncDatabase(asyncQueryable(raw), examples);
+  const expected = querySeries(
+    syncDatabase(raw, examples), externalQuery, externalLabels,
+  );
+
+  const actual = await querySeriesAsync(
+    database, externalQuery, externalLabels,
+  );
+  expect(actual).toEqual(expected);
+  expect(database.prepareQuery).toHaveBeenCalledWith([{
+    start: 0,
+    end: 10_000,
+    matchers: [...matchers, { name: 'cluster', operator: '=', value: '' }],
+  }], expect.any(Object));
+  expect(expected[0]?.labels).toContainEqual({ name: 'region', value: 'eu' });
+  const withoutExemplars = await querySeriesAsync(
+    database, externalQuery, externalLabels, undefined, undefined, false,
+  );
+  expect(withoutExemplars[0]?.exemplars).toEqual([]);
+  expect(database.selectExemplarsAsync).toHaveBeenCalledTimes(1);
+});
+
 test('checks cancellation and iterates through iterator and selection fallbacks', async () => {
   expect(() => remoteReadContext().checkTimeout()).not.toThrow();
   const controller = new AbortController();

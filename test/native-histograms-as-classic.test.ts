@@ -5,6 +5,10 @@ import { createSample, type Sample, type TimeSeries } from '../src/model/sample.
 import {
   nativeHistogramsAsClassicQueryable,
 } from '../src/storage/native-histograms-as-classic.js';
+import {
+  estimateSelectedRanges, estimateSelectedRangesCooperatively,
+  mergeTimeSeriesCooperatively,
+} from '../src/storage/native-histograms-as-classic-operations.js';
 import type {
   QueryExecutionContext,
   QuerySelectorRange,
@@ -90,6 +94,47 @@ function fakeStorage(samples: readonly Sample[], extras: Readonly<{
 }
 
 describe('native histogram projection into classic selectors', () => {
+  test('filters projected buckets and handles storage without iterators',
+    async () => {
+      const native = histogram(1_000);
+      const storage = fakeStorage([native]);
+      const context: QueryExecutionContext = { checkTimeout: vi.fn() };
+      const matchers = selector('latency_bucket', [
+        { name: 'le', operator: '=~', value: '0.*' },
+      ]);
+      const selectors = [{ matchers, start: 0, end: 2_000 }];
+      const estimate = await estimateSelectedRangesCooperatively(
+        storage, selectors, context,
+      );
+      const expected = estimateSelectedRanges(storage, selectors, context);
+      expect(estimate).toEqual(expected);
+
+      storage.iterateInstant = async function* (labels, time, lookback, ctx) {
+        yield* storage.selectInstant(labels, time, lookback, ctx);
+      };
+      storage.iterateRawRange = async function* (labels, range, ctx) {
+        yield* storage.selectRange(labels, range, ctx);
+      };
+      const queryable = nativeHistogramsAsClassicQueryable(storage);
+      const instant: Sample[] = [];
+      const instantStream = queryable.iterateInstant!(matchers, 1_000, 5_000);
+      for await (const item of instantStream) {
+        instant.push(item);
+      }
+      expect(instant).toHaveLength(1);
+      expect(instant[0]).toMatchObject({ value: 2 });
+      const ranges: TimeSeries[] = [];
+      const rangeStream = queryable.iterateRawRange!(matchers, selectors[0]!);
+      for await (const item of rangeStream) {
+        ranges.push(item);
+      }
+      expect(ranges).toHaveLength(1);
+      expect(ranges[0]?.samples).toEqual(instant);
+      const empty = { labels: native.labels, samples: [] };
+      const merged = await mergeTimeSeriesCooperatively([empty], [], context);
+      expect(merged).toEqual([]);
+    });
+
   test('converts classic count, sum, and custom buckets for instant selectors', () => {
     const native = histogram(1_000);
     const storage = fakeStorage([native]);
@@ -377,5 +422,40 @@ describe('native histogram projection into classic selectors', () => {
     storage.prepareQuery = undefined;
 
     expect(nativeHistogramsAsClassicQueryable(storage).prepareQuery).toBeUndefined();
+  });
+
+  test('preserves stale markers and costs in async projections', async () => {
+    const storage = fakeStorage([
+      histogram(1_000, [0.5, 1], [2n, 3n]),
+      histogram(2_000, [1], [4n]),
+      histogram(3_000, [1], [0n], true, 2_500),
+      float('latency', 4_000, 9, { job: 'api' }),
+    ]);
+    storage.iterateRawRange = async function* (matchers, range, context) {
+      for (const series of storage.selectRange(matchers, range, context)) {
+        yield series;
+      }
+    };
+    const queryable = nativeHistogramsAsClassicQueryable(storage);
+    const matchers = selector('latency_bucket');
+    const range = { start: 0, end: 4_000 };
+    const actual: TimeSeries[] = [];
+    for await (const series of queryable.iterateRawRange!(matchers, range)) {
+      actual.push(series);
+    }
+    expect(actual).toEqual(queryable.selectRange(matchers, range));
+    expect(actual.flatMap(({ samples }) => samples)
+      .filter(({ stale }) => stale)).toHaveLength(3);
+
+    const selectors = [
+      { matchers, ...range, estimatedEvaluations: 3, sampleWindowMs: 1_000 },
+      {
+        matchers, ...range, estimatedEvaluations: 2,
+        instantSamplesPerEvaluation: 2,
+      },
+    ];
+    const context = { checkTimeout: vi.fn() };
+    expect(await queryable.estimateQueryCostAsync!(selectors, context))
+      .toEqual(queryable.estimateQueryCost!(selectors, context));
   });
 });

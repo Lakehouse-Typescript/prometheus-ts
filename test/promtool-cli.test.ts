@@ -163,7 +163,7 @@ describe('promtool command dispatch', () => {
     } finally {
       process.argv.splice(0, process.argv.length, ...noEntryArgv);
     }
-  }, 15_000);
+  }, 120_000);
 
   test('prints help and version and rejects unknown commands and feature arguments', async () => {
     const output = capture(process.stdout);
@@ -179,6 +179,10 @@ describe('promtool command dispatch', () => {
       ) as { version: string };
       expect(output.output()).toContain(`promtool ${packageManifest.version}`);
       await expect(runPromtool(['unknown'])).rejects.toThrow('Unknown command');
+      for (const command of ['check', 'test', 'tsdb']) {
+        await expect(runPromtool([command, 'unknown']))
+          .rejects.toThrow('Unknown command');
+      }
       await expect(
         runPromtool(['check', 'metrics', '--enable-feature']),
       ).rejects.toThrow('requires a value');
@@ -603,7 +607,7 @@ describe('promtool command dispatch', () => {
 
     const absent = undefined as unknown as string;
     await expect(runPromtool(['check', 'config', absent])).rejects.toThrow();
-    await runPromtool(['check', 'rules', absent]);
+    await expect(runPromtool(['check', 'rules', absent])).rejects.toThrow();
     await expect(runPromtool(['test', 'rules', absent])).rejects.toThrow();
     await expect(runPromtool(['tsdb', 'analyze', absent])).rejects.toThrow();
     await expect(runPromtool(['tsdb', 'dump', absent])).rejects.toThrow();

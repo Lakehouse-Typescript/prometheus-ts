@@ -29,6 +29,7 @@ import {
   iterateIndexedSeriesChunks,
   materializeIndexSymbols,
   maxDecodedSeriesCacheBytes,
+  maxDecodedSymbolCacheBytes,
   maxMaterializedIndexSeriesCacheBytes,
   packedChunkMetadataBytesByIndex,
   prometheusBlockIndexDecodedSeriesCache,
@@ -170,6 +171,61 @@ test('caches decoded series, reports cache sizes, and removes entries by cache i
   forgetDecodedSeries(cacheId);
   expect(cachedDecodedSeries(cacheId, 7)).toBeUndefined();
   expect(cachedDecodedSeries(anotherId, 7)).toBeUndefined();
+});
+
+test('evicts the least recently used decoded series and symbols', () => {
+  const cacheId = allocateDecodedSeriesCacheId();
+  const otherId = allocateDecodedSeriesCacheId();
+  const entries = [indexSeries(1), indexSeries(2), indexSeries(3)];
+  const bytes = Buffer.alloc(3 * 1024 * 1024);
+  try {
+    for (const series of entries) {
+      chunksByIndexSeries.set(series, { kind: 'encoded', bytes, length: 1 });
+    }
+    rememberDecodedSeries(cacheId, entries[0]!);
+    rememberDecodedSeries(cacheId, entries[1]!);
+    expect(cachedDecodedSeries(cacheId, 1)).toBe(entries[0]);
+    rememberDecodedSeries(cacheId, entries[2]!);
+    expect(cachedDecodedSeries(cacheId, 2)).toBeUndefined();
+    expect(cachedDecodedSeries(cacheId, 3)).toBe(entries[2]);
+    rememberDecodedSeries(cacheId, entries[0]!);
+    rememberDecodedSeries(otherId, entries[1]!);
+    forgetDecodedSeries(cacheId);
+    expect(cachedDecodedSeries(otherId, 2)).toBe(entries[1]);
+
+    const symbols = ['a', 'b', 'c'].map((letter) =>
+      Buffer.alloc(1_000_000, letter));
+    const records = symbols.map((symbol) => Buffer.concat([
+      unsigned(symbol.length), symbol,
+    ]));
+    const offsets = [0];
+    for (const record of records) {
+      offsets.push(offsets.at(-1)! + record.length);
+    }
+    const compact = {
+      bytes: Buffer.concat(records), offsets: Uint32Array.from(offsets),
+    };
+    expect(blockIndexSymbol(compact, 0, cacheId)?.length).toBe(1_000_000);
+    blockIndexSymbol(compact, 1, cacheId);
+    blockIndexSymbol(compact, 0, cacheId);
+    blockIndexSymbol(compact, 2, cacheId);
+    const hasSymbol = (id: number, index: number) =>
+      decodedSymbolCache.has(decodedSymbolCacheKey(id, index));
+    expect(hasSymbol(cacheId, 1)).toBe(false);
+    expect(hasSymbol(cacheId, 0)).toBe(true);
+
+    const oversized = Buffer.alloc(maxDecodedSymbolCacheBytes / 2, 97);
+    const record = Buffer.concat([unsigned(oversized.length), oversized]);
+    expect(blockIndexSymbol({
+      bytes: record, offsets: new Uint32Array([0, record.length]),
+    }, 0, otherId)?.length).toBe(oversized.length);
+    expect(hasSymbol(otherId, 0)).toBe(false);
+  } finally {
+    forgetDecodedSeries(cacheId);
+    forgetDecodedSeries(otherId);
+    forgetDecodedSymbols(cacheId);
+    forgetDecodedSymbols(otherId);
+  }
 });
 
 test('maintains materialized series LRU accounting and exposes block metadata', () => {

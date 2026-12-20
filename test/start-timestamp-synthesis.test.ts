@@ -33,6 +33,39 @@ function histogram(count: bigint, sum: number, timestamp: number, hint: NativeHi
 }
 
 describe('scrape start timestamp synthesis', () => {
+  test('moves covered buckets into a widened zero bucket', () => {
+    const metadata = [createMetricMetadata({
+      metricFamilyName: 'latency', type: 'histogram', help: '', unit: '',
+    })];
+    const labels = normalizeLabels([{ name: '__name__', value: 'latency' }]);
+    const before = createNativeHistogramSample({
+      labels, timestamp: 1_000,
+      histogram: {
+        representation: 'integer', schema: 0, count: 4n, sum: 2,
+        zeroCount: 1n, zeroThreshold: 0.25,
+        negativeSpans: [{ offset: 0, length: 1 }], negativeDeltas: [2n],
+        positiveSpans: [{ offset: 0, length: 1 }], positiveDeltas: [1n],
+        customValues: [], counterResetHint: 'unknown',
+      },
+    });
+    const after = createNativeHistogramSample({
+      labels, timestamp: 2_000,
+      histogram: {
+        representation: 'integer', schema: 0, count: 10n, sum: 5,
+        zeroCount: 4n, zeroThreshold: 1,
+        negativeSpans: [{ offset: 1, length: 1 }], negativeDeltas: [3n],
+        positiveSpans: [{ offset: 1, length: 1 }], positiveDeltas: [3n],
+        customValues: [], counterResetHint: 'unknown',
+      },
+    });
+    const state = synthesizeStartTimestamp(before, metadata, undefined).state;
+    expect(synthesizeStartTimestamp(after, metadata, state).sample)
+      .toMatchObject({ startTimestamp: 1_000, histogram: {
+        count: 6n, zeroCount: 0n, zeroThreshold: 1,
+        negativeDeltas: [3n], positiveDeltas: [3n],
+      } });
+  });
+
   test('tracks cumulative floats, identifies resets and ignores stale or out-of-order samples', () => {
     const first = synthesizeStartTimestamp(counter(10, 1_000), counterMetadata, undefined);
     expect(first.sample).toBeUndefined();

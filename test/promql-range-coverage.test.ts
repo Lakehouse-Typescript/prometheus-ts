@@ -507,7 +507,7 @@ describe('PromQL cooperative range fast paths', () => {
     );
     expect(mixedSmoothed).toMatchObject({
       kind: 'vector',
-      samples: [expect.objectContaining({ value: 1 })],
+      samples: [],
     });
     const mixedHistogram = await engine.evaluateAsync(
       'histogram_mixed smoothed',
@@ -515,11 +515,18 @@ describe('PromQL cooperative range fast paths', () => {
     );
     expect(mixedHistogram).toMatchObject({
       kind: 'vector',
-      samples: [expect.objectContaining({ kind: 'histogram' })],
+      samples: [],
     });
     expect(
       await engine.evaluateAsync('fast_metric smoothed', 35_000),
-    ).toMatchObject({ kind: 'vector', samples: [] });
+    ).toMatchObject({
+      kind: 'vector',
+      samples: expect.arrayContaining([
+        expect.objectContaining({ value: 8 }),
+        expect.objectContaining({ value: 9 }),
+        expect.objectContaining({ value: 3 }),
+      ]),
+    });
 
     for (const query of [
       '1',

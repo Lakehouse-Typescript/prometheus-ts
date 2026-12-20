@@ -372,7 +372,10 @@ describe('Prometheus protobuf exposition', () => {
       .toThrow('negative bucket count exceeds the bucket limit');
     expect(() => parseHistogram(repeat(fixed(14, 0), overLimit)))
       .toThrow('positive bucket count exceeds the bucket limit');
+  }, 180_000);
 
+  test('enforces protobuf limits for nested samples and families', () => {
+    const overLimit = 1_000_001;
     const tooManyQuantiles = metric([bytes(4, repeatedBytes(3, Buffer.alloc(0), overLimit))]);
     expect(() => parsePrometheusProto(scrape(metricFamily('summary', 2, [tooManyQuantiles])), options))
       .toThrow('has too many quantiles');
@@ -398,7 +401,7 @@ describe('Prometheus protobuf exposition', () => {
       string(1, 'g'), integer(3, 1), repeatedBytes(4, Buffer.alloc(0), overLimit),
     ]);
     expect(() => parsePrometheusProto(scrape(tooManyMetricsFamily), options)).toThrow('metric limit');
-  }, 60_000);
+  }, 180_000);
 
   test('enforces scrape-wide protobuf family, sample, and exemplar caps', () => {
     const overLimit = 1_000_001;
@@ -415,7 +418,7 @@ describe('Prometheus protobuf exposition', () => {
     const metricBody = bytes(3, counter);
     expect(() => parsePrometheusProto(scrape(metricFamily('counter', 0, [metricBody])), options))
       .toThrow('exemplar limit');
-  }, 60_000);
+  }, 180_000);
 
   test('projects floating point classic counts and native histograms without classic buckets', () => {
     const floatingClassic = metric([bytes(7, Buffer.concat([

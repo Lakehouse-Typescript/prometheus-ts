@@ -27,6 +27,7 @@ import {
   RemoteWriteQueue,
 } from '../src/remote/index.js';
 import { encodeV2 } from '../src/remote/write-encode-protobuf.js';
+import { decodeRemoteWriteV2 } from '../src/remote/write-v2.js';
 import { TimeSeriesDatabase } from '../src/tsdb/database.js';
 import { HttpClient } from '../src/util/http-client.js';
 
@@ -149,6 +150,73 @@ const labels = normalizeLabels([
 ]);
 
 describe('remote read manager', () => {
+  test('releases decoded sample reservations in both accounting modes',
+    async () => {
+      const remote = await TimeSeriesDatabase.open({
+        directory: await directory('prometheus-ts-accounting-remote-'),
+      });
+      const local = await TimeSeriesDatabase.open({
+        directory: await directory('prometheus-ts-accounting-local-'),
+      });
+      const timestamp = Date.now();
+      await remote.append([1, 2].map((offset) => createSample({
+        labels, timestamp: timestamp + offset, value: offset,
+      })));
+      const url = await listen(async (request, response) => {
+        const decoded = decodeRemoteReadRequest(await bodyOf(request));
+        response.setHeader('content-type', 'application/x-protobuf');
+        response.end(encodeRemoteReadSamplesBody(remote, decoded.queries, {}));
+      });
+      const manager = new RemoteReadManager(local, [readConfig(url)]);
+      const selector = {
+        start: timestamp, end: timestamp + 3, matchers: [],
+      };
+      try {
+        const leases: Array<{
+          reserve: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn>;
+        }> = [];
+        const releases: Array<ReturnType<typeof vi.fn>> = [];
+        const reserveBytes = vi.fn((_size: number) => {
+          const release = vi.fn();
+          releases.push(release);
+          return release;
+        });
+        const context = {
+          checkTimeout: () => undefined,
+          reservePreparedQueryBytes: reserveBytes,
+        };
+        const snapshot = await manager.prepareQuery([selector], context);
+        expect(snapshot.selectRange([], selector)[0]?.samples).toHaveLength(2);
+        expect(reserveBytes.mock.calls.filter(([size]) => size === 1_024))
+          .toHaveLength(3);
+        for (const release of releases) {
+          expect(release).toHaveBeenCalledOnce();
+        }
+
+        const leased = await manager.prepareQuery([selector], {
+          ...context,
+          createPreparedQueryByteLease: () => {
+            const lease = { reserve: vi.fn(), release: vi.fn() };
+            leases.push(lease);
+            return lease;
+          },
+        });
+        expect(leased.selectRange([], selector)[0]?.samples).toHaveLength(2);
+        expect(leases).toHaveLength(2);
+        expect(leases[1]?.reserve.mock.calls).toEqual([[1_024], [1_024]]);
+        for (const lease of leases) {
+          expect(lease.release).toHaveBeenCalledOnce();
+        }
+        for (const release of releases) {
+          expect(release).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await manager.stop();
+        await local.close();
+        await remote.close();
+      }
+    });
+
   test('prepares remote queries, filters external labels, merges data, reloads and reports failures', async () => {
     const now = Date.now();
     const remoteDbPath = await directory('prometheus-ts-remote-source-');
@@ -719,6 +787,40 @@ describe('remote read manager', () => {
 });
 
 describe('remote write queue journal and delivery', () => {
+  test('batches queued requests and retries the combined payload', async () => {
+    const path = await directory('prometheus-ts-remote-batch-');
+    const received: number[][] = [];
+    const url = await listen(async (request, response) => {
+      const decoded = decodeRemoteWriteV2(await bodyOf(request));
+      received.push(decoded.samples.map((sample) => sample.timestamp));
+      response.writeHead(received.length === 1 ? 503 : 202).end();
+    });
+    const config = writeConfig(url, {
+      queueConfig: {
+        capacity: 100, maxSamplesPerSend: 3, batchSendDeadlineMs: 20,
+        minShards: 1, maxShards: 3, minBackoffMs: 1, maxBackoffMs: 10,
+      },
+    });
+    const queue = new RemoteWriteQueue(config, {}, path);
+    await queue.prepare();
+    try {
+      for (const timestamp of [1, 2, 3, 4]) {
+        await queue.append({
+          samples: [createSample({ labels, timestamp, value: timestamp })],
+          exemplars: [], metadata: [],
+        });
+      }
+      queue.start();
+      await waitFor(() => queue.metrics().pendingRequests === 0);
+      expect(received).toEqual([[1, 2, 3], [1, 2, 3], [4]]);
+      expect(queue.metrics()).toMatchObject({
+        sentSamples: 4, retriedRequests: 1,
+      });
+    } finally {
+      await queue.stop();
+    }
+  });
+
   test('rejects corrupt complete journal records with field-specific errors', async () => {
     const invalidEntries: readonly Readonly<{
       entry: unknown;

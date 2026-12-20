@@ -75,7 +75,8 @@ function startOffsets(source: string): readonly (number | undefined)[] {
     const match = /^(.+?)(?:([+-])(\d+(?:ms|[smhdwy])))?(?:x(\d+))?$/u.exec(
       token,
     )!;
-    const count = Number(match[4] ?? 0) + 1;
+    const count = match[1] === '_'
+      ? Number(match[4] ?? 1) : Number(match[4] ?? 0) + 1;
     if (match[1] === '_') {
       result.push(...Array.from({ length: count }, () => undefined));
       continue;

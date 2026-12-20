@@ -88,7 +88,7 @@ describe('PromQL compatibility regressions', () => {
     const engine = new PromQLQueryEngine(database);
 
     expect(() => engine.evaluate('left == on (id) right', 1_000))
-      .toThrow(/one-to-one|Many-to-many/u);
+      .toThrow('found duplicate series for the match group {id="x"}');
   });
 
   test('accepts 11,001 inclusive range points and rejects the next interval', () => {

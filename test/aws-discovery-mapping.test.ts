@@ -154,6 +154,57 @@ afterEach(() => {
 });
 
 describe('AWS discovery response mapping', () => {
+  test.each([
+    { provider: RdsDiscovery, command: 'DescribeDBClustersCommand',
+      clusters: [],
+      message: 'RDS DescribeDBClusters returned a repeated marker' },
+    { provider: RdsDiscovery, command: 'DescribeDBClustersCommand',
+      clusters: ['database'], message: 'repeated marker for database' },
+    { provider: RdsDiscovery, command: 'DescribeDBInstancesCommand',
+      clusters: ['database'], message: 'repeated marker for database' },
+    { provider: MskDiscovery, command: 'ListClustersV2Command',
+      clusters: [],
+      message: 'MSK ListClustersV2 returned a repeated pagination token' },
+    { provider: MskDiscovery, command: 'ListNodesCommand',
+      clusters: ['database'],
+      message: 'MSK ListNodes returned a repeated pagination token' },
+    { provider: MqDiscovery, command: 'ListBrokersCommand',
+      clusters: [],
+      message: 'MQ ListBrokers returned a repeated pagination token' },
+  ])('stops repeated pagination for $command ($clusters)', async (scenario) => {
+    let repeatedCalls = 0;
+    awsMock.send.mockImplementation(async (
+      _service: string, command: string,
+    ) => {
+      if (command === scenario.command) {
+        repeatedCalls += 1;
+        return { Marker: 'repeat', NextToken: 'repeat' };
+      }
+      if (command === 'DescribeDBClustersCommand') {
+        return { DBClusters: [{
+          DBClusterArn: 'arn:cluster:database',
+          DBClusterIdentifier: 'database',
+        }] };
+      }
+      if (command === 'DescribeClusterV2Command') {
+        return { ClusterInfo: {
+          ClusterArn: 'database', ClusterType: 'PROVISIONED',
+        } };
+      }
+      throw new Error('unexpected command ' + command);
+    });
+    const discovery = createDiscovery(scenario.provider, {
+      region: 'us-east-1', port: 9100, requestConcurrency: 1,
+      clusters: scenario.clusters, filters: [],
+    });
+    try {
+      await expect(discovery.read(signal())).rejects.toThrow(scenario.message);
+      expect(repeatedCalls).toBe(2);
+    } finally {
+      await discovery.close();
+    }
+  });
+
   test('maps EC2 instance networking, availability zones, tags, and skips unusable instances', async () => {
     awsMock.send.mockImplementation(async (_service: string, command: string) => {
       if (command === 'DescribeAvailabilityZonesCommand') {

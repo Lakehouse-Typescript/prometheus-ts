@@ -14,6 +14,15 @@ import {
 } from '../src/model/sample.js';
 import type { QueryExecutionContext } from '../src/storage/interfaces.js';
 import {
+  decodeChunkedResponse,
+  decodeRemoteReadResponse,
+  decodeSamplesResponse,
+  readChunkedSeries,
+  readEncodedChunkedResponse,
+  readQueryResult,
+  readTimeSeries,
+} from '../src/remote/read-decode.js';
+import {
   checkpointRemoteReadDecode,
   decodeChunkedResponseAsync,
   decodeRemoteReadResponseAsync,
@@ -40,6 +49,7 @@ import {
   encodeVarintField,
 } from '../src/remote/read-wire.js';
 import {
+  MAX_REMOTE_READ_RESPONSE_BYTES,
   createRemoteReadResponseBudget,
   maxRemoteReadFrameBytes,
 } from '../src/remote/read-types.js';
@@ -49,6 +59,7 @@ import {
   type RemoteReadQuery,
 } from '../src/remote/index.js';
 import { TimeSeriesDatabase } from '../src/tsdb/database.js';
+import { encodePrometheusXorChunk } from '../src/tsdb/prometheus-block.js';
 
 const directories: string[] = [];
 const histogramInput: NativeHistogramInput = {
@@ -245,6 +256,42 @@ test('validates query counts and pads empty asynchronous query results', async (
   ).resolves.toEqual([[], []]);
 });
 
+test('enforces matching synchronous and asynchronous response limits', async () => {
+  const empty = Buffer.alloc(0);
+  for (const field of [2, 4]) {
+    const series = encodeBytesField(field, empty);
+    expect(() => readTimeSeries(series, undefined, 10, 0))
+      .toThrow('sample limit');
+    await expect(readTimeSeriesAsync(series, undefined, undefined, 10, 0))
+      .rejects.toThrow('sample limit');
+  }
+  const label = encodeBytesField(1, empty);
+  expect(() => readChunkedSeries(label, undefined, 0)).toThrow('label limit');
+  await expect(readChunkedSeriesAsync(label, undefined, undefined, 0))
+    .rejects.toThrow('label limit');
+
+  const noSeries = () => ({
+    remainingSeries: 0, remainingLabels: 10, remainingSamples: 10,
+  });
+  expect(() => readQueryResult(label, undefined, noSeries()))
+    .toThrow('series limit');
+  await expect(readQueryResultAsync(label, undefined, undefined, noSeries()))
+    .rejects.toThrow('series limit');
+  expect(() => readEncodedChunkedResponse(encodeVarintField(2, 1), 1))
+    .toThrow('out of range');
+  expect(() => decodeSamplesResponse(label, 0)).toThrow('query');
+  expect(() => decodeRemoteReadResponse(empty, null, -1))
+    .toThrow('query count');
+
+  const oversized = Buffer.allocUnsafe(MAX_REMOTE_READ_RESPONSE_BYTES + 1);
+  expect(() => decodeChunkedResponse(oversized, 1)).toThrow('bytes');
+  expect(() => decodeRemoteReadResponse(oversized, null, 1)).toThrow('bytes');
+  await expect(decodeChunkedResponseAsync(oversized, 1, undefined))
+    .rejects.toThrow('bytes');
+  await expect(decodeRemoteReadResponseAsync(oversized, null, 1))
+    .rejects.toThrow('bytes');
+});
+
 test('decodes asynchronous time series and query results with shared response budgets', async () => {
   const sample = floatSample(10, 3);
   const encodedSeries = Buffer.concat([
@@ -412,4 +459,110 @@ test('checks asynchronous streamed frame lengths, checksums, and query bounds', 
       undefined,
     ),
   ).rejects.toThrow('out of range');
+});
+
+test('checks cancellation while decoding large responses and extensions', async () => {
+  const cancelled = new Error('query cancelled');
+  const context = executionContext(vi.fn(() => {throw cancelled;}));
+  const empty = Buffer.alloc(0);
+  const repeated = (field: Buffer, count: number) =>
+    Buffer.concat(Array.from({ length: count }, () => field));
+  const extension = repeated(encodeVarintField(99, 1), 4_096);
+  const emptyMessage = repeated(encodeBytesField(1, empty), 512);
+
+  for (const operation of [
+    () => readTimeSeriesAsync(extension, undefined, context),
+    () => decodeSamplesResponseAsync(emptyMessage, 512, undefined, context),
+    () => readChunkedSeriesAsync(extension, undefined, context),
+    () => readChunkedResponseAsync(emptyMessage, 1, context),
+  ]) {
+    await expect(operation()).rejects.toBe(cancelled);
+  }
+  let checks = 0;
+  const seriesContext = executionContext(vi.fn(() => {
+    checks += 1;
+    if (checks > 1_024) {throw cancelled;}
+  }));
+  await expect(readQueryResultAsync(emptyMessage, undefined, seriesContext))
+    .rejects.toBe(cancelled);
+  expect(checks).toBe(1_025);
+});
+
+test('yields between many small streamed chunks', async () => {
+  const samples = Array.from({ length: 32 }, (_, index) =>
+    floatSample(index + 1, index));
+  const chunks = samples.flatMap((sample) => chunkSeries([sample]));
+  const checks = vi.fn();
+  const decoded = await readChunkedSeriesAsync(
+    encodeChunkedSeries(samples[0]!.labels, chunks),
+    undefined,
+    executionContext(checks),
+  );
+  expect(decoded.samples.map(({ timestamp }) => timestamp))
+    .toEqual(samples.map(({ timestamp }) => timestamp));
+  expect(checks.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+test('yields while decoding large histogram series and chunked samples', async () => {
+  const labels = normalizeLabels([
+    { name: '__name__', value: 'async_remote_read' },
+  ]);
+  const histograms = Array.from({ length: 4_096 }, (_, index) =>
+    createNativeHistogramSample({
+      labels, timestamp: index + 1, histogram: histogramInput,
+    }));
+  let yielded = false;
+  setImmediate(() => {yielded = true;});
+  const decoded = await readTimeSeriesAsync(
+    timeSeriesMessage(histograms), undefined, executionContext(),
+  );
+  expect(decoded.samples).toHaveLength(4_096);
+  expect(decoded.samples.at(-1))
+    .toMatchObject({ kind: 'histogram', timestamp: 4_096 });
+  expect(yielded).toBe(true);
+
+  const samples = Array.from({ length: 4_200 }, (_, index) =>
+    floatSample(index + 1, index));
+  const chunks = chunkSeries(samples);
+  const streamed = await readChunkedSeriesAsync(
+    encodeChunkedSeries(labels, chunks), undefined, executionContext(),
+  );
+  expect(streamed.samples).toEqual(samples);
+});
+
+test('decodes a large external XOR chunk cooperatively', async () => {
+  const labels = normalizeLabels([
+    { name: '__name__', value: 'async_remote_read' },
+  ]);
+  const samples = Array.from({ length: 4_100 }, (_, index) => createSample({
+    labels, timestamp: index + 1, value: index,
+  }));
+  const chunk: EncodedChunk = {
+    minTime: 1, maxTime: 4_100, encoding: 1,
+    data: encodePrometheusXorChunk(samples),
+  };
+  const checks = vi.fn();
+  const decoded = await readChunkedSeriesAsync(
+    encodeChunkedSeries(labels, [chunk]), undefined, executionContext(checks),
+  );
+  expect(decoded.samples).toEqual(samples);
+  expect(checks.mock.calls.length).toBeGreaterThanOrEqual(4);
+});
+
+test('yields and cancels while skipping large response extensions', async () => {
+  const extension = Buffer.concat(Array.from(
+    { length: 4_096 }, () => encodeVarintField(99, 1),
+  ));
+  const cancelled = new Error('cancelled while reading extensions');
+  for (const operation of [
+    (context: QueryExecutionContext) =>
+      readQueryResultAsync(extension, undefined, context),
+    (context: QueryExecutionContext) =>
+      readChunkedResponseAsync(extension, 1, context),
+    (context: QueryExecutionContext) =>
+      decodeSamplesResponseAsync(extension, 1, undefined, context),
+  ]) {
+    await expect(operation({ checkTimeout: () => {throw cancelled;} }))
+      .rejects.toBe(cancelled);
+  }
 });

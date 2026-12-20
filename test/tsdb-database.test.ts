@@ -21,6 +21,7 @@ import {
 import type { HeadSeries } from '../src/tsdb/database/early.js';
 import type { DatabaseHeadReadContext } from '../src/tsdb/database/runtime.js';
 import type { QueryExecutionContext } from '../src/storage/interfaces.js';
+import { directoryByteSize } from '../src/tsdb/database/options.js';
 
 const directories: string[] = [];
 
@@ -160,6 +161,8 @@ describe('TSDB head, selectors and metadata', () => {
     const invalidOptions = [
       { outOfOrderTimeWindowMs: -1 },
       { blockDurationMs: 0 },
+      { blockDurationMs: 2_000, maxBlockDurationMs: 1_999 },
+      { maxBlockDurationMs: Number.NaN },
       { retentionDurationMs: -1 },
       { agentRetentionMinTimeMs: -1 },
       { agentMode: true, agentRetentionMinTimeMs: 0, retentionDurationMs: 1 },
@@ -877,7 +880,9 @@ describe('TSDB head, selectors and metadata', () => {
       await expect(TimeSeriesDatabase.open({ directory })).rejects.toThrow();
     }
 
-    const { db } = await database({ blockDurationMs: 2_000, retentionDurationMs: 100_000 });
+    const { db, directory } = await database({
+      blockDurationMs: 2_000, retentionDurationMs: 100_000,
+    });
     await db.append([
       sample('retention_metric', 1_000, 1),
       sample('retention_metric', 3_000, 2),
@@ -893,17 +898,27 @@ describe('TSDB head, selectors and metadata', () => {
 
     const bytes = db.stats().blockBytes;
     expect(bytes).toBeGreaterThan(0);
+    const blocks = db.blockMetadata();
+    const walBytes = await directoryByteSize(db.stats().walPath);
+    const newestBytes = await directoryByteSize(
+      join(directory, 'blocks', blocks.at(-1)!.ulid),
+    );
+    const oldestBytes = await directoryByteSize(
+      join(directory, 'blocks', blocks[0]!.ulid),
+    );
     await db.reconfigure({
       outOfOrderTimeWindowMs: 0,
       retentionDurationMs: 100_000,
-      retentionSizeBytes: Math.floor(bytes / 2),
+      retentionSizeBytes: Number(walBytes + newestBytes + oldestBytes / 2n),
       maxExemplars: 0,
     });
     await db.compact();
     expect(db.stats().sizeRetentionsTotal).toBe(1);
     expect(db.blockMetadata().length).toBeGreaterThan(0);
     expect(db.blockMetadata().length).toBeLessThan(2);
-    expect(db.selectSeries([{ name: '__name__', operator: '=', value: 'retention_metric' }])).toHaveLength(1);
+    expect(db.selectSeries([
+      { name: '__name__', operator: '=', value: 'retention_metric' },
+    ])).toHaveLength(1);
     await db.close();
   });
 

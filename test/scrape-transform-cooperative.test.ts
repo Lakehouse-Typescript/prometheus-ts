@@ -1,0 +1,106 @@
+import { setImmediate as scheduleImmediate } from 'node:timers';
+import { expect, test, vi } from 'vitest';
+import { parsePrometheusConfig } from '../src/config/index.js';
+import type {
+  ParsedPrometheusText,
+} from '../src/exposition/prometheus-text.js';
+import { createExemplar } from '../src/model/exemplar.js';
+import { labelsFingerprint, normalizeLabels } from '../src/model/labels.js';
+import { createMetricMetadata } from '../src/model/metadata.js';
+import { createSample, type Sample } from '../src/model/sample.js';
+import { ScrapeManager } from '../src/scrape/manager.js';
+import { createTargetLists, type Target } from '../src/scrape/targets.js';
+
+test('transforms large scrapes cooperatively and preserves metadata', async () => {
+  const config = parsePrometheusConfig({ scrape_configs: [{
+    job_name: 'services', static_configs: [{ targets: ['service:80'] }],
+  }] });
+  const target = createTargetLists(config).activeTargets[0]!;
+  const manager = new ScrapeManager(config, { append: async () => undefined },
+    process.cwd(), { enableMetadataRelabeling: true,
+      synthesizeStartTimestamps: true });
+  const samples = Array.from({ length: 1_025 }, (_, index) => createSample({
+    labels: normalizeLabels([{ name: '__name__', value: `metric_${index}` }]),
+    timestamp: 2_000, value: index,
+  }));
+  const parsed: ParsedPrometheusText = {
+    samples,
+    exemplars: samples.map((sample) => createExemplar({
+      seriesLabels: sample.labels, labels: [{ name: 'trace_id', value: 'x' }],
+      timestamp: sample.timestamp, value: sample.value,
+    })),
+    metadata: samples.map((_, index) => createMetricMetadata({
+      metricFamilyName: `metric_${index}`, type: 'gauge', help: '', unit: '',
+    })),
+    explicitTimestampSeries: samples.map(({ labels }) =>
+      labelsFingerprint(labels)),
+  };
+  const transform = manager as unknown as {
+    transformParsedScrape(
+      target: Target, parsed: ParsedPrometheusText,
+      converted: Pick<ParsedPrometheusText,
+        'samples' | 'exemplars' | 'explicitTimestampSeries'>,
+      signal: AbortSignal,
+    ): Promise<{
+      samples: Sample[]; exemplars: unknown[]; metricMetadata: unknown[];
+    }>;
+  };
+  const result = await transform.transformParsedScrape(
+    target, parsed, parsed, new AbortController().signal,
+  );
+  expect(result.samples).toHaveLength(samples.length);
+  expect(result.exemplars).toHaveLength(samples.length);
+  expect(result.metricMetadata).toHaveLength(samples.length);
+  const controller = new AbortController();
+  const cancelled = new Error('scrape cancelled');
+  scheduleImmediate(() => controller.abort(cancelled));
+  await expect(transform.transformParsedScrape(target, parsed, parsed,
+    controller.signal)).rejects.toBe(cancelled);
+});
+
+test('records and marks large scrape cycles stale cooperatively', async () => {
+  const config = parsePrometheusConfig({ scrape_configs: [{
+    job_name: 'services', static_configs: [{ targets: ['service:80'] }],
+  }] });
+  const target = createTargetLists(config).activeTargets[0]!;
+  const appendWithData = vi.fn(async (
+    _samples: readonly Sample[], _exemplars: readonly unknown[],
+    _metadata: readonly unknown[], _source: string,
+  ) => 0);
+  const manager = new ScrapeManager(config, {
+    append: async () => undefined, appendWithData,
+  });
+  const runner = manager as unknown as {
+    recordScrapeCycle(
+      target: Target, cycle: unknown, start: number, end: number,
+      succeeded: boolean, signal: AbortSignal,
+    ): Promise<string | undefined>;
+  };
+  const samples = Array.from({ length: 1_025 }, (_, index) => createSample({
+    labels: normalizeLabels([{ name: '__name__', value: `metric_${index}` }]),
+    timestamp: 1_000, value: index,
+  }));
+  const cycle = {
+    samples, exemplars: [], metricMetadata: [],
+    explicitTimestampSeries: new Set(),
+    synthesisStateAfterScrape: undefined, samplesScraped: samples.length,
+    samplesPostMetricRelabeling: samples.length,
+    scrapeBodySizeBytes: 100,
+    errorText: undefined,
+  };
+  const signal = new AbortController().signal;
+  await runner.recordScrapeCycle(target, cycle, 900, 1_000, true, signal);
+  const empty = { ...cycle, samples: [], samplesScraped: 0 };
+  await runner.recordScrapeCycle(target, empty, 1_900, 2_000, true, signal);
+  const second = appendWithData.mock.calls[1]![0];
+  expect(second.filter(({ stale }) => stale)).toHaveLength(1_025);
+  expect(second.find(({ labels }) =>
+    labels.some(({ name, value }) => name === '__name__'
+      && value === 'scrape_series_added'))?.value).toBe(0);
+
+  const controller = new AbortController();
+  scheduleImmediate(() => controller.abort());
+  await runner.recordScrapeCycle(target, cycle, 2_900, 3_000, true,
+    controller.signal);
+  expect(appendWithData).toHaveBeenCalledTimes(2);
+});

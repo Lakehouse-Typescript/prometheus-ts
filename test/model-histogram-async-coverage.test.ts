@@ -2,6 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { normalizeLabels } from '../src/model/labels.js';
 import {
   CUSTOM_BUCKET_SCHEMA,
+  formatPromQLNativeHistogram,
+  formatPromQLNativeHistogramAsync,
   type NativeHistogramInput,
 } from '../src/model/histogram.js';
 import {
@@ -445,3 +447,17 @@ describe('asynchronous native histogram validation coverage', () => {
 function manyZeroLengthSpans(): readonly { offset: number; length: number }[] {
   return new Array(4_096).fill({ offset: 0, length: 0 });
 }
+
+test('formats large histograms with empty and populated bucket batches',
+  async () => {
+    const histogram: NativeHistogramInput = {
+      representation: 'float', schema: 4, count: 1_025, sum: 1_025,
+      zeroCount: 0, zeroThreshold: 0, negativeSpans: [], negativeCounts: [],
+      positiveSpans: [{ offset: 0, length: 2_049 }],
+      positiveCounts: Array.from({ length: 2_049 }, (_, index) =>
+        index < 1_024 ? 0 : 1),
+      customValues: [],
+    };
+    expect(await formatPromQLNativeHistogramAsync(histogram))
+      .toBe(formatPromQLNativeHistogram(histogram));
+  });

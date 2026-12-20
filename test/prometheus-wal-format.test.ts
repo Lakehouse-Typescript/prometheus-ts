@@ -1224,7 +1224,8 @@ describe('Prometheus WAL framing', () => {
 
   test('keeps the WAL usable when source sidecar persistence fails after metadata is durable', async () => {
     const directory = await temporaryDirectory();
-    const { wal } = await PrometheusWriteAheadLog.open(directory);
+    const status = new WalReplayStatus();
+    const { wal } = await PrometheusWriteAheadLog.open(directory, status);
     await mkdir(join(directory, 'metadata-sources.json'));
     const metadata = createStoredMetricMetadata({
       metadata: createMetricMetadata({ metricFamilyName: 'wal_failure', type: 'gauge', help: 'Failure path', unit: '' }),
@@ -1232,6 +1233,7 @@ describe('Prometheus WAL framing', () => {
     });
 
     await wal.append([], [], [metadata]);
+    expect(status.metadataSourceSidecarWriteFailureCount).toBe(1);
     const persistedSample = sample('wal_failure', 1, 1);
     await wal.append([persistedSample]);
     await wal.close();
@@ -1239,6 +1241,10 @@ describe('Prometheus WAL framing', () => {
       replay: [persistedSample],
       replayMetadata: [expect.objectContaining({ source: 'remote_write', metadata: metadata.metadata })],
     });
+    const recovered = await PrometheusWriteAheadLog.open(directory, status);
+    expect(status.metadataSourceSidecarRecoveryCount).toBe(1);
+    expect(recovered.replay.replay).toEqual([persistedSample]);
+    await recovered.wal.close();
   });
 
   test('rejects snapshots whose WAL segment was truncated after append', async () => {
