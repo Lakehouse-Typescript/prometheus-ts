@@ -435,7 +435,7 @@ export class RuleManager extends RuleManagerStatus {
     groupAlertSamples: Sample[],
   ): Promise<void> {
     if (!this.enableConcurrentRuleEval) {
-      groupAlertSamples.push(...samples);
+      for (const sample of samples) {groupAlertSamples.push(sample);}
       return;
     }
     if (samples.length > 0) {
@@ -665,6 +665,8 @@ export class RuleManager extends RuleManagerStatus {
       value: sample.value,
       firedAt: undefined,
       keepFiringForMs: rule.keepFiringForMs,
+      expression: rule.expression,
+      evaluationIntervalMs: group.intervalMs,
     };
   }
 

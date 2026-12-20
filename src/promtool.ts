@@ -4,12 +4,12 @@ import {
   openMetrics2FeatureArguments,
   openMetricsImportArguments,
   positionalArguments,
+  ruleCheckFeatureArguments,
   ruleTestArguments,
   serviceDiscoveryArguments,
   tsdbAnalyzeArguments,
   tsdbDumpArguments,
   tsdbListArguments,
-  unquotedUtf8FeatureArguments,
 } from './promtool/arguments.js';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -124,7 +124,7 @@ async function readInput(path: string): Promise<string> {
 }
 
 async function runCheckConfig(rest: readonly string[]): Promise<void> {
-  const featureOptions = openMetrics2FeatureArguments(rest, 'Config check');
+  const featureOptions = ruleCheckFeatureArguments(rest, 'Config check', true);
   const paths = featureOptions.arguments.filter(
     (argument) => !argument.startsWith('--'),
   );
@@ -135,7 +135,16 @@ async function runCheckConfig(rest: readonly string[]): Promise<void> {
   for (const path of paths) {
     try {
       const config = await loadPrometheusConfig(path, {
-        enableOpenMetrics2: featureOptions.enabled,
+        enableOpenMetrics2: featureOptions.enableOpenMetrics2,
+      });
+      const ruleFiles = await resolveRuleFiles(
+        dirname(resolve(path)), config.ruleFiles,
+      );
+      await loadRuleGroups(ruleFiles, config.evaluationIntervalMs, {
+        defaultQueryOffsetMs: config.ruleQueryOffsetMs,
+        allowUnquotedUTF8Names: featureOptions.allowUnquotedUTF8Names,
+        enableExperimentalFunctions: featureOptions.enableExperimentalFunctions,
+        enableBinopFillModifiers: featureOptions.enableBinopFillModifiers,
       });
       process.stdout.write(
         `SUCCESS: ${path} contains ` +
@@ -216,7 +225,7 @@ async function runCheckWebConfig(rest: readonly string[]): Promise<void> {
 }
 
 async function runCheckRules(rest: readonly string[]): Promise<void> {
-  const featureOptions = unquotedUtf8FeatureArguments(rest, 'Rule check');
+  const featureOptions = ruleCheckFeatureArguments(rest, 'Rule check');
   const patterns = featureOptions.arguments.filter(
     (argument) => !argument.startsWith('--'),
   );
@@ -224,11 +233,16 @@ async function runCheckRules(rest: readonly string[]): Promise<void> {
     throw new TypeError('At least one rule file is required');
   }
   const files = await resolveRuleFiles(process.cwd(), patterns);
+  if (files.length === 0) {
+    throw new TypeError('No rule files matched the supplied patterns');
+  }
   const groups = await loadRuleGroups(files, 60_000, {
     ignoreUnknownFields: featureOptions.arguments.includes(
       '--ignore-unknown-fields',
     ),
-    allowUnquotedUTF8Names: featureOptions.enabled,
+    allowUnquotedUTF8Names: featureOptions.allowUnquotedUTF8Names,
+    enableExperimentalFunctions: featureOptions.enableExperimentalFunctions,
+    enableBinopFillModifiers: featureOptions.enableBinopFillModifiers,
   });
   process.stdout.write(
     'SUCCESS: loaded ' +
@@ -252,6 +266,8 @@ async function runRuleTests(rest: readonly string[]): Promise<void> {
     enableDelayedNameRemoval: options.enableDelayedNameRemoval,
     enableNativeHistogramsAsClassic: options.enableNativeHistogramsAsClassic,
     enableConcurrentRuleEval: options.enableConcurrentRuleEval,
+    enableExperimentalFunctions: options.enableExperimentalFunctions,
+    enableBinopFillModifiers: options.enableBinopFillModifiers,
   });
   const testsRun = results.reduce(
     (total, result) => total + result.testsRun,

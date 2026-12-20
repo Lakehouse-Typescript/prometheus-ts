@@ -1,5 +1,6 @@
 import type { DatabaseAppendContext } from '../runtime.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { runAppendListener } from '../append-listener-context.js';
 import { createExemplar, type Exemplar } from '../../../model/exemplar.js';
 import {
   CUSTOM_BUCKET_SCHEMA,
@@ -214,21 +215,24 @@ export class DatabaseAppendService {
       { samples, fingerprints },
       exemplars,
       metadata,
-      false,
     );
     for (const entry of prepared) {
-      try {
-        await this.notifyAppendListeners(
-          entry.accepted.samples,
-          entry.exemplars,
-          entry.metadata,
-        );
-        entry.request.resolve(
-          this.runtime.state.maxExemplars === 0 ? 0 : entry.exemplars.length,
-        );
-      } catch (error) {
-        entry.request.reject(error);
+      const exemplarCount = this.runtime.state.maxExemplars === 0
+        ? 0 : entry.exemplars.length;
+      const complete = (): void => {
+        entry.request.resolve(exemplarCount);
+      };
+      if (this.runtime.state.appendListeners.size === 0) {
+        complete();
+        continue;
       }
+      // Listeners may append to this database. Release the write queue while
+      // their promises settle, keeping each caller's result tied to its event.
+      void this.notifyAppendListeners(
+        entry.accepted.samples,
+        entry.exemplars,
+        entry.metadata,
+      ).then(complete, (error: unknown) => entry.request.reject(error));
     }
   }
 
@@ -390,7 +394,6 @@ export class DatabaseAppendService {
     accepted: Readonly<{ samples: Sample[]; fingerprints: string[] }>,
     exemplars: readonly Exemplar[],
     metadata: readonly StoredMetricMetadata[],
-    notify = true,
   ): Promise<number> {
     const acceptedSamples = accepted.samples;
     const timestampUpdate =
@@ -418,9 +421,6 @@ export class DatabaseAppendService {
       this.runtime.state.exemplarCheckpointNeeded = true;
     }
     this.runtime.headRead.storeMetricMetadata(metadata);
-    if (notify) {
-      await this.notifyAppendListeners(acceptedSamples, exemplars, metadata);
-    }
     return this.runtime.state.maxExemplars === 0 ? 0 : exemplars.length;
   }
 
@@ -437,11 +437,20 @@ export class DatabaseAppendService {
       exemplars: Object.freeze([...exemplars]),
       metadata: Object.freeze(metadata.map((entry) => entry.metadata)),
     });
-    await Promise.all(
-      [...this.runtime.state.appendListeners].map((listener) =>
-        listener(event),
-      ),
+    const notifications = [...this.runtime.state.appendListeners].map(
+      (listener) => {
+        const result = runAppendListener(
+          this.runtime.state, () => listener(event),
+        );
+        const settled = result.then(() => undefined, () => undefined);
+        this.runtime.state.appendNotifications.add(settled);
+        void settled.then(() => {
+          this.runtime.state.appendNotifications.delete(settled);
+        });
+        return result;
+      },
     );
+    await Promise.all(notifications);
   }
 
   onAppend(listener: DatabaseAppendListener): () => void {
@@ -622,7 +631,7 @@ export class DatabaseAppendService {
         ]),
         metadata: this.metricMetadata(),
       });
-      return operation(data) as Awaited<T>;
+      return await operation(data);
     } finally {
       appendGate.release();
     }

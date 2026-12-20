@@ -50,6 +50,8 @@ const cliHelpLines: readonly string[] = [
       '  --rules.max-concurrent-evals COUNT   ' +
         '        Global cap for independent ' +
         'rule evaluations (default: 4)',
+      '  --rules.alert.resend-delay DURATION  ' +
+        '       Minimum alert resend delay (default: 1m)',
       '  --storage.tsdb.out-of-order-time-window DURATION',
       '                                       ' +
         '      Out-of-order sample window ' +

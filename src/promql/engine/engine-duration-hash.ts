@@ -5,6 +5,10 @@ import type {
 } from '../ast.js';
 import { type Label } from '../../model/index.js';
 import { prometheusPow } from './engine-label-matching.js';
+import {
+  inheritAggregatePosition, inheritBinaryPosition, inheritCallPosition,
+  inheritSelectorPosition,
+} from '../expression-position.js';
 
 export type DurationEvaluationWindow = Readonly<{
   start: number;
@@ -122,7 +126,7 @@ function resolveSelectorDurations(
           'Offset duration',
           false,
         );
-  return {
+  return inheritSelectorPosition(expression, {
     kind: 'selector',
     matchers: expression.matchers,
     ...(rangeMs === undefined ? {} : { rangeMs }),
@@ -131,7 +135,7 @@ function resolveSelectorDurations(
       : { rangeModifier: expression.rangeModifier }),
     offsetMs,
     ...(expression.at === undefined ? {} : { at: expression.at }),
-  };
+  });
 }
 
 function resolveSubqueryDurations(
@@ -207,7 +211,7 @@ export function resolveExpressionDurations(
       const right = resolveExpressionDurations(expression.right, window);
       return left === expression.left && right === expression.right
         ? expression
-        : { ...expression, left, right };
+        : inheritBinaryPosition(expression, { ...expression, left, right });
     }
     case 'aggregate': {
       const inner = resolveExpressionDurations(expression.expression, window);
@@ -218,11 +222,11 @@ export function resolveExpressionDurations(
       return inner === expression.expression &&
         parameter === expression.parameter
         ? expression
-        : {
+        : inheritAggregatePosition(expression, {
             ...expression,
             expression: inner,
             ...(parameter === undefined ? {} : { parameter }),
-          };
+          });
     }
     case 'call': {
       const args = expression.arguments.map((argument) =>
@@ -232,7 +236,7 @@ export function resolveExpressionDurations(
         (argument, index) => argument === expression.arguments[index],
       )
         ? expression
-        : { ...expression, arguments: args };
+        : inheritCallPosition(expression, { ...expression, arguments: args });
     }
     case 'number':
     case 'string':

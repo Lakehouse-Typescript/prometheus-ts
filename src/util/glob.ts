@@ -111,7 +111,11 @@ async function walkPattern(root: string, segments: readonly string[], index = 0)
     }
     // Symlinked directories are not followed here, so `**` cannot loop.
     for (const child of children) {
-      if (child.isDirectory()) {matches.push(...await walkPattern(join(root, child.name), segments, index));}
+      if (child.isDirectory()) {
+        const directory = join(root, child.name);
+        const nested = await walkPattern(directory, segments, index);
+        for (const match of nested) {matches.push(match);}
+      }
     }
     return matches;
   }
@@ -131,7 +135,9 @@ async function walkPattern(root: string, segments: readonly string[], index = 0)
       if (index === segments.length - 1) {
         if (kind === 'file') {results.push(candidate);}
       } else if (kind === 'directory') {
-        results.push(...await walkPattern(candidate, segments, index + 1));
+        for (const match of await walkPattern(candidate, segments, index + 1)) {
+          results.push(match);
+        }
       }
     }
     return results;

@@ -2,6 +2,10 @@ import type { AtModifier, Expression, SelectorExpression } from '../ast.js';
 import type { QuerySelectorRange } from '../../storage/interfaces.js';
 import { compareUtf8Strings as compareUtf8 } from '../../util/utf8.js';
 import { infoSeriesMatchers } from './engine-duration-hash.js';
+import { infoReference, infoReferenceTime } from './engine-info-reference.js';
+import {
+  collectHistogramStatsSelectors,
+} from './engine-histogram-stats-selectors.js';
 
 type TimeWindow = Readonly<{ start: number; end: number }>;
 type MutableRange = { start: number; end: number; matchers: SelectorExpression['matchers']; latestSampleOnly: boolean };
@@ -12,6 +16,7 @@ type CollectorState = {
   readonly defaultSubqueryStepMs: number;
   readonly queryStart: number;
   readonly queryEnd: number;
+  readonly histogramStatsSelectors: ReadonlySet<SelectorExpression>;
   readonly collected: Map<string, MutableRange>;
   readonly unmerged: QuerySelectorRange[];
 };
@@ -34,6 +39,7 @@ export function collectSelectorRanges(
     defaultSubqueryStepMs,
     queryStart: start,
     queryEnd: end,
+    histogramStatsSelectors: collectHistogramStatsSelectors(expression),
     collected: new Map(),
     unmerged: [],
   };
@@ -93,12 +99,20 @@ function visitSelector(
   const selected = resolveWindow(selector.at, window, state);
   const rangeEnd = selected.end - selector.offsetMs
     + (selector.rangeModifier === 'smoothed' ? state.lookbackDeltaMs : 0);
-  const rangeStart = selected.start - selector.offsetMs - (selector.rangeMs ?? state.lookbackDeltaMs)
-    - (selector.rangeMs !== undefined && selector.rangeModifier !== undefined ? state.lookbackDeltaMs : 0);
+  const unboundedStart = selected.start - selector.offsetMs
+    - (selector.rangeMs ?? state.lookbackDeltaMs)
+    - (selector.rangeMs !== undefined && selector.rangeModifier !== undefined
+      ? state.lookbackDeltaMs : 0);
+  const rangeStart = selector.rangeMs === undefined
+    ? Math.max(Number.MIN_SAFE_INTEGER, unboundedStart) : unboundedStart;
   if (selector.rangeMs === undefined) {
-    addRange(selector.matchers, rangeStart, rangeEnd, evaluations, state, undefined,
-      selector.rangeModifier === 'smoothed' ? 2 : 1,
-      selector.rangeModifier === undefined && selected.start === selected.end && evaluations === 1);
+    const needsHistory = state.histogramStatsSelectors.has(selector);
+    const instantSamples = selector.rangeModifier === 'smoothed' ? 2 : 1;
+    addRange(selector.matchers, rangeStart, rangeEnd, evaluations, state,
+      needsHistory ? state.lookbackDeltaMs : undefined,
+      needsHistory ? undefined : instantSamples,
+      !needsHistory && selector.rangeModifier === undefined
+        && selected.start === selected.end && evaluations === 1);
     return;
   }
   const modifierWindowMs = selectorModifierWindow(selector.rangeModifier, state.lookbackDeltaMs);
@@ -150,12 +164,10 @@ function visitInfoCall(
   if (input) {visitExpression(input, window, evaluations, state);}
   const selector = args[1]?.kind === 'selector' ? args[1] : undefined;
   const matchers = infoSeriesMatchers(selector);
-  const rangedInput = input?.kind === 'selector' || input?.kind === 'subquery' ? input : undefined;
-  const selected = rangedInput ? resolveWindow(rangedInput.at, window, state) : undefined;
-  const rangeStart = selected && rangedInput
-    ? selected.start - rangedInput.offsetMs - state.lookbackDeltaMs
-    : window.start - state.lookbackDeltaMs;
-  const rangeEnd = selected && rangedInput ? selected.end - rangedInput.offsetMs : window.end;
+  const reference = input ? infoReference(input, state) : { offset: 0 };
+  const rangeStart =
+    infoReferenceTime(reference, window.start) - state.lookbackDeltaMs;
+  const rangeEnd = infoReferenceTime(reference, window.end);
   addRange(matchers, rangeStart, rangeEnd, evaluations, state, undefined, 1);
 }
 

@@ -220,6 +220,7 @@ export function* decodeNativeHistogramChunkSamples(
   encoding: NativeHistogramChunkEncoding,
   data: Buffer,
   labels: readonly Label[],
+  normalizeCounterResetHints = false,
 ): Generator<NativeHistogramSample> {
   const validate = (legacy: boolean): void => {
     const state = createHistogramDecodeState(encoding, data, labels, legacy);
@@ -242,7 +243,12 @@ export function* decodeNativeHistogramChunkSamples(
     }
   }
   const state = createHistogramDecodeState(encoding, data, labels, legacy);
+  const headerHint = state.counterResetHint;
   for (let index = 0; index < state.sampleCount; index += 1) {
+    // A query cannot assume the preceding chunk is still adjacent.
+    if (normalizeCounterResetHints && headerHint !== 'gauge') {
+      state.counterResetHint = index === 0 ? 'unknown' : 'no-reset';
+    }
     yield decodeHistogramSample(state, index);
   }
 }

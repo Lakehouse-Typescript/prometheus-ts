@@ -20,6 +20,7 @@ export type RangeFunctionOptions = Readonly<{
   delayedNameRemoval: boolean;
   dropTypeAndUnitLabels: boolean;
   enableTypeAndUnitLabels: boolean;
+  rangePosition: string;
 }>;
 
 export type RangeFunctionSeries = PromQLMatrix['series'][number];
@@ -33,6 +34,7 @@ export type RangeFunctionSeriesData = Readonly<{
   hasHistograms: boolean;
   hasFloats: boolean;
   hasSampleDropMetricNameMarker: boolean;
+  hasStartTimeOverlap: boolean;
   histogramSamples: NativeHistogramSample[];
   histogramValues: NativeHistogram[];
   floatSamples: FloatSample[];
@@ -59,6 +61,7 @@ export function rangeFunctionOptionsFromArguments(
     lookbackDeltaMs = 0,
     delayedNameRemoval = false,
     dropTypeAndUnitLabels = false,
+    rangePosition = 'unknown position',
   ] = args;
   return {
     name,
@@ -75,5 +78,6 @@ export function rangeFunctionOptionsFromArguments(
     delayedNameRemoval,
     dropTypeAndUnitLabels,
     enableTypeAndUnitLabels,
+    rangePosition,
   };
 }

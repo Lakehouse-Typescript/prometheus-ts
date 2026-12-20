@@ -237,9 +237,15 @@ evaluateExpressionUsing(
       evaluateCall: (call, at, queryContext) => cooperative
         ? this.runtime.cooperativeCallEvaluation.evaluateCallCooperatively(call, at, queryContext)
         : this.runtime.callEvaluation.evaluateCall(call, at, queryContext),
-      evaluateBinary: (operator, useBool, left, right, at, queryContext, vectorMatching) => cooperative
-        ? this.runtime.cooperativeSelector.evaluateBinaryCooperatively(operator, useBool, left, right, at, queryContext, vectorMatching)
-        : this.runtime.binaryEvaluation.evaluateBinary(operator, useBool, left, right, at, queryContext, vectorMatching),
+      evaluateBinary: (
+        operator, useBool, left, right, at, queryContext, matching, position,
+      ) => cooperative
+        ? this.runtime.cooperativeSelector.evaluateBinaryCooperatively(
+          operator, useBool, left, right, at, queryContext, matching, position,
+        )
+        : this.runtime.binaryEvaluation.evaluateBinary(
+          operator, useBool, left, right, at, queryContext, matching, position,
+        ),
       evaluateAggregate: (aggregate, input, parameter, at, queryContext, dropTypeAndUnitLabels) => cooperative
         ? evaluateAggregateCooperatively(
           aggregate,

@@ -59,6 +59,8 @@ async function prepareReloadCandidate(runtime: CliRuntimeContext): Promise<Reloa
   const ruleFiles = options.agent ? [] : await resolveRuleFiles(dirname(configPath), config.ruleFiles);
   const ruleGroups = options.agent ? [] : await loadRuleGroups(ruleFiles, config.evaluationIntervalMs, {
     allowUnquotedUTF8Names: options.enableUnquotedUTF8Names,
+    enableExperimentalFunctions: options.enableExperimentalFunctions,
+    enableBinopFillModifiers: options.enablePromQLBinopFillModifiers,
     defaultQueryOffsetMs: config.ruleQueryOffsetMs,
   });
   const queryEngine = createReloadQueryEngine(runtime, config);

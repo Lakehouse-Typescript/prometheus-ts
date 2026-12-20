@@ -2,7 +2,9 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { compareLabelSets, matchesLabels, type LabelMatcher } from '../../model/labels.js';
-import { type Sample, type TimeSeries } from '../../model/sample.js';
+import {
+  isNativeHistogramSample, type Sample, type TimeSeries,
+} from '../../model/sample.js';
 import { sortByTimestamp, sortCooperatively } from '../../util/sort.js';
 import {
   type PrometheusBlockIndex,
@@ -24,6 +26,7 @@ import {
   iteratePrometheusBlockIndexSeries,
 } from './index-postings.js';
 import { visitBlockSeriesByMatchers, mergeRanges } from './series-reading.js';
+import { mergeRangesSync } from './range-merging.js';
 import { readChunkRecordDetails } from './chunk-record-reading.js';
 import { type BlockToc, type TombstoneInterval, readBlockToc, readIndexSymbols } from './index-reading.js';
 import {
@@ -346,6 +349,7 @@ export function readPrometheusBlockRangesSync(
   matchers: readonly LabelMatcher[] = [],
 ): readonly TimeSeries[] {
   if (ranges.length === 0) {return Object.freeze([]);}
+  const mergedRanges = mergeRangesSync(ranges);
   const tombstones = readTombstonesSync(directory);
   const segmentFiles = new SyncChunkSegmentReadCache(directory);
   const result: TimeSeries[] = [];
@@ -353,7 +357,9 @@ export function readPrometheusBlockRangesSync(
     for (const series of index.series) {
       if (!matchesLabels(series.labels, matchers)) {continue;}
       const deleted = tombstones.get(series.seriesRef) ?? [];
-      const selected = readSeriesSamplesInRangesSync(directory, series, ranges, deleted, segmentFiles);
+      const selected = readSeriesSamplesInRangesSync(
+        directory, series, mergedRanges, deleted, segmentFiles,
+      );
       const { samples, ordered } = selected;
       if (samples.length > 0) {
         if (!ordered) {samples.sort((left, right) => left.timestamp - right.timestamp);}
@@ -400,18 +406,16 @@ export async function readPrometheusBlock(directory: string): Promise<Prometheus
         const offset = safeNumber(chunk.ref & 0xffffffffn, 'Chunk segment offset');
         const segment = await segmentCache.get(segmentIndex);
         const decoded = await readChunkRecordDetails(segment.file, segment.size, offset, entry.labels);
-        const { samples: decodedSamples, encoding } = decoded;
-        if (encoding === 1 || encoding === 4) {
-          rawFloatSampleCount += decodedSamples.length;
-        } else if (encoding === 2 || encoding === 3 || encoding === 5 || encoding === 6) {
-          rawHistogramSampleCount += decodedSamples.length;
-        } else {
-          throw new TypeError(`Unsupported Prometheus chunk encoding ${encoding}`);
-        }
+        const { samples: decodedSamples } = decoded;
         const first = decodedSamples[0];
         const last = decodedSamples.at(-1);
         if (!first || !last || first.timestamp !== chunk.minTime || last.timestamp !== chunk.maxTime) {
           throw new TypeError('Chunk sample timestamps do not match the index');
+        }
+        if (isNativeHistogramSample(first)) {
+          rawHistogramSampleCount += decodedSamples.length;
+        } else {
+          rawFloatSampleCount += decodedSamples.length;
         }
         rawSampleCount += decodedSamples.length;
         samples.push(...decodedSamples);

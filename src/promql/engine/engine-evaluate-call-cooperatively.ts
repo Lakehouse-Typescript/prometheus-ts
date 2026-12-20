@@ -1,4 +1,5 @@
 import type { PromQLCooperativeCallEvaluationContext } from './engine-runtime.js';
+import { argumentPosition, rangePosition } from '../expression-position.js';
 import type {
   CallExpression,
   PromQLValue,
@@ -21,6 +22,7 @@ import {
   removeMetricName,
 } from './engine-label-matching.js';
 import { rangeFunctionNames } from './engine-duration-hash.js';
+import { validateRangeModifier } from './engine-call-utils.js';
 import {
   quantileCooperatively,
   quantileSelectInPlace,
@@ -501,15 +503,7 @@ export class PromQLCooperativeCallEvaluationService {
       throw new TypeError(`${name} expects a range vector`);
     }
     const { rangeMs, rangeEnd, rangeModifier } = rangeMetadata;
-    if (rangeModifier !== undefined) {
-      const supported =
-        rangeModifier === 'anchored'
-          ? ['changes', 'delta', 'increase', 'rate', 'resets']
-          : ['delta', 'increase', 'rate'];
-      if (!supported.includes(name)) {
-        throw new TypeError(`${rangeModifier} is not supported with ${name}`);
-      }
-    }
+    validateRangeModifier(name, rangeModifier);
     let functionParameters: number[] = [];
     if (name === 'quantile_over_time') {
       functionParameters = [asScalar(args[0]!, name)];
@@ -545,6 +539,8 @@ export class PromQLCooperativeCallEvaluationService {
           context.lookbackDeltaMs,
           this.runtime.state.enableDelayedNameRemoval,
           this.runtime.state.enableTypeAndUnitLabels,
+          name === 'integral'
+            ? argumentPosition(expression, 1) : rangePosition(expression),
         );
       result.push(...evaluated.samples);
     }

@@ -139,7 +139,10 @@ export class DatabaseQueryPreparationOutputService {
     const rangeQuery = this.runtime.rangeQuery;
     const labelQuery = this.runtime.labelQuery;
     return {
-      selectRawRange: (matchers, range, context) => preparedQueryCache.createPreparedRangeSeries(state, matchers, range, context),
+      selectRawRange: (matchers, range, context) =>
+        preparedQueryCache.createPreparedRangeSeries(
+          state, matchers, range, context, true,
+        ),
       selectInstant: (matchers, timestamp, lookbackMs, context) => {
         database.validateInstantRange(timestamp, lookbackMs);
         const range = { start: Math.max(Number.MIN_SAFE_INTEGER, timestamp - lookbackMs), end: timestamp };

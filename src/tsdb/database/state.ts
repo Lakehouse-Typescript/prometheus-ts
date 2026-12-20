@@ -64,6 +64,8 @@ export class DatabaseState {
 
   appendQueue: Promise<void> = Promise.resolve();
 
+  appendNotifications = new Set<Promise<void>>();
+
   appendListeners = new Set<DatabaseAppendListener>();
 
   blockQueue: Promise<void> = Promise.resolve();

@@ -94,13 +94,23 @@ function alignedRateGroupValues(
   for (let groupIndex = 0; groupIndex < aggregate.groups.length; groupIndex += 1) {
     if (aligned.safeGroupCounts[groupIndex] === 0) {continue;}
     const cumulative = aligned.cumulativeValues[groupIndex]!;
+    const endValue = cumulative[window.endIndex - 1]!;
+    const startValue = cumulative[previous === undefined
+      ? window.startIndex : window.endIndex - 2]!;
+    const delta = endValue - startValue;
+    const scale = Math.max(Math.abs(startValue), Math.abs(endValue));
+    // Fall back when subtracting large totals would lose a small delta.
+    if (!aligned.exactIntegerTotals && scale > 0 && (delta === 0
+      || scale * Number.EPSILON * 8 > Math.abs(delta) * 1e-12)) {
+      return undefined;
+    }
     let value: number;
     if (cache.name === 'irate') {
-      value = (cumulative[window.endIndex - 1]! - cumulative[window.endIndex - 2]!) / irateIntervalSeconds;
+      value = delta / irateIntervalSeconds;
     } else if (cache.name === 'rate') {
-      value = (cumulative[window.endIndex - 1]! - cumulative[window.startIndex]!) * factor / (cache.rangeMs / 1_000);
+      value = delta * factor / (cache.rangeMs / 1_000);
     } else {
-      value = (cumulative[window.endIndex - 1]! - cumulative[window.startIndex]!) * factor;
+      value = delta * factor;
     }
     if (!Number.isFinite(value)) {return undefined;}
     values[groupIndex] = value;

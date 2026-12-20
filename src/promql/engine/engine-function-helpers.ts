@@ -9,6 +9,12 @@ export function sampleWithLabels(sample: FloatSample, labels = sample.labels, va
   return withDropMetricNameMarker({ labels, timestamp: sample.timestamp, value }, hasDropMetricNameMarker(sample));
 }
 
+export function instantSelectorSample(sample: FloatSample): PromQLVectorSample {
+  const result = sampleWithLabels(sample);
+  return sample.startTimestamp === undefined ? result
+    : { ...result, startTimestamp: sample.startTimestamp };
+}
+
 export function isFloatVectorSample(sample: PromQLVectorSample): sample is FloatSample {
   return !isNativeHistogramSample(sample);
 }
@@ -123,14 +129,18 @@ export function aggregationKCount(parameterValue: number, sampleCount: number): 
   return Math.min(sampleCount, Math.trunc(parameterValue));
 }
 
-export function limitRatioParameter(parameterValue: number, context: PromQLQueryContext): number {
+export function limitRatioParameter(
+  parameterValue: number, context: PromQLQueryContext, position: string,
+): number {
   if (Number.isNaN(parameterValue)) {throw new TypeError('Ratio value is NaN');}
   const ratio = Math.min(1, Math.max(-1, parameterValue));
   if (ratio !== parameterValue) {
     addQueryAnnotation(
       context,
       'warning',
-      `ratio value should be between -1 and 1, got ${formatPrometheusFloat(parameterValue)}, capping to ${formatPrometheusFloat(ratio)}`,
+      'PromQL warning: ratio value should be between -1 and 1, '
+      + `got ${formatPrometheusFloat(parameterValue)}, `
+      + `capping to ${formatPrometheusFloat(ratio)} (${position})`,
     );
   }
   return ratio;

@@ -8,10 +8,12 @@ import { compareUtf8Strings as compareUtf8 } from '../../util/utf8.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 import { asVector, vector } from './engine-label-matching.js';
 import { infoSeriesMatchers } from './engine-duration-hash.js';
+import { infoReference, infoReferenceTime } from './engine-info-reference.js';
 import { interpolateNativeHistogram, type SelectorRangeModifier } from './engine-histogram-interpolation.js';
 import { type RangeFunctionArguments, type RangeFunctionResume } from './engine-range-types.js';
 import { mean, quantile, populationVarianceCompensated, linearRegression } from './engine-statistics.js';
 import { nativeHistogramsEqual, combineNativeHistograms, reconcileNativeHistograms, scaleNativeHistogram } from './engine-histogram-operations.js';
+import { compactNativeHistogram } from './engine-histogram-compaction.js';
 import { nativeHistogramHasReset, nativeHistogramDifference, nativeHistogramCounterIncrease } from './engine-histogram-counter.js';
 
 type InfoSeriesMap = Map<string, Map<string, Sample>>;
@@ -106,7 +108,7 @@ function isInternalInfoLabel(name: string): boolean {
 function addInfoLabel(additions: Map<string, string>, name: string, value: string): void {
   const existing = additions.get(name);
   if (existing !== undefined && existing !== value) {
-    throw new TypeError(`info found conflicting values for data label ${JSON.stringify(name)}`);
+    throw new TypeError(`conflicting label: ${name}`);
   }
   additions.set(name, value);
 }
@@ -126,19 +128,23 @@ export class PromQLInfoFunctionService {
 evaluateInfo(expression: CallExpression, timestamp: number, context: PromQLQueryContext): PromQLVector {
     const inputExpression = expression.arguments[0]!;
     const selectorExpression = expression.arguments[1];
-    if (selectorExpression !== undefined
-      && (selectorExpression.kind !== 'selector' || selectorExpression.rangeMs !== undefined
-        || selectorExpression.offsetMs !== 0 || selectorExpression.at !== undefined)) {
-      throw new TypeError('info expects an unmodified label selector as its second argument');
+    if (
+      selectorExpression !== undefined &&
+      (selectorExpression.kind !== 'selector' ||
+        selectorExpression.rangeMs !== undefined)
+    ) {
+      throw new TypeError(
+        'info expects an instant label selector as its second argument',
+      );
     }
     const selector = selectorExpression?.kind === 'selector' ? selectorExpression : undefined;
     const dataMatchers = selector?.matchers.filter(({ name }) => name !== '__name__') ?? [];
     const dataMatcherNames = new Set(dataMatchers.map(({ name }) => name));
     const matchers = infoSeriesMatchers(selector);
     const input = asVector(this.runtime.metricNameFinalization.evaluateExpression(inputExpression, timestamp, context), 'info');
-    const infoTimestamp = inputExpression.kind === 'selector' || inputExpression.kind === 'subquery'
-      ? this.runtime.subqueries.resolveAtTimestamp(inputExpression.at, timestamp, context) - inputExpression.offsetMs
-      : timestamp;
+    const infoTimestamp = infoReferenceTime(
+      infoReference(inputExpression, context), timestamp,
+    );
     const infoSamples = (context.storage ?? this.runtime.state.storage).selectInstant(
       matchers,
       infoTimestamp,
@@ -181,19 +187,23 @@ async evaluateInfoCooperatively(
   ): Promise<PromQLVector> {
     const inputExpression = expression.arguments[0]!;
     const selectorExpression = expression.arguments[1];
-    if (selectorExpression !== undefined
-      && (selectorExpression.kind !== 'selector' || selectorExpression.rangeMs !== undefined
-        || selectorExpression.offsetMs !== 0 || selectorExpression.at !== undefined)) {
-      throw new TypeError('info expects an unmodified label selector as its second argument');
+    if (
+      selectorExpression !== undefined &&
+      (selectorExpression.kind !== 'selector' ||
+        selectorExpression.rangeMs !== undefined)
+    ) {
+      throw new TypeError(
+        'info expects an instant label selector as its second argument',
+      );
     }
     const selector = selectorExpression?.kind === 'selector' ? selectorExpression : undefined;
     const dataMatchers = selector?.matchers.filter(({ name }) => name !== '__name__') ?? [];
     const dataMatcherNames = new Set(dataMatchers.map(({ name }) => name));
     const matchers = infoSeriesMatchers(selector);
     const input = asVector(await this.runtime.metricNameFinalization.evaluateExpressionAsync(inputExpression, timestamp, context), 'info');
-    const infoTimestamp = inputExpression.kind === 'selector' || inputExpression.kind === 'subquery'
-      ? this.runtime.subqueries.resolveAtTimestamp(inputExpression.at, timestamp, context) - inputExpression.offsetMs
-      : timestamp;
+    const infoTimestamp = infoReferenceTime(
+      infoReference(inputExpression, context), timestamp,
+    );
     const infoSamples = await this.runtime.subqueries.selectInstantCooperatively(
       context.storage ?? this.runtime.state.storage,
       matchers,
@@ -277,7 +287,7 @@ async classicHistogramFractionCooperatively(
     }
     if (buckets.length === 0 || buckets.at(-1)?.upperBound !== Infinity) {return Number.NaN;}
     const total = buckets.at(-1)!.count;
-    if (total === 0 || Number.isNaN(total)) {return Number.NaN;}
+    if (total === 0) {return Number.NaN;}
     if (lower >= upper) {return 0;}
 
     const cumulativeAt = async (value: number): Promise<number> => {
@@ -297,6 +307,7 @@ async classicHistogramFractionCooperatively(
       const previous = buckets[bucketIndex - 1];
       if (!previous) {
         if (bucket.upperBound <= 0) {return bucket.count;}
+        if (value <= 0) {return 0;}
         return bucket.count * (value / bucket.upperBound);
       }
       if (bucket.upperBound === Infinity) {return previous.count;}
@@ -351,6 +362,9 @@ evaluateRangeFunction(...args: RangeFunctionArguments): PromQLVector {
         case 'histogram-reset': result = nativeHistogramHasReset(request.previous, request.current, request.useStartTimestamps); break;
         case 'histogram-combine': result = combineNativeHistograms(request.histograms, request.average); break;
         case 'histogram-reconcile': result = reconcileNativeHistograms(request.histograms); break;
+        case 'histogram-compact':
+          result = compactNativeHistogram(request.histogram);
+          break;
         case 'histogram-difference': result = nativeHistogramDifference(request.previous, request.current); break;
         case 'histogram-counter-increase':
           result = nativeHistogramCounterIncrease(request.samples, request.useStartTimestamps, request.rangeStart, args[8]);

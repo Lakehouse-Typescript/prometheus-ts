@@ -21,6 +21,7 @@ import {
   annotateInvalidQuantile,
   type PromQLQueryContext,
 } from './engine-query-cost.js';
+import { aggregateParameterPosition } from '../expression-position.js';
 import {
   cooperativeAggregationNames,
   prometheusLabelsHash,
@@ -52,6 +53,7 @@ import {
   evaluateGroupedAggregateCooperatively,
 } from './engine-aggregation-cooperative-groups.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
+import { validateCountValuesLabelName } from './engine-count-values.js';
 
 type CooperativeProgress = { processed: number };
 
@@ -107,8 +109,13 @@ async function evaluateLimitCooperatively(
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const parameterValue = asScalar(parameter!, expression.operator);
-  const count = expression.operator === 'limitk' ? aggregationKCount(parameterValue, samples.length) : undefined;
-  const ratio = expression.operator === 'limit_ratio' ? limitRatioParameter(parameterValue, context) : undefined;
+  const count = expression.operator === 'limitk'
+    ? aggregationKCount(parameterValue, samples.length) : undefined;
+  const ratio = expression.operator === 'limit_ratio'
+    ? limitRatioParameter(
+      parameterValue, context, aggregateParameterPosition(expression),
+    )
+    : undefined;
   if (count === 0 || ratio === 0 || Number.isNaN(ratio)) {return vector([]);}
   const groups = new Map<string, { samples: PromQLVectorSample[] }>();
   for (const sample of samples) {
@@ -301,7 +308,7 @@ async function evaluateQuantileCooperatively(
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const q = asScalar(parameter!, 'quantile');
-  annotateInvalidQuantile(context, q);
+  annotateInvalidQuantile(context, q, aggregateParameterPosition(expression));
   const groups = new Map<string, { labels: readonly Label[]; values: number[]; dropName: boolean }>();
   for (const sample of samples) {
     if (yieldIfNeeded(progress, context)) {
@@ -352,7 +359,9 @@ async function evaluateCountValuesCooperatively(
   dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
-  const labelName = asString(parameter ?? stringValue(''), 'count_values');
+  const labelName = validateCountValuesLabelName(
+    asString(parameter ?? stringValue(''), 'count_values'),
+  );
   const groups = new Map<string, { labels: readonly Label[]; count: number }>();
   for (const sample of samples) {
     if (yieldIfNeeded(progress, context)) {

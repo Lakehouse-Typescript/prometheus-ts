@@ -4,6 +4,7 @@ import type { PrometheusBlock } from '../../prometheus-block.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import { isBlockAlignedToBase, blockHasRewriteWindow, type CompactionSampleKey } from '../compaction-helpers.js';
 import type { BlockCompactionState } from '../compaction-state.js';
+import { directoryByteSize } from '../options.js';
 
 export class DatabaseCompactRetentionService {
   constructor(private readonly runtime: DatabaseCompactRetentionContext) {}
@@ -52,7 +53,8 @@ export class DatabaseCompactRetentionService {
       right.meta.maxTime - left.meta.maxTime || right.meta.minTime - left.meta.minTime);
     const maximumSize = BigInt(this.runtime.state.retentionSizeBytes);
     const retainedUlids = new Set<string>();
-    let totalSize = 0n;
+    // WAL files hold the active head and consume the same disk budget.
+    let totalSize = await directoryByteSize(this.runtime.state.wal.filename);
     for (const block of newestFirst) {
       const size = this.runtime.state.blockSizeBytesByUlid.get(block.meta.ulid)!;
       if (totalSize + size > maximumSize) {break;}

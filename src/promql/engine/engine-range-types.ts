@@ -18,6 +18,7 @@ export type RangeFunctionArguments = [
   lookbackDeltaMs?: number,
   delayedNameRemoval?: boolean,
   dropTypeAndUnitLabels?: boolean,
+  rangePosition?: string,
 ];
 
 export type RangeFunctionYield =
@@ -30,6 +31,7 @@ export type RangeFunctionYield =
   | { kind: 'histogram-reset'; previous: NativeHistogramSample; current: NativeHistogramSample; useStartTimestamps: boolean }
   | { kind: 'histogram-combine'; histograms: readonly NativeHistogram[]; average: boolean }
   | { kind: 'histogram-reconcile'; histograms: readonly NativeHistogram[] }
+  | { kind: 'histogram-compact'; histogram: NativeHistogram }
   | { kind: 'histogram-difference'; previous: NativeHistogram; current: NativeHistogram }
   | { kind: 'histogram-counter-increase'; samples: readonly NativeHistogramSample[]; useStartTimestamps: boolean; rangeStart?: number }
   | { kind: 'histogram-scale'; histogram: NativeHistogram; factor: number }

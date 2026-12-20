@@ -39,6 +39,8 @@ export type RuleTestOptions = Readonly<{
   enableDelayedNameRemoval?: boolean;
   enableNativeHistogramsAsClassic?: boolean;
   enableConcurrentRuleEval?: boolean;
+  enableExperimentalFunctions?: boolean;
+  enableBinopFillModifiers?: boolean;
 }>;
 
 export type RuleTestFileResult = Readonly<{
@@ -254,6 +256,8 @@ async function evaluateTestGroup(
   enableDelayedNameRemoval: boolean,
   enableNativeHistogramsAsClassic: boolean,
   enableConcurrentRuleEval: boolean,
+  enableExperimentalFunctions: boolean,
+  enableBinopFillModifiers: boolean,
 ): Promise<readonly string[]> {
   const failures: string[] = [];
   const inputSamples = buildInputSamples(group, allowUnquotedUTF8Names);
@@ -272,6 +276,8 @@ async function evaluateTestGroup(
       enableUnquotedUTF8Names: allowUnquotedUTF8Names,
       enableDelayedNameRemoval,
       enableNativeHistogramsAsClassic,
+      enableExperimentalFunctions,
+      enablePromQLBinopFillModifiers: enableBinopFillModifiers,
     });
     const manager = new RuleManager(
       ruleGroups,
@@ -365,6 +371,8 @@ export async function runRuleTestFile(path: string, options: RuleTestOptions = {
     const ruleGroups = applyGroupOrder(await loadRuleGroups(ruleFiles, group.intervalMs, {
       ignoreUnknownFields: ignoreUnknown,
       allowUnquotedUTF8Names,
+      enableExperimentalFunctions: options.enableExperimentalFunctions ?? false,
+      enableBinopFillModifiers: options.enableBinopFillModifiers ?? false,
     }), order);
     testsRun += 1;
     const groupFailures = await evaluateTestGroup(
@@ -377,6 +385,8 @@ export async function runRuleTestFile(path: string, options: RuleTestOptions = {
       options.enableDelayedNameRemoval ?? false,
       options.enableNativeHistogramsAsClassic ?? false,
       options.enableConcurrentRuleEval ?? false,
+      options.enableExperimentalFunctions ?? false,
+      options.enableBinopFillModifiers ?? false,
     );
     failures.push(...groupFailures.map((failure) => `${group.name}: ${failure}`));
     if (options.debug) {process.stderr.write(`DEBUG: ${absolutePath}: ${group.name} evaluated ${ruleGroups.length} rule group(s)\n`);}

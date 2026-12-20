@@ -31,6 +31,10 @@
     "promtool": "dist/promtool.js"
   },
   "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -110,7 +114,9 @@
     "build": "tsc -p tsconfig.json",
     "clean": "node -e \"import('node:fs').then(({rmSync}) => rmSync('dist', {recursive: true, force: true}))\"",
     "dev": "tsx src/main.ts",
-    "lint": "npm run lint:code && npm run lint:lines && npm run lint:names",
+    "lint": "npm run lint:code && npm run lint:lines && npm run lint:checks",
+    "lint:checks": "npm run lint:names && npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
     "lint:code": "oxlint . --disable-nested-config",
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
@@ -119,6 +125,7 @@
     "test": "vitest run",
     "test:promql-upstream": "tsx benchmarks/promql/run-upstream.ts",
     "bench:ingest": "node --expose-gc --import tsx benchmarks/ingest/run.ts",
+    "bench:head-query-cache": "tsx benchmarks/head-query-cache.ts",
     "precoverage": "node scripts/install-provider-test-dependencies.mjs",
     "coverage": "vitest run --coverage --testTimeout=120000",
     "start": "node dist/main.js"
@@ -210,6 +217,7 @@
     }
   },
   "devDependencies": {
+    "@babel/parser": ">=7.29.21",
     "@types/node": "^24.10.1",
     "@vitest/coverage-v8": "^5.1.2",
     "oxlint": "1.95.0",

@@ -63,9 +63,6 @@ function normalizeDurations(options: TimeSeriesDatabaseOptions): Pick<Normalized
     ?? (automaticMaxBlockDuration
       ? maxBlockDurationForRetention(blockDurationMs, retentionDurationMs)
       : blockDurationMs));
-  if (!Number.isSafeInteger(maxBlockDurationMs) || maxBlockDurationMs <= 0) {
-    throw new RangeError('maxBlockDurationMs must be a positive safe integer');
-  }
   return { outOfOrderTimeWindowMs, blockDurationMs, maxBlockDurationMs, automaticMaxBlockDuration, retentionDurationMs };
 }
 
@@ -257,7 +254,13 @@ export class TimeSeriesDatabase implements Storage {
     }
   }
 
-  withRemoteWriteReplay<T>(operation: (data: import('./database/options.js').DatabaseAppendEvent) => T): Promise<Awaited<T>> {
+  /**
+   * Holds appends until the callback finishes.
+   * Do not await an append inside the callback.
+   */
+  withRemoteWriteReplay<T>(
+    operation: (data: import('./database/options.js').DatabaseAppendEvent) => T,
+  ): Promise<Awaited<T>> {
     return this.runtime.append.withRemoteWriteReplay(operation);
   }
 

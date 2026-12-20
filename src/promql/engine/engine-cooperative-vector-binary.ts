@@ -35,6 +35,7 @@ export class PromQLCooperativeVectorBinaryService {
     timestamp: number,
     context: PromQLQueryContext,
     vectorMatching?: VectorMatching,
+    position?: string,
   ): Promise<PromQLVector> {
     if (
       vectorMatching?.cardinality &&
@@ -54,6 +55,7 @@ export class PromQLCooperativeVectorBinaryService {
       context,
       vectorMatching,
       progress,
+      position,
     );
     if (positionalResult) {
       return positionalResult;
@@ -91,6 +93,8 @@ export class PromQLCooperativeVectorBinaryService {
       leftByKey,
       rightByKey,
       cardinality,
+      vectorMatching,
+      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
     );
@@ -107,6 +111,7 @@ export class PromQLCooperativeVectorBinaryService {
       leftByKey,
       rightByKey,
       progress,
+      position,
     );
   }
 
@@ -122,6 +127,7 @@ export class PromQLCooperativeVectorBinaryService {
     leftByKey: VectorMatchIndex,
     rightByKey: VectorMatchIndex,
     progress: VectorMatchProgress,
+    position: string | undefined,
   ): Promise<PromQLVector> {
     const results: PromQLVectorSample[] = [];
     const resultKeys = new Set<string>();
@@ -139,6 +145,7 @@ export class PromQLCooperativeVectorBinaryService {
               context,
               vectorMatching,
               resultKeys,
+              position,
             )
           : this.evaluateVectorBinaryPair(
               operator,
@@ -148,6 +155,7 @@ export class PromQLCooperativeVectorBinaryService {
               context,
               vectorMatching,
               resultKeys,
+              position,
             );
       if (evaluated instanceof Promise) {
         return evaluated.then((sample) => {
@@ -196,6 +204,7 @@ export class PromQLCooperativeVectorBinaryService {
     context: PromQLQueryContext,
     vectorMatching: VectorMatching | undefined,
     progress: VectorMatchProgress,
+    position: string | undefined,
   ): Promise<PromQLVector | undefined> {
     if (
       operator === 'and' ||
@@ -255,6 +264,7 @@ export class PromQLCooperativeVectorBinaryService {
               context,
               vectorMatching,
               resultKeys,
+              position,
             )
           : this.evaluateVectorBinaryPair(
               operator,
@@ -264,6 +274,7 @@ export class PromQLCooperativeVectorBinaryService {
               context,
               vectorMatching,
               resultKeys,
+              position,
             );
       if (sample) {
         results.push(sample);
@@ -280,6 +291,7 @@ export class PromQLCooperativeVectorBinaryService {
     context: PromQLQueryContext,
     vectorMatching: VectorMatching | undefined,
     resultKeys: Set<string>,
+    position?: string,
   ): PromQLVectorSample | undefined {
     return evaluateVectorBinaryPair({
       operator,
@@ -289,6 +301,7 @@ export class PromQLCooperativeVectorBinaryService {
       context,
       vectorMatching,
       resultKeys,
+      position,
       delayedNameRemoval: this.runtime.state.enableDelayedNameRemoval,
       enableTypeAndUnitLabels: this.runtime.state.enableTypeAndUnitLabels,
     });
@@ -302,6 +315,7 @@ export class PromQLCooperativeVectorBinaryService {
     context: PromQLQueryContext,
     vectorMatching: VectorMatching | undefined,
     resultKeys: Set<string>,
+    position?: string,
   ): Promise<PromQLVectorSample | undefined> {
     return evaluateVectorBinaryPairCooperatively({
       operator,
@@ -311,6 +325,7 @@ export class PromQLCooperativeVectorBinaryService {
       context,
       vectorMatching,
       resultKeys,
+      position,
       delayedNameRemoval: this.runtime.state.enableDelayedNameRemoval,
       enableTypeAndUnitLabels: this.runtime.state.enableTypeAndUnitLabels,
     });

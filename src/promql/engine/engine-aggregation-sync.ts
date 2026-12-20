@@ -10,6 +10,13 @@ import { aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVaria
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { combineNativeHistograms } from './engine-histogram-operations.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
+import { validateCountValuesLabelName } from './engine-count-values.js';
+import {
+  aggregateExpressionPosition, aggregateParameterPosition,
+} from '../expression-position.js';
+import {
+  annotateHistogramResetCollision,
+} from './engine-histogram-reset-hints.js';
 
 type SumAverageGroup = {
   labels: readonly Label[];
@@ -77,8 +84,13 @@ function evaluateLimit(
   dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const parameterValue = asScalar(parameter!, expression.operator);
-  const count = expression.operator === 'limitk' ? aggregationKCount(parameterValue, samples.length) : undefined;
-  const ratio = expression.operator === 'limit_ratio' ? limitRatioParameter(parameterValue, context) : undefined;
+  const count = expression.operator === 'limitk'
+    ? aggregationKCount(parameterValue, samples.length) : undefined;
+  const ratio = expression.operator === 'limit_ratio'
+    ? limitRatioParameter(
+      parameterValue, context, aggregateParameterPosition(expression),
+    )
+    : undefined;
   if (count === 0 || ratio === 0 || Number.isNaN(ratio)) {return vector([]);}
   const groups = new Map<string, { samples: PromQLVectorSample[] }>();
   for (const sample of samples) {
@@ -186,11 +198,13 @@ function appendTopKResults(
   instant: boolean,
 ): void {
   if (instant) {
-    results.push(...selected);
+    for (const sample of selected) {results.push(sample);}
     return;
   }
   const selectedSamples = new Set(selected);
-  results.push(...samples.filter((sample) => selectedSamples.has(sample)));
+  for (const sample of samples) {
+    if (selectedSamples.has(sample)) {results.push(sample);}
+  }
 }
 
 function evaluateQuantile(
@@ -202,7 +216,7 @@ function evaluateQuantile(
   dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const q = asScalar(parameter!, 'quantile');
-  annotateInvalidQuantile(context, q);
+  annotateInvalidQuantile(context, q, aggregateParameterPosition(expression));
   const groups = new Map<string, { labels: readonly Label[]; values: number[]; dropName: boolean }>();
   for (const sample of samples) {
     if (isNativeHistogramSample(sample)) {
@@ -230,7 +244,9 @@ function evaluateCountValues(
   timestamp: number,
   dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
-  const labelName = asString(parameter ?? stringValue(''), 'count_values');
+  const labelName = validateCountValuesLabelName(
+    asString(parameter ?? stringValue(''), 'count_values'),
+  );
   const groups = new Map<string, { labels: readonly Label[]; count: number }>();
   for (const sample of samples) {
     const valueLabel = isNativeHistogramSample(sample)
@@ -289,7 +305,10 @@ function evaluateSumAverage(
   }
   const results: PromQLVectorSample[] = [];
   for (const group of groups.values()) {
-    const result = finalizeSumAverageGroup(group, operator, timestamp, dropTypeAndUnitLabels, context);
+    const result = finalizeSumAverageGroup(
+      group, operator, timestamp, dropTypeAndUnitLabels, context,
+      aggregateExpressionPosition(expression),
+    );
     if (result) {results.push(result);}
   }
   return vector(results);
@@ -351,6 +370,7 @@ function finalizeSumAverageGroup(
   timestamp: number,
   dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
+  position: string,
 ): PromQLVectorSample | undefined {
   if (group.histograms.length > 0) {
     if (group.floatCount > 0) {
@@ -362,6 +382,7 @@ function finalizeSumAverageGroup(
       addQueryAnnotation(context, 'warning', `PromQL ${operator} omitted an aggregation group because its native histograms have incompatible bucket layouts.`);
       return undefined;
     }
+    annotateHistogramResetCollision(group.histograms, context, position);
     return withDropMetricNameMarker({ kind: 'histogram' as const, labels: group.labels, timestamp, histogram: combined }, group.dropName);
   }
   return withDropMetricNameMarker({

@@ -37,11 +37,11 @@ import {
   withDropMetricNameMarker,
   hasDropMetricNameMarker,
 } from './engine-query-context.js';
-import {
-  isFloatVectorSample,
-  applyFunctionToValue,
-} from './engine-function-helpers.js';
+import { applyFunctionToValue } from './engine-function-helpers.js';
 import { rangeFunctionNames } from './engine-duration-hash.js';
+import { scalarExtrema, scalarFromVector } from './engine-scalar-values.js';
+import { argumentPosition, rangePosition } from '../expression-position.js';
+import { prepareHistogramCall } from './engine-histogram-call-input.js';
 import {
   compareSamplesByLabel,
   countSamplesInRange,
@@ -456,11 +456,7 @@ export class PromQLCallEvaluationService {
     if (!metadata) {
       throw new TypeError(`${expression.name} expects a range vector`);
     }
-    if (metadata.rangeModifier !== undefined) {
-      throw new TypeError(
-        `${metadata.rangeModifier} is not supported with ${expression.name}`,
-      );
-    }
+    validateRangeModifier(expression.name, metadata.rangeModifier);
     const counts = this.rangeSelectorCounts(
       selector,
       metadata.rangeEnd - metadata.rangeMs,
@@ -557,13 +553,19 @@ export class PromQLCallEvaluationService {
     context: PromQLQueryContext,
   ): PromQLValue {
     const { name, arguments: callArguments } = expression;
-    const args = callArguments.map((argument) =>
+    let args = callArguments.map((argument) =>
       this.runtime.metricNameFinalization.evaluateExpression(
         argument,
         timestamp,
         context,
       ),
     );
+    if (name === 'histogram_quantile' || name === 'histogram_quantiles'
+      || name === 'histogram_fraction') {
+      args = prepareHistogramCall(
+        expression, args, context, this.runtime.state.enableDelayedNameRemoval,
+      );
+    }
     if (name === 'pi') {
       return scalar(Math.PI);
     }
@@ -641,11 +643,9 @@ export class PromQLCallEvaluationService {
   ): PromQLValue {
     const left = asScalar(args[0]!, name);
     const right = asScalar(args[1]!, name);
-    const useRight =
-      name === 'max_of'
-        ? left < right || Number.isNaN(left)
-        : left > right || Number.isNaN(left);
-    return scalar(useRight ? right : left);
+    return scalar(
+      scalarExtrema(name === 'min_of' ? 'min_of' : 'max_of', left, right),
+    );
   }
 
   evaluateDateFunction(
@@ -683,12 +683,7 @@ export class PromQLCallEvaluationService {
 
   evaluateScalarFunction(value: PromQLValue): PromQLValue {
     const input = asVector(value, 'scalar');
-    const sample = input.samples[0];
-    return scalar(
-      input.samples.length === 1 && sample && isFloatVectorSample(sample)
-        ? sample.value
-        : Number.NaN,
-    );
+    return scalar(scalarFromVector(input));
   }
 
   evaluateSortByLabel(
@@ -744,6 +739,8 @@ export class PromQLCallEvaluationService {
       context.lookbackDeltaMs,
       this.runtime.state.enableDelayedNameRemoval,
       this.runtime.state.enableTypeAndUnitLabels,
+      name === 'integral'
+        ? argumentPosition(expression, 1) : rangePosition(expression),
     );
   }
 

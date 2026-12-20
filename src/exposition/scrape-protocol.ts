@@ -43,7 +43,25 @@ function parseContentType(
 ):
   | Readonly<{ mediaType: string; parameters: ReadonlyMap<string, string> }>
   | undefined {
-  const parts = value.split(';');
+  const parts: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (escaped) {
+      escaped = false;
+    } else if (quoted && character === '\\') {
+      escaped = true;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (!quoted && character === ';') {
+      parts.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (quoted || escaped) {return undefined;}
+  parts.push(value.slice(start));
   const mediaType = parts.shift()?.trim().toLowerCase();
   if (
     !mediaType ||
@@ -59,7 +77,11 @@ function parseContentType(
     }
     const name = part.slice(0, separator).trim().toLowerCase();
     let parameter = part.slice(separator + 1).trim();
-    if (!name || !parameter || parameters.has(name)) {
+    if (
+      !/^[!#$%&'*+.^_`|~0-9a-z-]+$/u.test(name) ||
+      !parameter ||
+      parameters.has(name)
+    ) {
       return undefined;
     }
     if (
@@ -67,7 +89,9 @@ function parseContentType(
       parameter.endsWith('"') &&
       parameter.length >= 2
     ) {
-      parameter = parameter.slice(1, -1);
+      parameter = parameter.slice(1, -1).replace(/\\(.)/gu, '$1');
+    } else if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/iu.test(parameter)) {
+      return undefined;
     }
     parameters.set(name, parameter);
   }
@@ -141,9 +165,6 @@ function recognizedProtocol(
   }>,
 ): ScrapeProtocol | undefined {
   const version = parsed.parameters.get('version');
-  const escaping = parsed.parameters.get('escaping');
-  const supportedEscaping =
-    escaping === undefined || validEscapingScheme(escaping);
   if (
     parsed.mediaType === 'application/vnd.google.protobuf' &&
     parsed.parameters.get('proto') === 'io.prometheus.client.MetricFamily' &&
@@ -151,14 +172,10 @@ function recognizedProtocol(
   ) {
     return 'PrometheusProto';
   }
-  if (parsed.mediaType === 'text/plain' && version === '0.0.4') {
+  if (parsed.mediaType === 'text/plain' && version !== '1.0.0') {
     return 'PrometheusText0.0.4';
   }
-  if (
-    parsed.mediaType === 'text/plain' &&
-    version === '1.0.0' &&
-    supportedEscaping
-  ) {
+  if (parsed.mediaType === 'text/plain' && version === '1.0.0') {
     return 'PrometheusText1.0.0';
   }
   if (
@@ -167,11 +184,7 @@ function recognizedProtocol(
   ) {
     return 'OpenMetricsText0.0.1';
   }
-  if (
-    parsed.mediaType === 'application/openmetrics-text' &&
-    version === '1.0.0' &&
-    supportedEscaping
-  ) {
+  if (parsed.mediaType === 'application/openmetrics-text') {
     return 'OpenMetricsText1.0.0';
   }
   return undefined;

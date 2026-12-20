@@ -11,12 +11,12 @@ import {
 } from '../../model/sample.js';
 import { replacePrometheusRegex } from '../../util/prometheus-regex.js';
 import {
-  annotateInvalidQuantile,
-  queryMetricDescription,
-  addQueryAnnotation,
   type LabelTransformationCache,
   type PromQLQueryContext,
 } from './engine-query-cost.js';
+import {
+  annotateNativeHistogramInfo, histogramInputPosition,
+} from './engine-histogram-call-input.js';
 import {
   asScalar,
   asVector,
@@ -114,9 +114,6 @@ export class PromQLHistogramQuantileService {
   ): FloatPromQLVector {
     const quantile = asScalar(args[0]!, 'histogram_quantile');
     const input = asVector(args[1]!, 'histogram_quantile');
-    if (input.samples.length > 0) {
-      annotateInvalidQuantile(context, quantile);
-    }
     const groups = new Map<
       string,
       {
@@ -133,14 +130,8 @@ export class PromQLHistogramQuantileService {
           sample.histogram,
         );
         if (quantileResult.nanObservationEffect !== undefined) {
-          const metric = queryMetricDescription(sample.labels);
-          addQueryAnnotation(
-            context,
-            'info',
-            quantileResult.nanObservationEffect === 'skewed'
-              ? `PromQL histogram_quantile may be skewed high for ${metric} because NaN observations are treated as positive infinity.`
-              : `PromQL histogram_quantile returned NaN for ${metric} because the requested quantile falls above all non-NaN observations.`,
-          );
+          annotateNativeHistogramInfo(context, sample.labels,
+            histogramInputPosition(input), quantileResult.nanObservationEffect);
         }
         nativeResults.push(
           withDropMetricNameMarker(
@@ -183,6 +174,7 @@ export class PromQLHistogramQuantileService {
       timestamp,
       context,
       delayedNameRemoval,
+      histogramInputPosition(input),
     );
     return {
       kind: 'vector',
@@ -199,9 +191,6 @@ export class PromQLHistogramQuantileService {
   ): Promise<FloatPromQLVector> {
     const quantile = asScalar(args[0]!, 'histogram_quantile');
     const input = asVector(args[1]!, 'histogram_quantile');
-    if (input.samples.length > 0) {
-      annotateInvalidQuantile(context, quantile);
-    }
     const { groups, nativeResults, progress } =
       await collectCooperativeHistogramSamples(
         quantile,
@@ -210,6 +199,7 @@ export class PromQLHistogramQuantileService {
         context,
         delayedNameRemoval,
         dropTypeAndUnitLabels,
+        histogramInputPosition(input),
       );
     const classicResults: FloatSample[] = [];
     for (const group of groups.values()) {
@@ -221,6 +211,7 @@ export class PromQLHistogramQuantileService {
           context,
           delayedNameRemoval,
           progress,
+          histogramInputPosition(input),
         ),
       );
       await cooperativeHistogramCheckpoint(progress, context);

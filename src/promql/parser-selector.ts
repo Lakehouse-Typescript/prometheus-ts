@@ -27,11 +27,13 @@ import {
 import { tokenizePromQL, type Token } from './lexer.js';
 
 export abstract class PromQLSelectorParser {
+  protected readonly source: string;
   protected readonly tokens: readonly Token[];
   protected index = 0;
   protected readonly options: PromQLParserOptions;
 
   constructor(source: string, options: PromQLParserOptions) {
+    this.source = source;
     this.options = options;
     this.tokens = tokenizePromQL(source, options);
   }
@@ -194,9 +196,6 @@ export abstract class PromQLSelectorParser {
       this.expectPunctuation(']');
     }
     const modifiers = this.parseSelectorModifiers();
-    if (modifiers.rangeModifier === 'anchored' && rangeMs === undefined) {
-      this.fail('The anchored modifier requires a range selector');
-    }
     return {
       kind: 'selector',
       name: selectorName,

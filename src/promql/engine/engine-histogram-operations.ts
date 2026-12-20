@@ -1,7 +1,16 @@
 import { CUSTOM_BUCKET_SCHEMA, createPromQLNativeHistogram, createPromQLNativeHistogramAsync, nativeHistogramBuckets, reduceNativeHistogramBucketIndex, type NativeHistogram, type HistogramSpan } from '../../model/histogram.js';
 import { histogramCountAsNumber, yieldPromQLHistogramWork, createCompensatedMean, incrementCompensatedMean, incrementCompensatedSum, compensatedMeanValue, compensatedSumValue, type CompensatedSum, type CompensatedMean } from './engine-statistics.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
-import { histogramPopulationsBySideCooperatively, reconcileNativeHistogramsCooperatively } from './engine-histogram-cooperative.js';
+import {
+  histogramPopulationsBySideCooperatively,
+} from './engine-histogram-cooperative.js';
+import {
+  customBucketIndex, intersectCustomBounds,
+} from './engine-histogram-custom-bounds.js';
+import { combinedHistogramResetHint } from './engine-histogram-reset-hints.js';
+import {
+  isInReconciledZeroBucket, reconcileZeroBuckets,
+} from './engine-histogram-zero-buckets.js';
 
 export function histogramLayoutMatches(left: NativeHistogram, right: NativeHistogram): boolean {
   const sameSpans = (a: NativeHistogram['negativeSpans'], b: NativeHistogram['negativeSpans']) =>
@@ -9,9 +18,61 @@ export function histogramLayoutMatches(left: NativeHistogram, right: NativeHisto
   return left.schema === right.schema
     && left.zeroThreshold === right.zeroThreshold
     && left.customValues.length === right.customValues.length
-    && left.customValues.every((value, index) => Object.is(value, right.customValues[index]))
+    && left.customValues.every((value, index) =>
+      value === right.customValues[index])
     && sameSpans(left.negativeSpans, right.negativeSpans)
     && sameSpans(left.positiveSpans, right.positiveSpans);
+}
+
+function* compareHistogramEqualityLayout(
+  left: NativeHistogram, right: NativeHistogram,
+): Generator<number, boolean> {
+  if (left.schema !== right.schema || left.zeroThreshold !== right.zeroThreshold
+    || left.customValues.length !== right.customValues.length) {return false;}
+  let processed = 0;
+  for (let index = 0; index < left.customValues.length; index += 1) {
+    if (left.customValues[index] !== right.customValues[index]) {return false;}
+    if (++processed % 1_024 === 0) {yield processed;}
+  }
+  for (const side of ['negativeSpans', 'positiveSpans'] as const) {
+    const a = left[side];
+    const b = right[side];
+    let aIndex = 0;
+    let bIndex = 0;
+    while (aIndex < a.length || bIndex < b.length) {
+      let aOffset = 0;
+      let aLength = 0;
+      while (aIndex < a.length && aLength === 0) {
+        const span = a[aIndex++]!;
+        aOffset += span.offset;
+        aLength = span.length;
+        if (++processed % 1_024 === 0) {yield processed;}
+      }
+      let bOffset = 0;
+      let bLength = 0;
+      while (bIndex < b.length && bLength === 0) {
+        const span = b[bIndex++]!;
+        bOffset += span.offset;
+        bLength = span.length;
+        if (++processed % 1_024 === 0) {yield processed;}
+      }
+      if (aLength === 0 && bLength === 0) {break;}
+      if (aOffset !== bOffset || aLength !== bLength) {return false;}
+    }
+  }
+  return true;
+}
+
+async function histogramEqualityLayoutMatchesCooperatively(
+  left: NativeHistogram, right: NativeHistogram, context: PromQLQueryContext,
+): Promise<boolean> {
+  const comparison = compareHistogramEqualityLayout(left, right);
+  let step = comparison.next();
+  while (!step.done) {
+    await yieldPromQLHistogramWork(context, step.value);
+    step = comparison.next();
+  }
+  return step.value;
 }
 
 export function histogramPopulations(histogram: NativeHistogram, side: 'negative' | 'positive' | 'custom'): number[] {
@@ -42,14 +103,24 @@ export function bucketPopulationMap(
   histogram: NativeHistogram,
   side: 'negative' | 'positive' | 'custom',
   schema: number,
+  customBounds?: readonly number[],
+  zeroThreshold = histogram.zeroThreshold,
 ): Map<number, number> {
   const populations = new Map<number, number>();
   const divisor = 2 ** (histogram.schema - schema);
   for (const bucket of nativeHistogramBuckets(histogram)) {
     if (bucket.side !== side) {continue;}
-    const index = schema === CUSTOM_BUCKET_SCHEMA
-      ? bucket.index
-      : reduceNativeHistogramBucketIndex(bucket.index, divisor);
+    if (isInReconciledZeroBucket(
+      bucket, histogram.zeroThreshold, zeroThreshold,
+    )) {
+      continue;
+    }
+    let index = bucket.index;
+    if (schema !== CUSTOM_BUCKET_SCHEMA) {
+      index = reduceNativeHistogramBucketIndex(index, divisor);
+    } else if (customBounds !== undefined) {
+      index = customBucketIndex(histogram.customValues, index, customBounds);
+    }
     populations.set(index, (populations.get(index) ?? 0) + histogramCountAsNumber(bucket.count));
   }
   return populations;
@@ -60,9 +131,20 @@ export function reconcileNativeHistograms(histograms: readonly NativeHistogram[]
   if (!first) {return undefined;}
   const custom = first.schema === CUSTOM_BUCKET_SCHEMA;
   if (histograms.some((histogram) => (histogram.schema === CUSTOM_BUCKET_SCHEMA) !== custom)) {return undefined;}
-  if (histograms.some((histogram) => histogram.zeroThreshold !== first.zeroThreshold
-    || histogram.customValues.length !== first.customValues.length
-    || !histogram.customValues.every((value, index) => Object.is(value, first.customValues[index])))) {return undefined;}
+  const differentZeroBuckets = histograms.some((histogram) =>
+    histogram.zeroThreshold !== first.zeroThreshold);
+  const zeroPlan = differentZeroBuckets
+    ? reconcileZeroBuckets(histograms) : undefined;
+  if (differentZeroBuckets && !zeroPlan) {return undefined;}
+  const zeroThreshold = zeroPlan?.threshold ?? first.zeroThreshold;
+  let customBounds = first.customValues;
+  if (custom) {
+    for (let index = 1; index < histograms.length; index += 1) {
+      customBounds = intersectCustomBounds(
+        customBounds, histograms[index]!.customValues,
+      );
+    }
+  }
   let schema = first.schema;
   if (!custom) {
     for (let index = 1; index < histograms.length; index += 1) {
@@ -70,8 +152,14 @@ export function reconcileNativeHistograms(histograms: readonly NativeHistogram[]
     }
   }
   const bucketMaps = histograms.map((histogram) => ({
-    negative: custom ? new Map<number, number>() : bucketPopulationMap(histogram, 'negative', schema),
-    positive: bucketPopulationMap(histogram, custom ? 'custom' : 'positive', schema),
+    negative: custom ? new Map<number, number>() : bucketPopulationMap(
+      histogram, 'negative', schema, undefined, zeroThreshold,
+    ),
+    positive: bucketPopulationMap(
+      histogram, custom ? 'custom' : 'positive', schema,
+      custom ? customBounds : undefined,
+      zeroThreshold,
+    ),
   }));
   const negativeIndices = [...new Set(bucketMaps.flatMap(({ negative }) => [...negative.keys()]))].sort((a, b) => a - b);
   const positiveIndices = [...new Set(bucketMaps.flatMap(({ positive }) => [...positive.keys()]))].sort((a, b) => a - b);
@@ -84,11 +172,12 @@ export function reconcileNativeHistograms(histograms: readonly NativeHistogram[]
       schema,
       count: histogramCountAsNumber(histogram.count),
       sum: histogram.sum,
-      zeroCount: histogramCountAsNumber(histogram.zeroCount),
-      zeroThreshold: histogram.zeroThreshold,
+      zeroCount: zeroPlan?.counts[index]
+        ?? histogramCountAsNumber(histogram.zeroCount),
+      zeroThreshold,
       negativeSpans,
       positiveSpans,
-      customValues: histogram.customValues,
+      customValues: customBounds,
       counterResetHint: histogram.counterResetHint,
       negativeCounts: negativeIndices.map((bucket) => populations.negative.get(bucket) ?? 0),
       positiveCounts: positiveIndices.map((bucket) => populations.positive.get(bucket) ?? 0),
@@ -121,30 +210,45 @@ export function toFloatHistogram(
   });
 }
 
-export function scaleNativeHistogram(histogram: NativeHistogram, factor: number): NativeHistogram | undefined {
+function mapNativeHistogramValues(
+  histogram: NativeHistogram,
+  transform: (value: number) => number,
+  counterResetHint: NativeHistogram['counterResetHint'],
+): NativeHistogram {
   const custom = histogram.schema === CUSTOM_BUCKET_SCHEMA;
   return toFloatHistogram(
     histogram,
-    histogramCountAsNumber(histogram.count) * factor,
-    histogram.sum * factor,
-    histogramCountAsNumber(histogram.zeroCount) * factor,
-    custom ? [] : histogramPopulations(histogram, 'negative').map((count) => count * factor),
-    histogramPopulations(histogram, custom ? 'custom' : 'positive').map((count) => count * factor),
+    transform(histogramCountAsNumber(histogram.count)),
+    transform(histogram.sum),
+    custom ? 0 : transform(histogramCountAsNumber(histogram.zeroCount)),
+    custom ? [] : histogramPopulations(histogram, 'negative').map(transform),
+    histogramPopulations(histogram, custom ? 'custom' : 'positive')
+      .map(transform),
+    counterResetHint,
+  );
+}
+
+export function scaleNativeHistogram(
+  histogram: NativeHistogram, factor: number,
+): NativeHistogram {
+  return mapNativeHistogramValues(
+    histogram, (value) => value * factor,
     factor < 0 ? 'gauge' : histogram.counterResetHint,
   );
 }
 
-export async function scaleNativeHistogramCooperatively(
+async function mapNativeHistogramValuesCooperatively(
   histogram: NativeHistogram,
-  factor: number,
+  transform: (value: number) => number,
+  counterResetHint: NativeHistogram['counterResetHint'],
   context: PromQLQueryContext,
-): Promise<NativeHistogram | undefined> {
+): Promise<NativeHistogram> {
   const custom = histogram.schema === CUSTOM_BUCKET_SCHEMA;
   const populations = await histogramPopulationsBySideCooperatively(histogram, context);
   const scaleCounts = async (counts: readonly number[]): Promise<number[]> => {
     const scaled: number[] = [];
     for (let index = 0; index < counts.length; index += 1) {
-      scaled.push(counts[index]! * factor);
+      scaled.push(transform(counts[index]!));
       await yieldPromQLHistogramWork(context, index + 1);
     }
     return scaled;
@@ -152,30 +256,48 @@ export async function scaleNativeHistogramCooperatively(
   return createPromQLNativeHistogramAsync({
     representation: 'float',
     schema: histogram.schema,
-    count: histogramCountAsNumber(histogram.count) * factor,
-    sum: histogram.sum * factor,
-    zeroCount: histogramCountAsNumber(histogram.zeroCount) * factor,
+    count: transform(histogramCountAsNumber(histogram.count)),
+    sum: transform(histogram.sum),
+    zeroCount: custom ? 0
+      : transform(histogramCountAsNumber(histogram.zeroCount)),
     zeroThreshold: histogram.zeroThreshold,
     negativeSpans: histogram.negativeSpans,
     positiveSpans: histogram.positiveSpans,
     customValues: histogram.customValues,
-    counterResetHint: factor < 0 ? 'gauge' : histogram.counterResetHint,
+    counterResetHint,
     negativeCounts: custom ? [] : await scaleCounts(populations.negative),
     positiveCounts: await scaleCounts(populations.positive),
   }, context.checkTimeout);
 }
 
-export function divideNativeHistogramByScalar(histogram: NativeHistogram, divisor: number): NativeHistogram | undefined {
-  if (divisor !== 0) {return scaleNativeHistogram(histogram, 1 / divisor);}
-  const divideByZero = (value: number): number =>
-    value === 0 || Number.isNaN(value) ? Number.NaN : Math.sign(value) * Number.POSITIVE_INFINITY;
+export function scaleNativeHistogramCooperatively(
+  histogram: NativeHistogram,
+  factor: number,
+  context: PromQLQueryContext,
+): Promise<NativeHistogram> {
+  return mapNativeHistogramValuesCooperatively(
+    histogram, (value) => value * factor,
+    factor < 0 ? 'gauge' : histogram.counterResetHint, context,
+  );
+}
+
+export function divideNativeHistogramByScalar(
+  histogram: NativeHistogram, divisor: number,
+): NativeHistogram {
+  if (divisor !== 0) {
+    return mapNativeHistogramValues(
+      histogram, (value) => value / divisor,
+      divisor < 0 ? 'gauge' : histogram.counterResetHint,
+    );
+  }
   const custom = histogram.schema === CUSTOM_BUCKET_SCHEMA;
   return createPromQLNativeHistogram({
     representation: 'float',
     schema: histogram.schema,
-    count: divideByZero(histogramCountAsNumber(histogram.count)),
-    sum: divideByZero(histogram.sum),
-    zeroCount: custom ? 0 : divideByZero(histogramCountAsNumber(histogram.zeroCount)),
+    count: histogramCountAsNumber(histogram.count) / divisor,
+    sum: histogram.sum / divisor,
+    zeroCount: custom ? 0
+      : histogramCountAsNumber(histogram.zeroCount) / divisor,
     zeroThreshold: histogram.zeroThreshold,
     negativeSpans: [],
     positiveSpans: [],
@@ -190,17 +312,21 @@ export async function divideNativeHistogramByScalarCooperatively(
   histogram: NativeHistogram,
   divisor: number,
   context: PromQLQueryContext,
-): Promise<NativeHistogram | undefined> {
-  if (divisor !== 0) {return scaleNativeHistogramCooperatively(histogram, 1 / divisor, context);}
-  const divideByZero = (value: number): number =>
-    value === 0 || Number.isNaN(value) ? Number.NaN : Math.sign(value) * Number.POSITIVE_INFINITY;
+): Promise<NativeHistogram> {
+  if (divisor !== 0) {
+    return mapNativeHistogramValuesCooperatively(
+      histogram, (value) => value / divisor,
+      divisor < 0 ? 'gauge' : histogram.counterResetHint, context,
+    );
+  }
   const custom = histogram.schema === CUSTOM_BUCKET_SCHEMA;
   return createPromQLNativeHistogramAsync({
     representation: 'float',
     schema: histogram.schema,
-    count: divideByZero(histogramCountAsNumber(histogram.count)),
-    sum: divideByZero(histogram.sum),
-    zeroCount: custom ? 0 : divideByZero(histogramCountAsNumber(histogram.zeroCount)),
+    count: histogramCountAsNumber(histogram.count) / divisor,
+    sum: histogram.sum / divisor,
+    zeroCount: custom ? 0
+      : histogramCountAsNumber(histogram.zeroCount) / divisor,
     zeroThreshold: histogram.zeroThreshold,
     negativeSpans: [],
     positiveSpans: [],
@@ -247,7 +373,7 @@ export function combineNativeHistograms(histograms: readonly NativeHistogram[], 
       accumulate(positiveCounts[index]!, population, sampleCount);
     });
   }
-  const counterResetHint = compatible.some((histogram) => histogram.counterResetHint === 'gauge') ? 'gauge' : 'unknown';
+  const counterResetHint = combinedHistogramResetHint(compatible);
   return toFloatHistogram(
     first,
     resolve(count),
@@ -259,23 +385,71 @@ export function combineNativeHistograms(histograms: readonly NativeHistogram[], 
   );
 }
 
+const floatBits = new DataView(new ArrayBuffer(8));
+
+function equalHistogramFloat(left: number, right: number): boolean {
+  if (!Number.isNaN(left) || !Number.isNaN(right)) {
+    return Object.is(left, right);
+  }
+  floatBits.setFloat64(0, left);
+  const bits = floatBits.getBigUint64(0);
+  floatBits.setFloat64(0, right);
+  return bits === floatBits.getBigUint64(0);
+}
+
+function histogramTotalsEqual(
+  left: NativeHistogram, right: NativeHistogram,
+): boolean {
+  return equalHistogramFloat(
+    histogramCountAsNumber(left.count), histogramCountAsNumber(right.count),
+  )
+    && equalHistogramFloat(left.sum, right.sum)
+    && equalHistogramFloat(
+      histogramCountAsNumber(left.zeroCount),
+      histogramCountAsNumber(right.zeroCount),
+    );
+}
+
+function* compareHistogramBuckets(
+  left: NativeHistogram, right: NativeHistogram,
+): Generator<number, boolean> {
+  for (const side of ['negative', 'positive'] as const) {
+    const buckets = (
+      histogram: NativeHistogram,
+    ): readonly (number | bigint)[] => {
+      if (histogram.representation === 'integer') {
+        return side === 'negative'
+          ? histogram.negativeDeltas : histogram.positiveDeltas;
+      }
+      return side === 'negative'
+        ? histogram.negativeCounts : histogram.positiveCounts;
+    };
+    const a = buckets(left);
+    const b = buckets(right);
+    if (a.length !== b.length) {return false;}
+    let leftCount = 0n;
+    let rightCount = 0n;
+    for (let index = 0; index < a.length; index += 1) {
+      const x = a[index]!;
+      const y = b[index]!;
+      const leftValue = typeof x === 'bigint' ? Number(leftCount += x) : x;
+      const rightValue = typeof y === 'bigint' ? Number(rightCount += y) : y;
+      if (!equalHistogramFloat(leftValue, rightValue)) {return false;}
+      if ((index + 1) % 1_024 === 0) {yield index + 1;}
+    }
+  }
+  return true;
+}
+
 export function nativeHistogramsEqual(left: NativeHistogram, right: NativeHistogram): boolean {
-  const [compatibleLeft, compatibleRight] = reconcileNativeHistograms([left, right]) ?? [];
-  if (!compatibleLeft || !compatibleRight
-    || !histogramLayoutMatches(compatibleLeft, compatibleRight)
-    || histogramCountAsNumber(compatibleLeft.count) !== histogramCountAsNumber(compatibleRight.count)
-    || !Object.is(compatibleLeft.sum, compatibleRight.sum)
-    || histogramCountAsNumber(compatibleLeft.zeroCount) !== histogramCountAsNumber(compatibleRight.zeroCount)) {return false;}
-  const leftBuckets = nativeHistogramBuckets(compatibleLeft);
-  const rightBuckets = nativeHistogramBuckets(compatibleRight);
-  return leftBuckets.length === rightBuckets.length && leftBuckets.every((bucket, index) => {
-    const other = rightBuckets[index];
-    return other !== undefined
-      && bucket.side === other.side
-      && Object.is(bucket.lower, other.lower)
-      && Object.is(bucket.upper, other.upper)
-      && histogramCountAsNumber(bucket.count) === histogramCountAsNumber(other.count);
-  });
+  const layout = compareHistogramEqualityLayout(left, right);
+  let layoutStep = layout.next();
+  while (!layoutStep.done) {layoutStep = layout.next();}
+  if (!layoutStep.value || !histogramTotalsEqual(left, right)) {return false;}
+  const comparison = compareHistogramBuckets(left, right);
+  let step = comparison.next();
+  while (!step.done) {step = comparison.next();}
+  return step.value;
 }
 
 export async function nativeHistogramsEqualCooperatively(
@@ -283,21 +457,17 @@ export async function nativeHistogramsEqualCooperatively(
   right: NativeHistogram,
   context: PromQLQueryContext,
 ): Promise<boolean> {
-  const compatible = await reconcileNativeHistogramsCooperatively([left, right], context);
-  const compatibleLeft = compatible?.[0];
-  const compatibleRight = compatible?.[1];
-  if (!compatibleLeft || !compatibleRight
-    || histogramCountAsNumber(compatibleLeft.count) !== histogramCountAsNumber(compatibleRight.count)
-    || !Object.is(compatibleLeft.sum, compatibleRight.sum)
-    || histogramCountAsNumber(compatibleLeft.zeroCount) !== histogramCountAsNumber(compatibleRight.zeroCount)) {return false;}
-  const leftPopulations = await histogramPopulationsBySideCooperatively(compatibleLeft, context);
-  const rightPopulations = await histogramPopulationsBySideCooperatively(compatibleRight, context);
-  for (const side of ['negative', 'positive'] as const) {
-    if (leftPopulations[side].length !== rightPopulations[side].length) {return false;}
-    for (let index = 0; index < leftPopulations[side].length; index += 1) {
-      if (leftPopulations[side][index] !== rightPopulations[side][index]) {return false;}
-      await yieldPromQLHistogramWork(context, index + 1);
-    }
+  if (!(await histogramEqualityLayoutMatchesCooperatively(
+    left, right, context,
+  ))) {
+    return false;
   }
-  return true;
+  if (!histogramTotalsEqual(left, right)) {return false;}
+  const comparison = compareHistogramBuckets(left, right);
+  let step = comparison.next();
+  while (!step.done) {
+    await yieldPromQLHistogramWork(context, step.value);
+    step = comparison.next();
+  }
+  return step.value;
 }

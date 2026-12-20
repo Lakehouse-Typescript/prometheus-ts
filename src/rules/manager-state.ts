@@ -79,9 +79,6 @@ export abstract class RuleManagerState {
     this.storage = storage;
     this.onAlertsChanged = onAlertsChanged;
     this.externalUrl = externalUrl;
-    this.storage = storage;
-    this.onAlertsChanged = onAlertsChanged;
-    this.externalUrl = externalUrl;
     this.queryEngine = queryEngine;
     this.externalLabels = externalLabels;
     this.enableConcurrentRuleEval = options.enableConcurrentRuleEval ?? false;

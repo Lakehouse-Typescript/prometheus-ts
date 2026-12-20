@@ -1,11 +1,8 @@
 import { parseDuration, parseTimestamp } from '../util/duration.js';
+import { HttpBadRequestError } from '../error-definitions.js';
 
-export class HttpBadRequestError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'HttpBadRequestError';
-  }
-}
+
+export { HttpBadRequestError } from '../error-definitions.js';
 
 export function badRequest(message: string): HttpBadRequestError {
   return new HttpBadRequestError(message);

@@ -1,4 +1,5 @@
 import { DatabaseBlockLoadingService } from './storage-block-loading.js';
+import { isAppendListener } from '../append-listener-context.js';
 import { prepareStorageBlockState } from './storage-block-state.js';
 import type { DatabaseStorageStateContext } from '../runtime.js';
 import { open, readdir, rename, rm } from 'node:fs/promises';
@@ -29,6 +30,9 @@ import {
 export { recoverPendingCompactionWalReplacement } from './storage-journals.js';
 
 export class DatabaseStorageStateService {
+  private closing: Promise<void> | undefined;
+  private closingStorage: Promise<void> | undefined;
+  private releaseNotifications: (() => void) | undefined;
   constructor(private readonly runtime: DatabaseStorageStateContext) {}
   async recordPendingCompactionOutputs(
     ulids: readonly string[],
@@ -85,11 +89,43 @@ export class DatabaseStorageStateService {
     await this.clearPendingCompactionOutputs();
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const fromListener = isAppendListener(this.runtime.state);
+    if (this.closing) {
+      if (fromListener) {
+        this.releaseNotifications?.();
+        return this.closingStorage!;
+      }
+      return this.closing;
+    }
     if (this.runtime.state.closed) {
-      return;
+      return Promise.resolve();
     }
     this.runtime.state.closed = true;
+    // A listener may await close while its notification is still pending.
+    const skipNotifications = new Promise<void>((resolve) => {
+      this.releaseNotifications = resolve;
+    });
+    this.closingStorage = this.finishClose(skipNotifications);
+    this.closing = this.closingStorage
+      .then(async () => {
+        await Promise.all(this.runtime.state.appendNotifications);
+      })
+      .finally(() => {
+        this.closing = undefined;
+        this.closingStorage = undefined;
+        this.releaseNotifications = undefined;
+      });
+    // A listener can be the only caller waiting for storage to close.
+    void this.closing.catch(() => undefined);
+    if (fromListener) {
+      this.releaseNotifications?.();
+      return this.closingStorage;
+    }
+    return this.closing;
+  }
+
+  private async finishClose(skipNotifications: Promise<void>): Promise<void> {
     const errors: unknown[] = [];
     const pending = await Promise.allSettled([
       this.runtime.state.appendQueue,
@@ -100,6 +136,10 @@ export class DatabaseStorageStateService {
         errors.push(result.reason);
       }
     }
+    await Promise.race([
+      Promise.all(this.runtime.state.appendNotifications),
+      skipNotifications,
+    ]);
     await Promise.all(
       [...this.runtime.state.blockReadCounts.keys()].map((ulid) =>
         this.waitForBlockReadLeases(ulid),

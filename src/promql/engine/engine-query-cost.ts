@@ -158,6 +158,7 @@ export type PromQLQueryContext = Readonly<{
   lookbackDeltaMs: number;
   useStartTimestamps: boolean;
   annotations: Set<string>;
+  histogramStatsSelectors?: ReadonlySet<SelectorExpression>;
   onAnnotation?: (annotation: PromQLQueryAnnotation) => void;
   budget: PromQLQueryBudget;
   rangeEvaluation?: PromQLRangeEvaluationState;
@@ -178,6 +179,7 @@ export type CachedRateRangeSeries = {
   readonly outputLabels: readonly Label[];
   readonly samples: readonly FloatSample[];
   readonly resetIndexes: readonly number[];
+  readonly overlapIndexes?: readonly number[];
   startIndex: number;
   endIndex: number;
   resetStartIndex: number;
@@ -185,6 +187,12 @@ export type CachedRateRangeSeries = {
   highestReadEndIndex: number;
   metricNameAnnotated: boolean;
   groupedRateSafe: boolean;
+};
+
+export type CachedRateAlignedWindow = {
+  readonly referenceSamples: readonly FloatSample[];
+  startIndex: number;
+  endIndex: number;
 };
 
 export type CachedRateAggregateGroup = {
@@ -197,6 +205,7 @@ export type CachedRateAggregateGroup = {
 export type CachedRateAlignedAggregatePlan = {
   readonly referenceSamples: readonly FloatSample[];
   readonly cumulativeValues: readonly Float64Array[];
+  readonly exactIntegerTotals?: boolean;
   readonly safeGroupCounts: readonly number[];
   readonly fallbackSeriesIndexes: readonly number[];
   windowStartIndex: number;
@@ -274,6 +283,7 @@ export type CachedRateRangeCall = {
   readonly rangeMs: number;
   readonly series: readonly CachedRateRangeSeries[];
   readonly aggregate?: CachedRateAggregatePlan;
+  readonly alignedWindow?: CachedRateAlignedWindow;
 };
 
 export type CachedRangeSelectorSeries = {
@@ -399,6 +409,7 @@ export function annotateCounterRangeMetricName(
 export function annotateInvalidQuantile(
   context: PromQLQueryContext,
   quantile: number,
+  position?: string,
 ): void {
   if (!Number.isNaN(quantile) && quantile >= 0 && quantile <= 1) {
     return;
@@ -406,9 +417,9 @@ export function annotateInvalidQuantile(
   addQueryAnnotation(
     context,
     'warning',
-    'quantile value should be between 0 and ' +
+    'PromQL warning: quantile value should be between 0 and ' +
       '1, got ' +
-      `${formatPrometheusFloat(quantile)}`,
+      `${formatPrometheusFloat(quantile)}` + (position ? ` (${position})` : ''),
   );
 }
 

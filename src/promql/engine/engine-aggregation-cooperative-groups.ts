@@ -7,6 +7,10 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { labelsFingerprint, type Label } from '../../model/index.js';
 import { isNativeHistogramSample } from '../../model/sample.js';
 import type { NativeHistogram } from '../../model/histogram.js';
+import { aggregateExpressionPosition } from '../expression-position.js';
+import {
+  annotateHistogramResetCollision,
+} from './engine-histogram-reset-hints.js';
 import {
   annotateIgnoredHistogram,
   addQueryAnnotation,
@@ -296,6 +300,9 @@ async function finalizeHistogramAggregateGroup(
     );
     return undefined;
   }
+  annotateHistogramResetCollision(
+    group.histograms!, context, aggregateExpressionPosition(expression),
+  );
   return withDropMetricNameMarker(
     {
       kind: 'histogram' as const,

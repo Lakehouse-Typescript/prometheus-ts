@@ -12,11 +12,15 @@ export function openMetrics2FeatureArguments(
     let value: string | undefined;
     if (argument === '--enable-feature') {
       value = args[index + 1];
-      if (!value || value.startsWith('--')) {throw new TypeError(context + ' --enable-feature requires a value');}
+      if (!value || value.startsWith('--')) {
+        throw new TypeError(context + ' --enable-feature requires a value');
+      }
       index += 1;
     } else if (argument.startsWith('--enable-feature=')) {
       value = argument.slice('--enable-feature='.length);
-      if (!value) {throw new TypeError(context + ' --enable-feature requires a value');}
+      if (!value) {
+        throw new TypeError(context + ' --enable-feature requires a value');
+      }
     }
     if (value === undefined) {
       remaining.push(argument);
@@ -61,6 +65,53 @@ export function unquotedUtf8FeatureArguments(
   return Object.freeze({ arguments: Object.freeze(remaining), enabled });
 }
 
+export function ruleCheckFeatureArguments(
+  args: readonly string[],
+  context: string,
+  allowOpenMetrics2 = false,
+) {
+  const remaining: string[] = [];
+  const features = new Set<string>();
+  const supported = new Set([
+    'promql-unquoted-utf8-names',
+    'promql-experimental-functions',
+    'promql-binop-fill-modifiers',
+    ...(allowOpenMetrics2 ? ['openmetrics2'] : []),
+  ]);
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
+    let value: string | undefined;
+    if (argument === '--enable-feature') {
+      value = args[++index];
+      if (!value || value.startsWith('--')) {
+        throw new TypeError(context + ' --enable-feature requires a value');
+      }
+    } else if (argument.startsWith('--enable-feature=')) {
+      value = argument.slice('--enable-feature='.length);
+      if (!value) {
+        throw new TypeError(context + ' --enable-feature requires a value');
+      }
+    } else {
+      remaining.push(argument);
+      continue;
+    }
+    const names = value.split(',').map((name) => name.trim()).filter(Boolean);
+    if (names.length === 0 || names.some((name) => !supported.has(name))) {
+      throw new TypeError(
+        context + ' supports only --enable-feature=' + [...supported].join(','),
+      );
+    }
+    for (const name of names) {features.add(name);}
+  }
+  return {
+    arguments: Object.freeze(remaining),
+    enableOpenMetrics2: features.has('openmetrics2'),
+    allowUnquotedUTF8Names: features.has('promql-unquoted-utf8-names'),
+    enableExperimentalFunctions: features.has('promql-experimental-functions'),
+    enableBinopFillModifiers: features.has('promql-binop-fill-modifiers'),
+  };
+}
+
 export function ruleTestFeatureArguments(
   args: readonly string[],
   context: string,
@@ -70,12 +121,16 @@ export function ruleTestFeatureArguments(
   enableDelayedNameRemoval: boolean;
   enableNativeHistogramsAsClassic: boolean;
   enableConcurrentRuleEval: boolean;
+  enableExperimentalFunctions: boolean;
+  enableBinopFillModifiers: boolean;
 }> {
   const remaining: string[] = [];
   let allowUnquotedUTF8Names = false;
   let enableDelayedNameRemoval = false;
   let enableNativeHistogramsAsClassic = false;
   let enableConcurrentRuleEval = false;
+  let enableExperimentalFunctions = false;
+  let enableBinopFillModifiers = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? '';
     let value: string | undefined;
@@ -97,6 +152,8 @@ export function ruleTestFeatureArguments(
       'promql-delayed-name-removal',
       'promql-native-histograms-as-classic',
       'concurrent-rule-eval',
+      'promql-experimental-functions',
+      'promql-binop-fill-modifiers',
     ]);
     const unsupported = features.find((feature) => !supported.has(feature));
     if (features.length === 0 || unsupported) {
@@ -106,6 +163,10 @@ export function ruleTestFeatureArguments(
     enableDelayedNameRemoval ||= features.includes('promql-delayed-name-removal');
     enableNativeHistogramsAsClassic ||= features.includes('promql-native-histograms-as-classic');
     enableConcurrentRuleEval ||= features.includes('concurrent-rule-eval');
+    enableExperimentalFunctions ||=
+      features.includes('promql-experimental-functions');
+    enableBinopFillModifiers ||=
+      features.includes('promql-binop-fill-modifiers');
   }
   return Object.freeze({
     arguments: Object.freeze(remaining),
@@ -113,6 +174,8 @@ export function ruleTestFeatureArguments(
     enableDelayedNameRemoval,
     enableNativeHistogramsAsClassic,
     enableConcurrentRuleEval,
+    enableExperimentalFunctions,
+    enableBinopFillModifiers,
   });
 }
 
@@ -420,6 +483,8 @@ export function ruleTestArguments(args: readonly string[]): Readonly<{
   enableDelayedNameRemoval: boolean;
   enableNativeHistogramsAsClassic: boolean;
   enableConcurrentRuleEval: boolean;
+  enableExperimentalFunctions: boolean;
+  enableBinopFillModifiers: boolean;
 }> {
   const featureOptions = ruleTestFeatureArguments(args, 'Rule test');
   const files: string[] = [];
@@ -463,6 +528,8 @@ export function ruleTestArguments(args: readonly string[]): Readonly<{
     enableDelayedNameRemoval: featureOptions.enableDelayedNameRemoval,
     enableNativeHistogramsAsClassic: featureOptions.enableNativeHistogramsAsClassic,
     enableConcurrentRuleEval: featureOptions.enableConcurrentRuleEval,
+    enableExperimentalFunctions: featureOptions.enableExperimentalFunctions,
+    enableBinopFillModifiers: featureOptions.enableBinopFillModifiers,
   });
 }
 

@@ -3,6 +3,9 @@ import type { CallExpression, Expression, PromQLVector, SelectorExpression } fro
 import type { Queryable } from '../../storage/interfaces.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { type PromQLQueryContext, type CachedRateRangeCall, type CachedRateRangeSeries, type CachedRegressionRangeCall, type CachedSimpleRangeAggregatePlan, type CachedSimpleRangeFunctionName } from './engine-query-cost.js';
+import {
+  createAlignedRateWindow,
+} from './engine-cached-rate-range-bounds-utils.js';
 
 export class PromQLCachedRateCacheService {
   constructor(private readonly runtime: PromQLCachedRateCacheContext) {}
@@ -96,6 +99,9 @@ createCachedRateRangeCalls(
       }
       if (!supported) {continue;}
       const aggregate = this.runtime.cachedRateBounds.createCachedRateAggregatePlan(expression, call, series);
+      const alignedWindow = expression !== call && !aggregate?.aligned
+        && (end - start) / step >= 8
+        ? createAlignedRateWindow(series, context.checkTimeout) : undefined;
       cached.set(call, {
         expression: call,
         name: call.name as CachedRateRangeCall['name'],
@@ -103,6 +109,7 @@ createCachedRateRangeCalls(
         rangeMs: bounds.rangeMs,
         series,
         ...(aggregate === undefined ? {} : { aggregate }),
+        ...(alignedWindow === undefined ? {} : { alignedWindow }),
       });
     }
     context.checkTimeout(true);
@@ -155,6 +162,9 @@ async createCachedRateRangeCallsCooperatively(
       }
       if (!supported) {continue;}
       const aggregate = this.runtime.cachedRateBounds.createCachedRateAggregatePlan(expression, call, series);
+      const alignedWindow = expression !== call && !aggregate?.aligned
+        && (end - start) / step >= 8
+        ? createAlignedRateWindow(series, context.checkTimeout) : undefined;
       cached.set(call, {
         expression: call,
         name: call.name as CachedRateRangeCall['name'],
@@ -162,6 +172,7 @@ async createCachedRateRangeCallsCooperatively(
         rangeMs: bounds.rangeMs,
         series,
         ...(aggregate === undefined ? {} : { aggregate }),
+        ...(alignedWindow === undefined ? {} : { alignedWindow }),
       });
     }
     context.checkTimeout(true);

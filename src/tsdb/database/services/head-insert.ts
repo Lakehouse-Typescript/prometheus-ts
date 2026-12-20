@@ -161,7 +161,7 @@ export class DatabaseHeadInsertService {
     const latest =
       state.latestBySeries.get(key) ??
       (series
-        ? this.runtime.headState.latestHeadSeriesSample(series)?.timestamp
+        ? this.runtime.headState.latestHeadSeriesTimestamp(series)
         : undefined);
     const staged = state.stagedBySeries.get(key);
     const existing = this.existingSampleAtTime(
@@ -233,12 +233,10 @@ export class DatabaseHeadInsertService {
       series,
       timestamp,
     );
-    const existing = this.runtime.headState.headSeriesSampleAt(
-      series,
-      index,
-      false,
-    );
-    return existing?.timestamp === timestamp ? existing : undefined;
+    return this.runtime.headState.headSeriesTimestampAt(series, index) ===
+      timestamp
+      ? this.runtime.headState.headSeriesSampleAt(series, index, false)
+      : undefined;
   }
 
   skipOrThrowDuplicate(
@@ -492,19 +490,21 @@ export class DatabaseHeadInsertService {
     preloadedSampleIndex: number | undefined,
   ): Sample {
     const count = this.runtime.headState.headSeriesSampleCount(series);
-    const latest =
-      count > 0
-        ? this.runtime.headState.headSeriesSampleAt(series, count - 1)
-        : undefined;
+    const latest = this.runtime.headState.headSeriesTimestampAt(
+      series, count - 1,
+    );
     const position =
-      latest && sample.timestamp > latest.timestamp
+      latest !== undefined && sample.timestamp > latest
         ? count
         : this.runtime.headState.lowerBoundHeadSeries(series, sample.timestamp);
-    const existing =
-      position < count
-        ? this.runtime.headState.headSeriesSampleAt(series, position)
-        : undefined;
-    if (existing?.timestamp === sample.timestamp) {
+    if (
+      position < count &&
+      this.runtime.headState.headSeriesTimestampAt(series, position) ===
+        sample.timestamp
+    ) {
+      const existing = this.runtime.headState.headSeriesSampleAt(
+        series, position,
+      )!;
       return this.keepExistingSample(
         existing,
         sample,

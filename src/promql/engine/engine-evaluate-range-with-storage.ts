@@ -14,6 +14,10 @@ import {
 import { resolveExpressionDurations } from './engine-duration-hash.js';
 import type { RangeSeriesMap } from './engine-range-storage-common.js';
 import { PromQLRangeOutputService } from './engine-range-output-service.js';
+import { annotateRangeSortCalls } from './engine-range-annotations.js';
+import {
+  withHistogramStatsSelectors,
+} from './engine-histogram-stats-selectors.js';
 
 function validateRangeBounds(start: number, end: number, step: number): void {
   if (
@@ -109,7 +113,7 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
   ): PromQLRangeResult {
     validateRangeBounds(start, end, step);
     const resolved = this.runtime.options.resolveEvaluationOptions(options);
-    const { context, tracker } =
+    const { context: baseContext, tracker } =
       this.rangeCacheSetup.createRangeEvaluationState(
         start,
         end,
@@ -119,7 +123,7 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
         resolved,
         timeoutReason,
       );
-    context.checkTimeout(true);
+    baseContext.checkTimeout(true);
     const parsedExpression = this.runtime.queryCost.parseQuery(query);
     const expression = resolveExpressionDurations(parsedExpression, {
       start,
@@ -128,10 +132,12 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
       enableExperimentalFunctions:
         this.runtime.state.enableExperimentalFunctions,
     });
+    const context = withHistogramStatsSelectors(baseContext, expression);
     context.checkTimeout(true);
     const series: RangeSeriesMap = new Map();
     let succeeded = false;
     try {
+      annotateRangeSortCalls(expression, context);
       this.rangeCacheSetup.prepareRangeCaches(
         expression,
         start,
@@ -181,7 +187,7 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
   ): Promise<PromQLRangeResult> {
     validateRangeBounds(start, end, step);
     const resolved = this.runtime.options.resolveEvaluationOptions(options);
-    const { context, tracker } =
+    const { context: baseContext, tracker } =
       this.rangeCacheSetup.createRangeEvaluationState(
         start,
         end,
@@ -191,10 +197,12 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
         resolved,
         timeoutReason,
       );
+    const context = withHistogramStatsSelectors(baseContext, expression);
     context.checkTimeout(true);
     const series: RangeSeriesMap = new Map();
     let succeeded = false;
     try {
+      annotateRangeSortCalls(expression, context);
       await this.rangeCacheSetup.prepareRangeCachesCooperatively(
         expression,
         start,

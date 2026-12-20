@@ -1,5 +1,7 @@
 import { type LabelMatcher } from "../model/labels.js";
 import { type TimeSeries } from "../model/sample.js";
+import { RemoteReadUnsupportedError } from '../error-definitions.js';
+
 
 export const MAX_REMOTE_READ_RESPONSE_BYTES = 128 * 1024 * 1024;
 
@@ -60,12 +62,7 @@ export type RemoteReadResponseType = 'samples' | 'streamed-xor-chunks';
 
 export type RemoteReadQueryResults = readonly (readonly TimeSeries[])[];
 
-export class RemoteReadUnsupportedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RemoteReadUnsupportedError';
-  }
-}
+export { RemoteReadUnsupportedError } from '../error-definitions.js';
 
 export function selectResponseType(request: RemoteReadRequest): RemoteReadResponseType {
   if (request.acceptedResponseTypes.length === 0) {return 'samples';}

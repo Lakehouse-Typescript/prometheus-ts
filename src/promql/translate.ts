@@ -20,7 +20,7 @@ export type PromQLAstOptions = Readonly<{
   enableBinopFillModifiers?: boolean;
 }>;
 
-function expressionType(expression: Expression): PromQLValueType {
+export function expressionType(expression: Expression): PromQLValueType {
   switch (expression.kind) {
     case 'number': return 'scalar';
     case 'string': return 'string';
@@ -70,15 +70,6 @@ function validateFunctionCall(
       expected = `${minimum} to ${maximum}`;
     }
     throw new TypeError(`${name} expects ${expected} argument${expected === '1' ? '' : 's'}`);
-  }
-  const infoSelector = name === 'info' ? args[1] : undefined;
-  if (
-    infoSelector?.kind === 'selector'
-    && infoSelector.matchers.length === 0
-  ) {
-    throw new TypeError(
-      'info expects at least one label matcher in its data-label selector',
-    );
   }
   const baseCount = definition.argTypes.length;
   for (let index = 0; index < args.length; index += 1) {

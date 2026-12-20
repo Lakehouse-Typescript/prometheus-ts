@@ -1,17 +1,14 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { readVarint, type ProtobufCursor } from '../util/protobuf.js';
+import { RemoteWritePayloadTooLargeError } from '../error-definitions.js';
+
 
 type Cursor = ProtobufCursor;
 export const MAX_REMOTE_WRITE_REQUEST_BYTES = 32 * 1024 * 1024;
 export const MAX_REMOTE_WRITE_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 const defaultMaxDecompressedBytes = MAX_REMOTE_WRITE_DECOMPRESSED_BYTES;
 
-export class RemoteWritePayloadTooLargeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RemoteWritePayloadTooLargeError';
-  }
-}
+export { RemoteWritePayloadTooLargeError } from '../error-definitions.js';
 
 export function assertRemoteWriteRequestSize(compressed: Buffer): void {
   if (compressed.length > MAX_REMOTE_WRITE_REQUEST_BYTES) {

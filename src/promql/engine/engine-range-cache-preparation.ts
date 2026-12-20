@@ -27,7 +27,6 @@ function createAlignedRegressionAggregatePlan(
   const cells = groupCount * sampleCount;
   if (!Number.isSafeInteger(cells) || cells > 262_144) {return undefined;}
   const groupValues = Array.from({ length: groupCount }, () => new Float64Array(sampleCount));
-  const corrections = Array.from({ length: groupCount }, () => new Float64Array(sampleCount));
   const seriesCounts = new Array<number>(groupCount).fill(0);
   let processed = 0;
   for (let seriesIndex = 0; seriesIndex < series.length; seriesIndex += 1) {
@@ -42,27 +41,14 @@ function createAlignedRegressionAggregatePlan(
       if (isNativeHistogramSample(sample) || !Number.isFinite(sample.value)
         || sample.timestamp !== referenceSamples[sampleIndex]!.timestamp) {return undefined;}
       const sum = groupValues[groupIndex]!;
-      const correction = corrections[groupIndex]!;
       const previous = sum[sampleIndex]!;
       const next = previous + sample.value;
-      if (next === Infinity || next === -Infinity) {
-        sum[sampleIndex] = next;
-        correction[sampleIndex] = 0;
-      } else if (Math.abs(previous) >= Math.abs(sample.value)) {
-        correction[sampleIndex] = correction[sampleIndex]! + (previous - next) + sample.value;
-        sum[sampleIndex] = next;
-      } else {
-        correction[sampleIndex] = correction[sampleIndex]! + (sample.value - next) + previous;
-        sum[sampleIndex] = next;
+      // Regressing rounded group totals can erase changes in individual series.
+      if (!Number.isSafeInteger(sample.value) || !Number.isSafeInteger(next)
+        || Math.abs(sample.value) > 2 ** 26 || Math.abs(next) > 2 ** 26) {
+        return undefined;
       }
-    }
-  }
-  for (let groupIndex = 0; groupIndex < groupCount; groupIndex += 1) {
-    const sum = groupValues[groupIndex]!;
-    const correction = corrections[groupIndex]!;
-    for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
-      sum[sampleIndex] = sum[sampleIndex]! + correction[sampleIndex]!;
-      if (!Number.isFinite(sum[sampleIndex]!)) {return undefined;}
+      sum[sampleIndex] = next;
     }
   }
   return { referenceSamples, groupValues, seriesCounts, windowStartIndex: 0, windowEndIndex: 0 };
@@ -136,7 +122,7 @@ export class PromQLRangeCachePreparationService {
       }
     };
     visit(expression);
-    if (plans) {context.rangeEvaluation!.aggregateLabelPlans = plans;}
+    context.rangeEvaluation!.aggregateLabelPlans = plans;
   }
 
   createAggregateLabelPlan(
@@ -145,7 +131,8 @@ export class PromQLRangeCachePreparationService {
     ): CachedAggregateLabelPlan | undefined {
       if (node.expression.kind !== 'call'
         || (node.expression.name !== 'deriv' && node.expression.name !== 'predict_linear')
-        || node.expression.arguments.length !== 1) {return undefined;}
+        || node.expression.arguments.length
+          !== (node.expression.name === 'deriv' ? 1 : 2)) {return undefined;}
       const selector = node.expression.arguments[0];
       if (selector?.kind !== 'selector' || selector.rangeMs === undefined || selector.rangeModifier !== undefined) {
         return undefined;

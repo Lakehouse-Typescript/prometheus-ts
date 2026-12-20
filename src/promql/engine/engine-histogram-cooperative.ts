@@ -2,6 +2,13 @@ import { CUSTOM_BUCKET_SCHEMA, createPromQLNativeHistogramAsync, nativeHistogram
 import { sortCooperatively } from '../../util/sort.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 import { yieldPromQLHistogramWork, histogramCountAsNumber, createCompensatedMean, incrementCompensatedMean, incrementCompensatedSum, compensatedMeanValue, compensatedSumValue, type CompensatedSum, type CompensatedMean } from './engine-statistics.js';
+import {
+  customBucketIndex, intersectCustomBoundsCooperatively,
+} from './engine-histogram-custom-bounds.js';
+import { mergeHistogramResetHints } from './engine-histogram-reset-hints.js';
+import {
+  isInReconciledZeroBucket, reconcileZeroBucketsCooperatively,
+} from './engine-histogram-zero-buckets.js';
 
 export type NativeHistogramBucketSides = {
   negative: NativeHistogramBucket[];
@@ -31,6 +38,8 @@ export async function bucketPopulationMapCooperatively(
   side: 'negative' | 'positive' | 'custom',
   schema: number,
   context: PromQLQueryContext,
+  customBounds?: readonly number[],
+  zeroThreshold = histogram.zeroThreshold,
 ): Promise<Map<number, number>> {
   const bucketSides = await nativeHistogramBucketSidesCooperatively(histogram, context);
   const buckets = side === 'negative' ? bucketSides.negative : bucketSides.positive;
@@ -38,9 +47,20 @@ export async function bucketPopulationMapCooperatively(
   const populations = new Map<number, number>();
   for (let index = 0; index < buckets.length; index += 1) {
     const bucket = buckets[index]!;
-    const bucketIndex = schema === CUSTOM_BUCKET_SCHEMA
-      ? bucket.index
-      : reduceNativeHistogramBucketIndex(bucket.index, divisor);
+    if (isInReconciledZeroBucket(
+      bucket, histogram.zeroThreshold, zeroThreshold,
+    )) {
+      await yieldPromQLHistogramWork(context, index + 1);
+      continue;
+    }
+    let bucketIndex = bucket.index;
+    if (schema !== CUSTOM_BUCKET_SCHEMA) {
+      bucketIndex = reduceNativeHistogramBucketIndex(bucketIndex, divisor);
+    } else if (customBounds !== undefined) {
+      bucketIndex = customBucketIndex(
+        histogram.customValues, bucketIndex, customBounds,
+      );
+    }
     populations.set(bucketIndex, (populations.get(bucketIndex) ?? 0) + histogramCountAsNumber(bucket.count));
     await yieldPromQLHistogramWork(context, index + 1);
   }
@@ -119,26 +139,40 @@ export async function reconcileNativeHistogramsCooperatively(
   if (!first) {return undefined;}
   const custom = first.schema === CUSTOM_BUCKET_SCHEMA;
   let schema = first.schema;
+  let customBounds = first.customValues;
   let processed = 0;
+  let differentZeroBuckets = false;
   for (const histogram of histograms) {
-    if ((histogram.schema === CUSTOM_BUCKET_SCHEMA) !== custom
-      || histogram.zeroThreshold !== first.zeroThreshold
-      || histogram.customValues.length !== first.customValues.length) {return undefined;}
-    for (let index = 0; index < first.customValues.length; index += 1) {
-      if (!Object.is(histogram.customValues[index], first.customValues[index])) {return undefined;}
-      processed += 1;
-      await yieldPromQLHistogramWork(context, processed);
+    if ((histogram.schema === CUSTOM_BUCKET_SCHEMA) !== custom) {
+      return undefined;
     }
+    differentZeroBuckets ||= histogram.zeroThreshold !== first.zeroThreshold;
+    if (custom && histogram !== first) {
+      customBounds = await intersectCustomBoundsCooperatively(
+        customBounds, histogram.customValues, context,
+      );
+    }
+    await yieldPromQLHistogramWork(context, ++processed);
     if (!custom) {schema = Math.min(schema, histogram.schema);}
   }
+  const zeroPlan = differentZeroBuckets
+    ? await reconcileZeroBucketsCooperatively(histograms, context) : undefined;
+  if (differentZeroBuckets && !zeroPlan) {return undefined;}
+  const zeroThreshold = zeroPlan?.threshold ?? first.zeroThreshold;
 
   const bucketMaps: { negative: Map<number, number>; positive: Map<number, number> }[] = [];
   for (const histogram of histograms) {
     bucketMaps.push({
       negative: custom
         ? new Map<number, number>()
-        : await bucketPopulationMapCooperatively(histogram, 'negative', schema, context),
-      positive: await bucketPopulationMapCooperatively(histogram, custom ? 'custom' : 'positive', schema, context),
+        : await bucketPopulationMapCooperatively(
+          histogram, 'negative', schema, context, undefined, zeroThreshold,
+        ),
+      positive: await bucketPopulationMapCooperatively(
+        histogram, custom ? 'custom' : 'positive', schema, context,
+        custom ? customBounds : undefined,
+        zeroThreshold,
+      ),
     });
   }
   const negativeMaps: Map<number, number>[] = [];
@@ -161,11 +195,12 @@ export async function reconcileNativeHistogramsCooperatively(
       schema,
       count: histogramCountAsNumber(histogram.count),
       sum: histogram.sum,
-      zeroCount: histogramCountAsNumber(histogram.zeroCount),
-      zeroThreshold: histogram.zeroThreshold,
+      zeroCount: zeroPlan?.counts[histogramIndex]
+        ?? histogramCountAsNumber(histogram.zeroCount),
+      zeroThreshold,
       negativeSpans,
       positiveSpans,
-      customValues: histogram.customValues,
+      customValues: customBounds,
       counterResetHint: histogram.counterResetHint,
       negativeCounts: await populationValuesCooperatively(negativeIndices, populations.negative, context),
       positiveCounts: await populationValuesCooperatively(positiveIndices, populations.positive, context),
@@ -256,9 +291,11 @@ export async function combineNativeHistogramsCooperatively(
     await yieldPromQLHistogramWork(context, histogramIndex + 1);
   }
 
-  let hasGauge = false;
+  let counterResetHint = first.counterResetHint;
   for (let index = 0; index < compatible.length; index += 1) {
-    hasGauge ||= compatible[index]!.counterResetHint === 'gauge';
+    counterResetHint = mergeHistogramResetHints(
+      counterResetHint, compatible[index]!.counterResetHint,
+    );
     await yieldPromQLHistogramWork(context, index + 1);
   }
   const negativeValues: number[] = [];
@@ -281,7 +318,7 @@ export async function combineNativeHistogramsCooperatively(
     negativeSpans: first.negativeSpans,
     positiveSpans: first.positiveSpans,
     customValues: first.customValues,
-    counterResetHint: hasGauge ? 'gauge' : 'unknown',
+    counterResetHint,
     negativeCounts: negativeValues,
     positiveCounts: positiveValues,
   }, context.checkTimeout);

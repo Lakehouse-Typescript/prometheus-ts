@@ -121,8 +121,11 @@ export class DatabaseQueryPreparationCacheService {
     matchers: readonly LabelMatcher[],
     range: TimeRange,
     context?: QueryExecutionContext,
+    includeStale = false,
   ): readonly TimeSeries[] {
-    return Object.freeze(this.queryPreparedSeries(state, matchers, range, context, false)
+    return Object.freeze(this.queryPreparedSeries(
+      state, matchers, range, context, includeStale,
+    )
       .map((series) => Object.freeze({ labels: series.labels, samples: Object.freeze(series.samples) })));
   }
 }

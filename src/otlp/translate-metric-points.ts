@@ -11,6 +11,7 @@ import {
   startTimestampMilliseconds,
   timestampMilliseconds,
   toNumber,
+  type OtlpResourceLabels,
 } from './translate-common.js';
 import { nativeHistogramSample, translateHistogramPoint } from './translate-histogram.js';
 import type {
@@ -27,7 +28,7 @@ type OtlpPoint = OtlpNumberPoint | OtlpHistogramPoint | OtlpExponentialHistogram
 type PointTranslator = (samples: Sample[], exemplars: Exemplar[]) => void;
 
 export type OtlpMetricPointContext = Readonly<{
-  resourceLabels: ReadonlyMap<string, string>;
+  resourceLabels: OtlpResourceLabels;
   scopeLabels: ReadonlyMap<string, string>;
   config: OtlpConfig;
   getPointRejection?: ((point: object) => string | undefined) | undefined;
@@ -49,12 +50,14 @@ function applyTypeLabels(
   metadata: MetricMetadata,
 ): void {
   const labelsBySource = new Map<string, readonly Label[]>();
-  const updatedSamples = samples.map((sample) => {
+  for (let index = 0; index < samples.length; index += 1) {
+    const sample = samples[index]!;
     const labels = addMetricTypeAndUnitLabels(sample.labels, metadata);
     if (labels !== sample.labels) {labelsBySource.set(labelsFingerprint(sample.labels), labels);}
-    return labels === sample.labels ? sample : createStoredSample({ ...sample, labels });
-  });
-  samples.splice(0, samples.length, ...updatedSamples);
+    if (labels !== sample.labels) {
+      samples[index] = createStoredSample({ ...sample, labels });
+    }
+  }
   for (let index = 0; index < exemplars.length; index += 1) {
     const exemplar = exemplars[index]!;
     const seriesLabels = labelsBySource.get(labelsFingerprint(exemplar.seriesLabels));
@@ -80,8 +83,8 @@ function processPoint(
     }
     translate(pointSamples, pointExemplars);
     if (context.enableTypeAndUnitLabels) {applyTypeLabels(pointSamples, pointExemplars, metadata);}
-    context.samples.push(...pointSamples);
-    context.exemplars.push(...pointExemplars);
+    for (const sample of pointSamples) {context.samples.push(sample);}
+    for (const exemplar of pointExemplars) {context.exemplars.push(exemplar);}
     return true;
   } catch (error) {
     recordPointError(context.rejectedMessages, error);

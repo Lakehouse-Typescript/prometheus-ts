@@ -10,7 +10,9 @@ import type { MemorySnapshot, MemorySnapshotData } from './memory-snapshot.js';
 import { writeMemorySnapshot } from './memory-snapshot.js';
 import type { WalReplayStatus } from './wal-replay-status.js';
 import { crc32c, defaultSegmentSize, fragmentHeaderSize, pageSize, segmentName, type NativeReadResult, type NativeWalReplay } from './prometheus-wal-primitives.js';
-import { assertDenseArray, encodeAppendRecords } from './prometheus-wal-record-encode.js';
+import {
+  assertDenseArray, encodeAppendRecords, type CreatedWalSeries,
+} from './prometheus-wal-record-encode.js';
 import { cleanupInterruptedWalRepairs, maybeRepairTail } from './prometheus-wal-repair.js';
 import { readNativeWal } from './prometheus-wal-replay.js';
 import { normalizeWalSegmentNames } from './prometheus-wal-fragments.js';
@@ -154,17 +156,25 @@ export class PrometheusWriteAheadLog {
     await assertDenseArray(exemplarInputs, 'exemplar');
     await assertDenseArray(metadataInputs, 'metadata');
     if (sampleInputs.length === 0 && exemplarInputs.length === 0 && metadataInputs.length === 0) {return;}
+    const createdSeries: CreatedWalSeries[] = [];
     const checkpoint = {
       segmentIndex: this.segmentIndex,
       pageBaseOffset: this.pageBaseOffset,
       pageUsed: this.pageUsed,
       page: Buffer.from(this.page),
       nextRef: this.nextRef.value,
-      seriesRefs: new Map(this.seriesRefs),
-      seriesLabels: new Map(this.seriesLabels),
+      createdSeries,
       metadata: [...this.metadata],
     };
     try {
+      const encode = (
+        samples: readonly Sample[],
+        exemplars: readonly Exemplar[],
+        metadata: readonly StoredMetricMetadata[],
+      ): readonly Buffer[] => encodeAppendRecords(
+        samples, exemplars, metadata, this.seriesRefs,
+        this.seriesLabels, this.nextRef, createdSeries,
+      );
       const batchSize = 256;
       const writeBatches = async <T>(
         values: readonly T[],
@@ -178,9 +188,9 @@ export class PrometheusWriteAheadLog {
           if (processed % 4_096 === 0) {await yieldToEventLoop();}
         }
       };
-      await writeBatches(sampleInputs, (batch) => encodeAppendRecords(batch, [], [], this.seriesRefs, this.seriesLabels, this.nextRef));
-      await writeBatches(exemplarInputs, (batch) => encodeAppendRecords([], batch, [], this.seriesRefs, this.seriesLabels, this.nextRef));
-      await writeBatches(metadataInputs, (batch) => encodeAppendRecords([], [], batch, this.seriesRefs, this.seriesLabels, this.nextRef));
+      await writeBatches(sampleInputs, (batch) => encode(batch, [], []));
+      await writeBatches(exemplarInputs, (batch) => encode([], batch, []));
+      await writeBatches(metadataInputs, (batch) => encode([], [], batch));
       await this.sync();
       if (metadataInputs.length > 0) {
         const merged = new Map(this.metadata.map((entry) => [metadataIdentity(entry), entry]));
@@ -277,8 +287,7 @@ export class PrometheusWriteAheadLog {
     pageUsed: number;
     page: Buffer;
     nextRef: bigint;
-    seriesRefs: Map<string, bigint>;
-    seriesLabels: Map<bigint, readonly Label[]>;
+    createdSeries: readonly CreatedWalSeries[];
     metadata: StoredMetricMetadata[];
   }>): Promise<void> {
     await this.handle.close().catch(() => undefined);
@@ -305,10 +314,10 @@ export class PrometheusWriteAheadLog {
     this.persistedPageUsed = checkpoint.pageUsed;
     this.page.set(checkpoint.page);
     this.nextRef.value = checkpoint.nextRef;
-    this.seriesRefs.clear();
-    for (const [key, value] of checkpoint.seriesRefs) {this.seriesRefs.set(key, value);}
-    this.seriesLabels.clear();
-    for (const [key, value] of checkpoint.seriesLabels) {this.seriesLabels.set(key, value);}
+    for (const { key, ref } of checkpoint.createdSeries) {
+      this.seriesRefs.delete(key);
+      this.seriesLabels.delete(ref);
+    }
     this.metadata = [...checkpoint.metadata];
   }
 

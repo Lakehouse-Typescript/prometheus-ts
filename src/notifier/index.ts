@@ -33,14 +33,39 @@ type AlertPayload = Readonly<{
   generatorURL?: string;
 }>;
 
+type ActiveAlert = AlertPayload & Readonly<{ validityMs: number }>;
+
 type ResolvedAlert = Readonly<{
   payload: AlertPayload & { endsAt: string };
   expiresAt: number;
 }>;
 
-const resendIntervalMs = 30_000;
+type SentAlert = Readonly<{ version: string; sentAt: number }>;
+type AlertDelivery = Readonly<{
+  key: string;
+  version: string;
+  payload: AlertPayload & Readonly<{ endsAt: string }>;
+}>;
+
+function needsDelivery(
+  previous: SentAlert | undefined,
+  version: string,
+  now: number,
+  interval: number,
+): boolean {
+  return !previous || previous.version !== version
+    || now - previous.sentAt >= interval;
+}
+
+const defaultResendIntervalMs = 60_000;
 const resolvedRetentionMs = 15 * 60_000;
 
+function resolvedPayload(
+  alert: ActiveAlert, timestamp: number,
+): ResolvedAlert['payload'] {
+  const { validityMs: _validityMs, ...payload } = alert;
+  return { ...payload, endsAt: new Date(timestamp).toISOString() };
+}
 
 
 
@@ -48,6 +73,41 @@ const resolvedRetentionMs = 15 * 60_000;
 
 
 
+
+async function encodeAlertDeliveries(
+  deliveries: readonly AlertDelivery[],
+  indexes: readonly number[],
+  isCurrent: () => boolean,
+): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let pending = '[';
+  let pendingBytes = 1;
+  let bodyBytes = 0;
+  const flush = (): void => {
+    if (pendingBytes === 0) {return;}
+    const chunk = Buffer.from(pending, 'utf8');
+    chunks.push(chunk);
+    bodyBytes += chunk.byteLength;
+    pending = '';
+    pendingBytes = 0;
+  };
+  for (let index = 0; index < indexes.length; index += 1) {
+    const delivery = deliveries[indexes[index]!]!;
+    const encoded = (index === 0 ? '' : ',') + JSON.stringify(delivery.payload);
+    pending += encoded;
+    pendingBytes += Buffer.byteLength(encoded, 'utf8');
+    if (pendingBytes >= 65_536) {flush();}
+    if ((index + 1) % 1_024 === 0) {
+      await yieldToEventLoop();
+      if (!isCurrent()) {return undefined;}
+    }
+  }
+  pending += ']';
+  pendingBytes += 1;
+  flush();
+  if (!isCurrent()) {return undefined;}
+  return Buffer.concat(chunks, bodyBytes);
+}
 
 async function sendRequest(
   endpoint: AlertmanagerTarget,
@@ -90,8 +150,9 @@ export class AlertmanagerNotifier {
   targets: readonly AlertmanagerStatus[] = [];
   private endpoints: readonly AlertmanagerTarget[] = [];
   private readonly requestSettings = new Map<string, RequestSettings>();
-  private active = new Map<string, AlertPayload>();
+  private active = new Map<string, ActiveAlert>();
   private resolved = new Map<string, ResolvedAlert>();
+  private readonly sentByEndpoint = new Map<string, Map<string, SentAlert>>();
   private controller: AbortController | undefined;
   private resendTimer: NodeJS.Timeout | undefined;
   private debounceTimer: NodeJS.Timeout | undefined;
@@ -118,7 +179,13 @@ export class AlertmanagerNotifier {
     alertRelabelConfigs: readonly RelabelConfig[] = [],
     evaluationIntervalMs = 60_000,
     baseDirectory = process.cwd(),
+    private readonly resendIntervalMs = defaultResendIntervalMs,
   ) {
+    if (!Number.isSafeInteger(resendIntervalMs) || resendIntervalMs <= 0) {
+      throw new RangeError(
+        'Alert resend delay must be a positive safe duration',
+      );
+    }
     this.configs = configs;
     this.externalLabels = externalLabels;
     this.alertRelabelConfigs = alertRelabelConfigs;
@@ -213,7 +280,7 @@ export class AlertmanagerNotifier {
 
   update(alerts: readonly AlertStatus[], timestamp: number): void {
     this.updateGeneration += 1;
-    const next = new Map<string, AlertPayload>();
+    const next = new Map<string, ActiveAlert>();
     for (const alert of alerts) {
       this.addActiveAlert(next, alert);
     }
@@ -223,10 +290,14 @@ export class AlertmanagerNotifier {
   updateAsync(alerts: readonly AlertStatus[], timestamp: number): Promise<void> {
     const generation = ++this.updateGeneration;
     const operation = this.updateQueue.then(async () => {
-      const next = new Map<string, AlertPayload>();
+      if (generation !== this.updateGeneration) {return;}
+      const next = new Map<string, ActiveAlert>();
       for (let index = 0; index < alerts.length; index += 1) {
         this.addActiveAlert(next, alerts[index]!);
-        if ((index + 1) % 4_096 === 0) {await yieldToEventLoop();}
+        if ((index + 1) % 4_096 === 0) {
+          await yieldToEventLoop();
+          if (generation !== this.updateGeneration) {return;}
+        }
       }
       if (generation !== this.updateGeneration) {return;}
       await this.applyAlertUpdateAsync(next, timestamp, generation);
@@ -235,7 +306,9 @@ export class AlertmanagerNotifier {
     return operation;
   }
 
-  private addActiveAlert(next: Map<string, AlertPayload>, alert: AlertStatus): void {
+  private addActiveAlert(
+    next: Map<string, ActiveAlert>, alert: AlertStatus,
+  ): void {
     if (alert.state !== 'firing') {return;}
     const labels = alertLabels(alert, this.externalLabels, this.alertRelabelConfigs);
     if (!labels) {return;}
@@ -244,14 +317,24 @@ export class AlertmanagerNotifier {
       labels: labelsToObject(labels),
       annotations: alert.annotations,
       startsAt: new Date(alert.firedAt ?? alert.activeAt).toISOString(),
+      ...(alert.generatorURL === undefined
+        ? {} : { generatorURL: alert.generatorURL }),
+      validityMs: 4 * Math.max(
+        alert.evaluationIntervalMs ?? this.evaluationIntervalMs,
+        this.resendIntervalMs,
+      ),
     });
   }
 
-  private applyAlertUpdate(next: ReadonlyMap<string, AlertPayload>, timestamp: number): void {
+  private applyAlertUpdate(
+    next: ReadonlyMap<string, ActiveAlert>, timestamp: number,
+  ): void {
     const expiresAt = Date.now() + resolvedRetentionMs;
     for (const [key, payload] of this.active) {
       if (next.has(key)) {continue;}
-      this.resolved.set(key, { payload: { ...payload, endsAt: new Date(timestamp).toISOString() }, expiresAt });
+      this.resolved.set(key, {
+        payload: resolvedPayload(payload, timestamp), expiresAt,
+      });
     }
     for (const key of next.keys()) {this.resolved.delete(key);}
     this.active.clear();
@@ -264,7 +347,7 @@ export class AlertmanagerNotifier {
   }
 
   private async applyAlertUpdateAsync(
-    next: Map<string, AlertPayload>,
+    next: Map<string, ActiveAlert>,
     timestamp: number,
     generation: number,
   ): Promise<void> {
@@ -276,7 +359,9 @@ export class AlertmanagerNotifier {
     let processed = 0;
     for (const [key, payload] of activeSnapshot) {
       if (!next.has(key)) {
-        resolved.set(key, { payload: { ...payload, endsAt: new Date(timestamp).toISOString() }, expiresAt });
+        resolved.set(key, {
+          payload: resolvedPayload(payload, timestamp), expiresAt,
+        });
       }
       processed += 1;
       if (processed % 4_096 === 0) {
@@ -384,6 +469,9 @@ export class AlertmanagerNotifier {
     for (const url of this.lastErrors.keys()) {
       if (!nextSettings.has(url)) {this.lastErrors.delete(url);}
     }
+    for (const url of this.sentByEndpoint.keys()) {
+      if (!nextSettings.has(url)) {this.sentByEndpoint.delete(url);}
+    }
 
     if (obsoleteClients.length > 0) {
       await this.sending;
@@ -401,7 +489,12 @@ export class AlertmanagerNotifier {
   private startDelivery(): void {
     if (!this.running || this.endpoints.length === 0 || this.controller) {return;}
     this.controller = new AbortController();
-    this.resendTimer = setInterval(() => this.requestSend(), resendIntervalMs);
+    this.resendTimer = setInterval(
+      () => this.requestSend(),
+      Math.max(
+        1_000, Math.min(this.evaluationIntervalMs, this.resendIntervalMs),
+      ),
+    );
     this.resendTimer.unref();
     this.requestSend();
   }
@@ -415,87 +508,130 @@ export class AlertmanagerNotifier {
     this.sendRequested = false;
     await this.sending;
     this.controller = undefined;
+    this.sentByEndpoint.clear();
   }
 
   private async sendCurrentAlerts(signal: AbortSignal): Promise<void> {
     const now = Date.now();
-    const validityMs = Math.max(4 * Math.max(this.evaluationIntervalMs, resendIntervalMs), resendIntervalMs);
     const activeSnapshot = this.active;
     const resolvedSnapshot = this.resolved;
     const updateGeneration = this.updateGeneration;
-    const retainedResolved = new Map<string, ResolvedAlert>();
-    const bodyChunks: Buffer[] = [];
-    let pending = '[';
-    let pendingBytes = 1;
-    let bodyBytes = 0;
-    let hasPayload = false;
-    let processed = 0;
-    const flush = (): void => {
-      if (pendingBytes === 0) {return;}
-      const chunk = Buffer.from(pending, 'utf8');
-      bodyChunks.push(chunk);
-      bodyBytes += chunk.byteLength;
-      pending = '';
-      pendingBytes = 0;
-    };
-    const append = (alert: AlertPayload & Readonly<{ endsAt?: string }>): void => {
-      const prefix = hasPayload ? ',' : '';
-      const encoded = JSON.stringify(alert);
-      pending += prefix + encoded;
-      pendingBytes += Buffer.byteLength(prefix + encoded, 'utf8');
-      hasPayload = true;
-      if (pendingBytes >= 65_536) {flush();}
-    };
+    const deliveries: AlertDelivery[] = [];
+    const expired: string[] = [];
     const checkCurrentSnapshot = (): boolean => !signal.aborted
       && updateGeneration === this.updateGeneration
       && activeSnapshot === this.active
       && resolvedSnapshot === this.resolved;
 
-    for (const alert of activeSnapshot.values()) {
-      append({ ...alert, endsAt: new Date(now + validityMs).toISOString() });
-      processed += 1;
-      if (processed % 1_024 === 0) {
+    let processed = 0;
+    for (const [key, alert] of activeSnapshot) {
+      const { validityMs, ...payload } = alert;
+      deliveries.push({
+        key,
+        version: `firing:${payload.startsAt}`,
+        payload: {
+          ...payload, endsAt: new Date(now + validityMs).toISOString(),
+        },
+      });
+      if (++processed % 1_024 === 0) {
         await yieldToEventLoop();
         if (!checkCurrentSnapshot()) {return;}
       }
     }
     for (const [key, alert] of resolvedSnapshot) {
       if (alert.expiresAt > now) {
-        retainedResolved.set(key, alert);
-        append(alert.payload);
+        deliveries.push({
+          key,
+          version: `resolved:${alert.payload.startsAt}:${alert.payload.endsAt}`,
+          payload: alert.payload,
+        });
+      } else {
+        expired.push(key);
       }
-      processed += 1;
-      if (processed % 1_024 === 0) {
+      if (++processed % 1_024 === 0) {
         await yieldToEventLoop();
         if (!checkCurrentSnapshot()) {return;}
       }
     }
     if (!checkCurrentSnapshot()) {return;}
-    if (retainedResolved.size !== resolvedSnapshot.size) {this.resolved = retainedResolved;}
-    if (!hasPayload) {return;}
-    pending += ']';
-    pendingBytes += 1;
-    flush();
-    const body = Buffer.concat(bodyChunks, bodyBytes);
+    for (const key of expired) {resolvedSnapshot.delete(key);}
 
-    await Promise.all(this.endpoints.map(async (endpoint) => {
-      try {
-        const settings = this.requestSettings.get(endpoint.url);
-        if (!settings) {throw new Error(`Alertmanager HTTP settings are unavailable for ${endpoint.url}`);}
-        await sendRequest(endpoint, settings, body, signal);
-        this.sentRequests += 1;
-        if (this.lastErrors.delete(endpoint.url)) {
-          log('info', `Alertmanager recovered at ${endpoint.url}`);
-        }
-      } catch (error) {
-        if (signal.aborted) {return;}
-        this.failedRequests += 1;
-        const message = error instanceof Error ? error.message : String(error);
-        if (this.lastErrors.get(endpoint.url) !== message) {
-          this.lastErrors.set(endpoint.url, message);
-          log('warn', `Alertmanager delivery failed at ${endpoint.url}: ${message}`);
+    // Endpoints with the same pending alerts share their serialized body.
+    const groups = new Map<string, {
+      indexes: number[];
+      endpoints: AlertmanagerTarget[];
+    }>();
+    for (const endpoint of this.endpoints) {
+      let sent = this.sentByEndpoint.get(endpoint.url);
+      if (!sent) {
+        sent = new Map<string, SentAlert>();
+        this.sentByEndpoint.set(endpoint.url, sent);
+      }
+      for (const key of sent.keys()) {
+        if (!activeSnapshot.has(key) && !resolvedSnapshot.has(key)) {
+          sent.delete(key);
         }
       }
-    }));
+      const indexes: number[] = [];
+      for (let index = 0; index < deliveries.length; index += 1) {
+        const delivery = deliveries[index]!;
+        const previous = sent.get(delivery.key);
+        if (needsDelivery(
+          previous, delivery.version, now, this.resendIntervalMs,
+        )) {
+          indexes.push(index);
+        }
+        if (++processed % 1_024 === 0) {
+          await yieldToEventLoop();
+          if (!checkCurrentSnapshot()) {return;}
+        }
+      }
+      if (indexes.length === 0) {continue;}
+      const signature = indexes.join(',');
+      const group = groups.get(signature);
+      if (group) {group.endpoints.push(endpoint);}
+      else {groups.set(signature, { indexes, endpoints: [endpoint] });}
+    }
+
+    for (const { indexes, endpoints } of groups.values()) {
+      const body = await encodeAlertDeliveries(
+        deliveries, indexes, checkCurrentSnapshot,
+      );
+      if (!body || !checkCurrentSnapshot()) {return;}
+      await Promise.all(endpoints.map(async (endpoint) => {
+        try {
+          const settings = this.requestSettings.get(endpoint.url);
+          if (!settings) {
+            throw new Error(
+              `Alertmanager HTTP settings are unavailable for ${endpoint.url}`,
+            );
+          }
+          await sendRequest(endpoint, settings, body, signal);
+          this.sentRequests += 1;
+          const sent = this.sentByEndpoint.get(endpoint.url);
+          if (sent) {
+            for (const index of indexes) {
+              const delivery = deliveries[index]!;
+              sent.set(delivery.key, {
+                version: delivery.version, sentAt: now,
+              });
+            }
+          }
+          if (this.lastErrors.delete(endpoint.url)) {
+            log('info', `Alertmanager recovered at ${endpoint.url}`);
+          }
+        } catch (error) {
+          if (signal.aborted) {return;}
+          this.failedRequests += 1;
+          const message = error instanceof Error
+            ? error.message : String(error);
+          if (this.lastErrors.get(endpoint.url) !== message) {
+            this.lastErrors.set(endpoint.url, message);
+            log('warn',
+              `Alertmanager delivery failed at ${endpoint.url}: ${message}`);
+          }
+        }
+      }));
+    }
   }
 }

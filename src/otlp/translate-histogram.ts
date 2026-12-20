@@ -15,6 +15,7 @@ import {
   startTimestampMilliseconds,
   timestampMilliseconds,
   toNumber,
+  type OtlpResourceLabels,
 } from './translate-common.js';
 import type { OtlpExponentialHistogramPoint, OtlpHistogramPoint } from './types.js';
 
@@ -217,7 +218,7 @@ function appendClassicHistogramSamples(
   output: Sample[],
   names: Readonly<{ familyName: string; metricName: string }>,
   point: OtlpHistogramPoint,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
 ): void {
@@ -239,7 +240,7 @@ function appendClassicBuckets(
   point: OtlpHistogramPoint,
   timestamp: number,
   startTimestamp: number | undefined,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
 ): void {
@@ -266,7 +267,7 @@ function appendClassicHistogramExemplars(
   exemplars: Exemplar[],
   familyName: string,
   point: OtlpHistogramPoint,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
 ): void {
@@ -285,7 +286,7 @@ export function translateHistogramPoint(
   exemplars: Exemplar[],
   names: Readonly<{ familyName: string; metricName: string }>,
   point: OtlpHistogramPoint,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
 ): void {

@@ -16,6 +16,14 @@ import {
 import { labelsFingerprint, type Label } from '../../model/index.js';
 import { removeMetricName } from './engine-label-matching.js';
 import type { PromQLQueryCostMetrics } from './engine-query-cost.js';
+import {
+  PromQLQueryCostLimitError,
+  PromQLQueryExecutionError,
+  PromQLQueryResourceLimitError,
+  PromQLQuerySampleLimitError,
+  PromQLQueryTimeoutError,
+} from '../../error-definitions.js';
+
 
 export const dropMetricNameMarker = Symbol('promql.dropMetricName');
 
@@ -131,15 +139,7 @@ export type PromQLQueryCostEstimateResult = Readonly<{
   warnings: readonly string[];
 }>;
 
-export class PromQLQueryTimeoutError extends Error {
-  constructor(
-    readonly timeoutMs: number,
-    readonly reason: 'timeout' | 'max_duration' = 'timeout',
-  ) {
-    super(`Query timed out after ${timeoutMs}ms`);
-    this.name = 'PromQLQueryTimeoutError';
-  }
-}
+export { PromQLQueryTimeoutError } from '../../error-definitions.js';
 
 export function queryLogTimestamp(timestamp: number): string | number {
   const date = new Date(timestamp);
@@ -240,24 +240,9 @@ export class PromQLQueryConcurrencyLimiter {
   }
 }
 
-export class PromQLQueryCostLimitError extends Error {
-  constructor(
-    readonly limitName: 'max_series' | 'max_samples_read',
-    readonly limit: number,
-  ) {
-    super(`Query exceeded the configured ${limitName} limit of ${limit}`);
-    this.name = 'PromQLQueryCostLimitError';
-  }
-}
+export { PromQLQueryCostLimitError } from '../../error-definitions.js';
 
-export class PromQLQueryResourceLimitError extends Error {
-  constructor(readonly limit: number) {
-    super(
-      `Query exceeded the shared in-flight resource limit of ${limit} units`,
-    );
-    this.name = 'PromQLQueryResourceLimitError';
-  }
-}
+export { PromQLQueryResourceLimitError } from '../../error-definitions.js';
 
 export type PromQLQueryPreparationMetrics = Readonly<{
   inFlightUnits: number;
@@ -327,19 +312,9 @@ export class PromQLQueryPreparationLimiter {
   }
 }
 
-export class PromQLQueryExecutionError extends Error {
-  constructor(cause: Error) {
-    super(cause.message, { cause });
-    this.name = 'PromQLQueryExecutionError';
-  }
-}
+export { PromQLQueryExecutionError } from '../../error-definitions.js';
 
-export class PromQLQuerySampleLimitError extends Error {
-  constructor() {
-    super('Query exceeded the configured sample limit');
-    this.name = 'PromQLQuerySampleLimitError';
-  }
-}
+export { PromQLQuerySampleLimitError } from '../../error-definitions.js';
 
 export function promQLExecutionError(error: unknown): unknown {
   if (

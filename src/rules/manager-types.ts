@@ -26,6 +26,8 @@ export type AlertStatus = Readonly<{
   activeAt: number;
   firedAt: number | undefined;
   value: number;
+  generatorURL?: string;
+  evaluationIntervalMs?: number;
 }>;
 
 export type AlertTemplateMetrics = Readonly<{
@@ -106,6 +108,8 @@ export type MutableAlert = {
   keepFiringSince: number | undefined;
   value: number;
   keepFiringForMs: number;
+  expression: string;
+  evaluationIntervalMs: number;
 };
 
 export type MutableGroupStatus = {

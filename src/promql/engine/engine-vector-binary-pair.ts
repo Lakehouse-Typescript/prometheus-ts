@@ -1,13 +1,20 @@
 import type { PromQLVectorSample, VectorMatching } from '../ast.js';
 import { labelsFingerprint } from '../../model/index.js';
 import { isNativeHistogramSample, type FloatSample } from '../../model/sample.js';
-import { trimNativeHistogram, trimNativeHistogramAsync, type NativeHistogram, type NativeHistogramSample } from '../../model/histogram.js';
+import {
+  CUSTOM_BUCKET_SCHEMA, trimNativeHistogram, trimNativeHistogramAsync,
+  type NativeHistogramSample,
+} from '../../model/histogram.js';
 import { addQueryAnnotation, queryMetricDescription, type PromQLQueryContext } from './engine-query-cost.js';
 import { applyOperator, compareValues, isComparison, resultLabels } from './engine-label-matching.js';
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { combineNativeHistograms, divideNativeHistogramByScalar, nativeHistogramsEqual, scaleNativeHistogram, nativeHistogramsEqualCooperatively, divideNativeHistogramByScalarCooperatively, scaleNativeHistogramCooperatively } from './engine-histogram-operations.js';
 import { nativeHistogramDifference, nativeHistogramDifferenceCooperatively } from './engine-histogram-counter.js';
 import { combineNativeHistogramsCooperatively } from './engine-histogram-cooperative.js';
+import { customBoundsMatch } from './engine-histogram-custom-bounds.js';
+import {
+  annotateHistogramResetCollision,
+} from './engine-histogram-reset-hints.js';
 
 export type VectorBinaryPairOptions = Readonly<{
   operator: string;
@@ -19,6 +26,7 @@ export type VectorBinaryPairOptions = Readonly<{
   resultKeys: Set<string>;
   delayedNameRemoval: boolean;
   enableTypeAndUnitLabels: boolean;
+  position?: string | undefined;
 }>;
 
 type PairOutput = Readonly<{
@@ -31,11 +39,29 @@ type HistogramFloatPair = Readonly<{ left: NativeHistogramSample; right: FloatSa
 type FloatHistogramPair = Readonly<{ left: FloatSample; right: NativeHistogramSample }>;
 type FloatPair = Readonly<{ left: FloatSample; right: FloatSample }>;
 
+function annotateHistogramArithmetic(
+  options: VectorBinaryPairOptions, pair: HistogramPair,
+): void {
+  const { operator, context, position = 'unknown position' } = options;
+  const operation = operator === '+' ? 'addition' : 'subtraction';
+  const left = pair.left.histogram;
+  const right = pair.right.histogram;
+  annotateHistogramResetCollision([left, right], context, position, operation);
+  if (left.schema === CUSTOM_BUCKET_SCHEMA
+    && !customBoundsMatch(left.customValues, right.customValues)) {
+    addQueryAnnotation(context, 'info',
+      'PromQL info: mismatched custom buckets were reconciled during ' +
+      `${operation} (${position})`);
+  }
+}
+
 function createPairOutput(options: VectorBinaryPairOptions): PairOutput {
   const { pair, operator, useBool, vectorMatching, resultKeys } = options;
   const nameSource = vectorMatching?.cardinality === 'one-to-many' ? pair.right : pair.left;
-  const preserveName = isComparison(operator) && !useBool
-    && (vectorMatching?.mode !== 'on' || vectorMatching?.cardinality === 'one-to-many');
+  const trimming = operator === '</' || operator === '>/';
+  const preserveName = (isComparison(operator) || trimming) && !useBool
+    && (vectorMatching?.mode !== 'on'
+      || vectorMatching?.cardinality !== undefined);
   const labels = resultLabels(
     pair.left,
     pair.right,
@@ -106,7 +132,12 @@ function evaluateHistogramPair(
     const histogram = operator === '+'
       ? combineNativeHistograms([left.histogram, right.histogram])
       : nativeHistogramDifference(right.histogram, left.histogram);
-    if (histogram) {return output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram });}
+    if (histogram) {
+      annotateHistogramArithmetic(options, pair);
+      return output.addResult({
+        kind: 'histogram', labels: output.labels, timestamp, histogram,
+      });
+    }
     addQueryAnnotation(
       context,
       'warning',
@@ -125,17 +156,21 @@ function evaluateHistogramPair(
 function evaluateLeftHistogramFloatPair(options: VectorBinaryPairOptions, output: PairOutput, pair: HistogramFloatPair): PromQLVectorSample | undefined {
   const { operator, timestamp, context } = options;
   const { left, right } = pair;
-  let histogram: NativeHistogram | undefined;
-  if (operator === '*') {histogram = scaleNativeHistogram(left.histogram, right.value);}
-  else if (operator === '/') {histogram = divideNativeHistogramByScalar(left.histogram, right.value);}
-  if (histogram) {return output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram });}
-  if (operator !== '*' && operator !== '/') {
-    addQueryAnnotation(
-      context,
-      'info',
-      `PromQL ${operator} omitted a match for ${queryMetricDescription(left.labels)} because it contains both a native histogram and a float sample.`,
-    );
+  if (operator === '*' || operator === '/') {
+    const histogram = operator === '*'
+      ? scaleNativeHistogram(left.histogram, right.value)
+      : divideNativeHistogramByScalar(left.histogram, right.value);
+    return output.addResult({
+      kind: 'histogram', labels: output.labels, timestamp, histogram,
+    });
   }
+  addQueryAnnotation(
+    context,
+    'info',
+    `PromQL ${operator} omitted a match for `
+      + `${queryMetricDescription(left.labels)} because it contains both `
+      + 'a native histogram and a float sample.',
+  );
   return undefined;
 }
 
@@ -144,7 +179,9 @@ function evaluateRightHistogramFloatPair(options: VectorBinaryPairOptions, outpu
   const { left, right } = pair;
   if (operator === '*') {
     const histogram = scaleNativeHistogram(right.histogram, left.value);
-    return histogram ? output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram }) : undefined;
+    return output.addResult({
+      kind: 'histogram', labels: output.labels, timestamp, histogram,
+    });
   }
   addQueryAnnotation(
     context,
@@ -230,7 +267,12 @@ async function evaluateHistogramPairCooperatively(
   const histogram = operator === '+'
     ? await combineNativeHistogramsCooperatively([left.histogram, right.histogram], false, context)
     : await nativeHistogramDifferenceCooperatively(right.histogram, left.histogram, context);
-  if (histogram) {return output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram });}
+  if (histogram) {
+    annotateHistogramArithmetic(options, pair);
+    return output.addResult({
+      kind: 'histogram', labels: output.labels, timestamp, histogram,
+    });
+  }
   addQueryAnnotation(
     context,
     'warning',
@@ -248,7 +290,9 @@ async function evaluateLeftHistogramScaleCooperatively(
   const histogram = operator === '/'
     ? await divideNativeHistogramByScalarCooperatively(pair.left.histogram, pair.right.value, context)
     : await scaleNativeHistogramCooperatively(pair.left.histogram, pair.right.value, context);
-  return histogram ? output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram }) : undefined;
+  return output.addResult({
+    kind: 'histogram', labels: output.labels, timestamp, histogram,
+  });
 }
 
 async function evaluateRightHistogramScaleCooperatively(
@@ -258,5 +302,7 @@ async function evaluateRightHistogramScaleCooperatively(
 ): Promise<PromQLVectorSample | undefined> {
   const { timestamp, context } = options;
   const histogram = await scaleNativeHistogramCooperatively(pair.right.histogram, pair.left.value, context);
-  return histogram ? output.addResult({ kind: 'histogram', labels: output.labels, timestamp, histogram }) : undefined;
+  return output.addResult({
+    kind: 'histogram', labels: output.labels, timestamp, histogram,
+  });
 }

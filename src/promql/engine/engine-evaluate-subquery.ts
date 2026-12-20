@@ -30,14 +30,33 @@ import {
 } from './engine-query-context.js';
 import { matrix, vector } from './engine-label-matching.js';
 import {
-  sampleIndexAtOrBefore,
-  sampleIndexAtOrAfter,
   interpolateFloatPoints,
   interpolateNativeHistogramAt,
 } from './engine-histogram-interpolation.js';
-import { sampleWithLabels } from './engine-function-helpers.js';
+import {
+  findSmoothedSamples, singleSmoothedSample, smoothedHistogramIsCounter,
+} from './engine-smoothed-selector.js';
+import { instantSelectorSample } from './engine-function-helpers.js';
+import {
+  histogramStatsInstantSamples, histogramStatsRangeSamples,
+} from './engine-histogram-stats-hints.js';
 
 const maximumSubqueryEvaluations = 1_000_000;
+
+function subquerySample(sample: PromQLVectorSample, timestamp: number): Sample {
+  const { startTimestamp: _startTimestamp, ...value } = sample;
+  if (isNativeHistogramSample(sample)
+    && (sample.histogram.counterResetHint === 'reset'
+      || sample.histogram.counterResetHint === 'no-reset')) {
+    return {
+      ...value,
+      kind: 'histogram',
+      timestamp,
+      histogram: { ...sample.histogram, counterResetHint: 'unknown' },
+    };
+  }
+  return { ...value, timestamp };
+}
 
 function checkSubqueryEvaluations(count: number): void {
   if (count > maximumSubqueryEvaluations) {
@@ -49,43 +68,38 @@ function checkSubqueryEvaluations(count: number): void {
 
 function smoothedSelectorSample(
   item: TimeSeries,
+  expression: SelectorExpression,
   selectorTimestamp: number,
   timestamp: number,
+  context: PromQLQueryContext,
 ): PromQLVectorSample | undefined {
-  const previousIndex = sampleIndexAtOrBefore(item.samples, selectorTimestamp);
-  const nextIndex = sampleIndexAtOrAfter(item.samples, selectorTimestamp);
-  const previous = item.samples[previousIndex];
-  const next = item.samples[nextIndex];
-  if (!previous || !next) {
-    return undefined;
+  const work = findSmoothedSamples(
+    item, expression, selectorTimestamp, context,
+  );
+  let step = work.next();
+  while (!step.done) {
+    context.checkTimeout();
+    step = work.next();
   }
-  if (previous.timestamp === next.timestamp) {
-    return isNativeHistogramSample(previous)
-      ? { ...previous, timestamp }
-      : { labels: item.labels, timestamp, value: previous.value };
+  const selection = step.value;
+  if (!selection) {return undefined;}
+  if (selection.kind === 'single') {
+    return singleSmoothedSample(selection.sample, timestamp, selection.carried);
   }
-  if (!isNativeHistogramSample(previous) && !isNativeHistogramSample(next)) {
+  if (selection.kind === 'float') {
     return {
       labels: item.labels,
       timestamp,
-      value: interpolateFloatPoints(previous, next, selectorTimestamp, false),
+      value: interpolateFloatPoints(selection.previous, selection.next,
+        selectorTimestamp, false),
     };
   }
-  if (isNativeHistogramSample(previous) && isNativeHistogramSample(next)) {
-    const histogram = interpolateNativeHistogramAt(
-      previous,
-      next,
-      selectorTimestamp,
-      false,
-      false,
-    );
-    return histogram
-      ? { kind: 'histogram', labels: item.labels, timestamp, histogram }
-      : undefined;
-  }
-  return isNativeHistogramSample(previous)
-    ? { ...previous, timestamp }
-    : { labels: item.labels, timestamp, value: previous.value };
+  const histogram = interpolateNativeHistogramAt(selection.previous,
+    selection.next, selectorTimestamp,
+    smoothedHistogramIsCounter(selection.previous, selection.next), false);
+  return histogram
+    ? { kind: 'histogram', labels: item.labels, timestamp, histogram }
+    : undefined;
 }
 
 export class PromQLSubqueryService {
@@ -160,7 +174,7 @@ export class PromQLSubqueryService {
         context.checkTimeout();
         const key = labelsFingerprint(sample.labels);
         let target = series.get(key) ?? { labels: sample.labels, samples: [] };
-        target.samples.push({ ...sample, timestamp: evaluationTimestamp });
+        target.samples.push(subquerySample(sample, evaluationTimestamp));
         if (hasDropMetricNameMarker(sample)) {
           target = withDropMetricNameMarker(target, true);
         }
@@ -261,7 +275,7 @@ export class PromQLSubqueryService {
         }
         const key = labelsFingerprint(sample.labels);
         let target = series.get(key) ?? { labels: sample.labels, samples: [] };
-        target.samples.push({ ...sample, timestamp: evaluationTimestamp });
+        target.samples.push(subquerySample(sample, evaluationTimestamp));
         if (hasDropMetricNameMarker(sample)) {
           target = withDropMetricNameMarker(target, true);
         }
@@ -401,12 +415,11 @@ export class PromQLSubqueryService {
     for (const item of series) {
       context.checkTimeout();
       const samples: Sample[] = [];
-      for (const sample of item.samples) {
+      const source = context.histogramStatsSelectors?.has(expression)
+        ? histogramStatsRangeSamples(item.samples, context) : item.samples;
+      for (const sample of source) {
         context.checkTimeout();
-        if (
-          expression.rangeModifier !== undefined ||
-          (sample.timestamp > start && sample.timestamp <= selectorTimestamp)
-        ) {
+        if (sample.timestamp > selectStart && sample.timestamp <= selectEnd) {
           samples.push(sample);
           selectedCount += 1;
         }
@@ -444,7 +457,8 @@ export class PromQLSubqueryService {
     for (const item of series) {
       context.checkTimeout();
       selectedCount += item.samples.length;
-      const sample = smoothedSelectorSample(item, selectorTimestamp, timestamp);
+      const sample = smoothedSelectorSample(item, expression,
+        selectorTimestamp, timestamp, context);
       if (sample) {
         samples.push(sample);
       }
@@ -459,20 +473,32 @@ export class PromQLSubqueryService {
     selectorTimestamp: number,
     context: PromQLQueryContext,
   ): PromQLValue {
-    const selected = (
-      context.storage ?? this.runtime.state.storage
-    ).selectInstant(
+    const storage = context.storage ?? this.runtime.state.storage;
+    let selected = storage.selectInstant(
       expression.matchers,
       selectorTimestamp,
       context.lookbackDeltaMs,
       context,
     );
     context.checkTimeout(true);
+    const needsHistory = context.histogramStatsSelectors?.has(expression)
+      && selected.some((sample) => isNativeHistogramSample(sample)
+        && sample.histogram.counterResetHint === 'unknown');
+    if (needsHistory) {
+      const history = storage.selectRange(expression.matchers, {
+        start: Math.max(
+          Number.MIN_SAFE_INTEGER, selectorTimestamp - context.lookbackDeltaMs,
+        ),
+        end: selectorTimestamp,
+      }, context);
+      selected = histogramStatsInstantSamples(selected, history, context);
+    }
     const samples: PromQLVectorSample[] = [];
     for (const sample of selected) {
       context.checkTimeout();
       samples.push(
-        isNativeHistogramSample(sample) ? sample : sampleWithLabels(sample),
+        isNativeHistogramSample(sample) ? sample
+          : instantSelectorSample(sample),
       );
     }
     context.checkTimeout(true);

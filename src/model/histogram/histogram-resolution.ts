@@ -1,4 +1,6 @@
 import { type HistogramSpan, expandSpanIndices, type NativeHistogramInput, type NativeHistogram, createNativeHistogram, maxNativeHistogramSchema, CUSTOM_BUCKET_SCHEMA, createPromQLNativeHistogram, MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA } from './histogram-types.js';
+import { NativeHistogramBucketLimitError } from '../../error-definitions.js';
+
 
 export function integerBucketCounts(deltas: readonly bigint[]): readonly bigint[] {
   let count = 0n;
@@ -117,12 +119,7 @@ export function reduceNativeHistogramResolution(
     });
 }
 
-export class NativeHistogramBucketLimitError extends RangeError {
-  constructor() {
-    super('native histogram bucket limit cannot be satisfied');
-    this.name = 'NativeHistogramBucketLimitError';
-  }
-}
+export { NativeHistogramBucketLimitError } from '../../error-definitions.js';
 
 export function maxSchemaForBucketFactor(minBucketFactor: number): number {
   let maximumSchema = -4;

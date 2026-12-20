@@ -55,13 +55,7 @@ export type ExtractedWalRecords = Readonly<{
   corruption?: string;
 }>;
 
-export class PrometheusWalCorruptionError extends Error {
-  constructor(readonly path: string, readonly offset: number, cause: unknown) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    super(`Prometheus WAL corruption in ${path} at byte ${offset}: ${detail}`, { cause });
-    this.name = 'PrometheusWalCorruptionError';
-  }
-}
+export { PrometheusWalCorruptionError } from '../error-definitions.js';
 
 export class BufferEncoder {
   private readonly chunks: Buffer[] = [];

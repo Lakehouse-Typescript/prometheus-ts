@@ -16,6 +16,12 @@ import {
   type PromQLRangeResult,
 } from './engine-query-cost.js';
 import { labelsForAbsent, vector } from './engine-label-matching.js';
+import {
+  withHistogramStatsSelectors,
+} from './engine-histogram-stats-selectors.js';
+import {
+  extendedSelectorResult, extendedSelectorResultCooperatively,
+} from './engine-extended-selector-result.js';
 
 type ResolvedEvaluationOptions = ReturnType<
   PromQLQueryExecutionContext['options']['resolveEvaluationOptions']
@@ -124,7 +130,7 @@ export class PromQLQueryExecutionService {
         this.runtime.state.enableExperimentalFunctions,
     });
     checkTimeout(true);
-    const { context, tracker } = createInstantExecutionContext(
+    const { context: baseContext, tracker } = createInstantExecutionContext(
       this.runtime,
       timestamp,
       options,
@@ -132,13 +138,21 @@ export class PromQLQueryExecutionService {
       resolved,
       checkTimeout,
     );
+    const context = withHistogramStatsSelectors(baseContext, expression);
     let succeeded = false;
     try {
-      const value = this.runtime.metricNameFinalization.evaluateExpression(
+      let value = this.runtime.metricNameFinalization.evaluateExpression(
         expression,
         timestamp,
         context,
       );
+      if (expression.kind === 'selector' && expression.rangeModifier
+        && expression.rangeMs !== undefined && value.kind === 'matrix') {
+        const end = this.runtime.subqueries.resolveAtTimestamp(
+          expression.at, timestamp, context,
+        ) - expression.offsetMs;
+        value = extendedSelectorResult(value, expression, end, context);
+      }
       if (value.kind === 'vector') {
         this.runtime.subqueries.consumeSamples(context, value.samples.length);
       }
@@ -199,7 +213,7 @@ export class PromQLQueryExecutionService {
       options.signal,
     );
     checkTimeout(true);
-    const { context, tracker } = createInstantExecutionContext(
+    const { context: baseContext, tracker } = createInstantExecutionContext(
       this.runtime,
       timestamp,
       options,
@@ -207,14 +221,24 @@ export class PromQLQueryExecutionService {
       resolved,
       checkTimeout,
     );
+    const context = withHistogramStatsSelectors(baseContext, expression);
     let succeeded = false;
     try {
-      const value =
+      let value =
         await this.runtime.metricNameFinalization.evaluateExpressionAsync(
           expression,
           timestamp,
           context,
         );
+      if (expression.kind === 'selector' && expression.rangeModifier
+        && expression.rangeMs !== undefined && value.kind === 'matrix') {
+        const end = this.runtime.subqueries.resolveAtTimestamp(
+          expression.at, timestamp, context,
+        ) - expression.offsetMs;
+        value = await extendedSelectorResultCooperatively(
+          value, expression, end, context,
+        );
+      }
       if (value.kind === 'vector') {
         this.runtime.subqueries.consumeSamples(context, value.samples.length);
       }

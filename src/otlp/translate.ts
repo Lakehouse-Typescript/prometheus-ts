@@ -12,6 +12,7 @@ import {
   attributeValue,
   labelName,
   timestampMilliseconds,
+  type OtlpResourceLabels,
 } from './translate-common.js';
 import { processMetricPoints } from './translate-metric-points.js';
 import { parseOtlpInput } from './errors.js';
@@ -174,7 +175,7 @@ function translateResourceAttributes(
   resource: OtlpResourceMetrics,
   config: OtlpConfig,
 ): Readonly<{
-  labels: ReadonlyMap<string, string>;
+  labels: OtlpResourceLabels;
   targetInfoLabels: ReadonlyMap<string, string>;
 }> {
   const attributes = attributeMap(resource.resourceAttributes);
@@ -191,7 +192,7 @@ function translateResourceAttributes(
   if (serviceInstanceId) {
     identify.set('instance', serviceInstanceId);
   }
-  const promoted = new Map(identify);
+  const promoted = new Map<string, string>();
   const targetInfo = new Map<string, string>();
   const specific = new Set(config.promoteResourceAttributes);
   const ignored = new Set(config.ignoreResourceAttributes);
@@ -211,10 +212,12 @@ function translateResourceAttributes(
     }
   }
   for (const [name, value] of identify) {
-    promoted.set(name, value);
     targetInfo.set(name, value);
   }
-  return Object.freeze({ labels: promoted, targetInfoLabels: targetInfo });
+  return Object.freeze({
+    labels: { promoted, identifying: identify },
+    targetInfoLabels: targetInfo,
+  });
 }
 
 function translateScopeAttributes(
@@ -333,7 +336,7 @@ function latestResourceTimestamp(resource: OtlpResourceMetrics): bigint {
 
 function processMetric(
   metric: OtlpMetric,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
   options: Readonly<{

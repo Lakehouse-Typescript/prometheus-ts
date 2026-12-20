@@ -1,13 +1,20 @@
 import type { PromQLCooperativeCallHandlerAContext } from './engine-runtime.js';
 import type { CallExpression, PromQLValue, PromQLVectorSample, SelectorExpression } from '../ast.js';
-import { formatPrometheusFloat, getLabel, labelsFingerprint, normalizeLabels, type Label } from '../../model/index.js';
+import {
+  getLabel, labelsFingerprint, normalizeLabels, type Label,
+} from '../../model/index.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { isNativeHistogramSample, type FloatSample } from '../../model/sample.js';
 import type { Queryable } from '../../storage/interfaces.js';
-import { addQueryAnnotation, queryMetricDescription, type PromQLQueryContext } from './engine-query-cost.js';
+import { type PromQLQueryContext } from './engine-query-cost.js';
 import { asVector, asString, scalar, asScalar, vector, removeMetricName, parseHistogramBucketBound, labelsForAbsent } from './engine-label-matching.js';
 import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
 import { nativeHistogramFractionCooperatively } from './engine-histogram-functions.js';
+import {
+  annotateNativeHistogramInfo, histogramInputPosition,
+  prepareHistogramCallCooperatively,
+} from './engine-histogram-call-input.js';
+import { formatHistogramQuantileLabel } from './engine-call-utils.js';
 
 export class PromQLCooperativeCallHandlerA {
   constructor(private readonly runtime: PromQLCooperativeCallHandlerAContext) {}
@@ -44,7 +51,13 @@ if (name === 'info') {return this.runtime.infoFunction.evaluateInfoCooperatively
   async handleCooperativeCall02(expression: CallExpression, timestamp: number, context: PromQLQueryContext): Promise<PromQLValue | undefined> {
     const { name } = expression;
 if (name === 'histogram_quantile') {
-      const args = await this.evaluateCooperativeCallArguments(expression, timestamp, context);
+      const values = await this.evaluateCooperativeCallArguments(
+        expression, timestamp, context,
+      );
+      const args = await prepareHistogramCallCooperatively(
+        expression, values, context,
+        this.runtime.state.enableDelayedNameRemoval,
+      );
       return this.runtime.histogramQuantile.histogramQuantileCooperatively(
         args,
         timestamp,
@@ -59,7 +72,13 @@ if (name === 'histogram_quantile') {
   async handleCooperativeCall03(expression: CallExpression, timestamp: number, context: PromQLQueryContext): Promise<PromQLValue | undefined> {
     const { name } = expression;
 if (name === 'histogram_quantiles') {
-      const args = await this.evaluateCooperativeCallArguments(expression, timestamp, context);
+      const values = await this.evaluateCooperativeCallArguments(
+        expression, timestamp, context,
+      );
+      const args = await prepareHistogramCallCooperatively(
+        expression, values, context,
+        this.runtime.state.enableDelayedNameRemoval,
+      );
       const input = asVector(args[0]!, name);
       const labelName = asString(args[1]!, name);
       const results: PromQLVectorSample[] = [];
@@ -75,7 +94,8 @@ if (name === 'histogram_quantiles') {
         );
         for (const sample of quantileResult.samples) {
           const labels = new Map(sample.labels.map(({ name: label, value }) => [label, value]));
-          labels.set(labelName, formatPrometheusFloat(quantileScalar.value));
+          labels.set(labelName,
+            formatHistogramQuantileLabel(quantileScalar.value));
           results.push(withDropMetricNameMarker({
             labels: normalizeLabels([...labels].map(([label, value]) => ({ name: label, value }))),
             timestamp,
@@ -97,7 +117,13 @@ if (name === 'histogram_quantiles') {
   async handleCooperativeCall04(expression: CallExpression, timestamp: number, context: PromQLQueryContext): Promise<PromQLValue | undefined> {
     const { name } = expression;
 if (name === 'histogram_fraction') {
-      const args = await this.evaluateCooperativeCallArguments(expression, timestamp, context);
+      const values = await this.evaluateCooperativeCallArguments(
+        expression, timestamp, context,
+      );
+      const args = await prepareHistogramCallCooperatively(
+        expression, values, context,
+        this.runtime.state.enableDelayedNameRemoval,
+      );
       const lower = asScalar(args[0]!, name);
       const upper = asScalar(args[1]!, name);
       const input = asVector(args[2]!, name);
@@ -111,11 +137,8 @@ if (name === 'histogram_fraction') {
         if (isNativeHistogramSample(sample)) {
           const fraction = await nativeHistogramFractionCooperatively(lower, upper, sample.histogram, context);
           if (fraction.hasNaNObservations) {
-            addQueryAnnotation(
-              context,
-              'info',
-              `PromQL histogram_fraction counted only bucketed observations for ${queryMetricDescription(sample.labels)} because NaN observations are not assigned to buckets.`,
-            );
+            annotateNativeHistogramInfo(context, sample.labels,
+              histogramInputPosition(input), 'fraction');
           }
           results.push(withDropMetricNameMarker({
             labels: this.runtime.state.enableDelayedNameRemoval ? sample.labels : removeMetricName(sample.labels, this.runtime.state.enableTypeAndUnitLabels),

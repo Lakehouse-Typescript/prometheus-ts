@@ -265,7 +265,7 @@ export function* decodePrometheusChunkSamples(encoding: number, data: Buffer, la
     return;
   }
   if (encoding === 2 || encoding === 3 || encoding === 5 || encoding === 6) {
-    yield* decodeNativeHistogramChunkSamples(encoding, data, labels);
+    yield* decodeNativeHistogramChunkSamples(encoding, data, labels, true);
     return;
   }
   throw new TypeError(`Unsupported Prometheus chunk encoding ${encoding}`);

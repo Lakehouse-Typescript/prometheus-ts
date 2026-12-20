@@ -136,7 +136,7 @@ function buildRemoteWriteChunks(
     const itemCount = 1 + seriesExemplars.length;
     if (chunkItemCount > 0 && chunkItemCount + itemCount > maximum) {flushChunk();}
     chunkSamples.push(sample);
-    chunkExemplars.push(...seriesExemplars);
+    for (const exemplar of seriesExemplars) {chunkExemplars.push(exemplar);}
     chunkItemCount += itemCount;
     assignedExemplarSeries.add(key);
     if (chunkItemCount >= maximum) {flushChunk();}

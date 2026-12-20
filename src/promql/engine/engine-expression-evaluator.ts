@@ -15,6 +15,7 @@ import { experimentalAggregationNames } from './engine-duration-hash.js';
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { PromQLQueryContext } from './engine-query-cost.js';
+import { binaryExpressionPosition } from '../expression-position.js';
 
 type MaybePromise<T> = T | PromiseLike<T>;
 
@@ -47,6 +48,7 @@ export type PromQLExpressionEvaluationOperations = Readonly<{
     timestamp: number,
     context: PromQLQueryContext,
     vectorMatching?: VectorMatching,
+    position?: string,
   ) => MaybePromise<PromQLValue>;
   evaluateAggregate: (
     expression: AggregateExpression,
@@ -106,6 +108,7 @@ export function evaluatePromQLExpression(
               timestamp,
               context,
               expression.vectorMatching,
+              binaryExpressionPosition(expression),
             ),
           );
         },
@@ -189,7 +192,6 @@ function transformUnarySample(
       ? scaleNativeHistogramCooperatively(sample.histogram, -1, context)
       : scaleNativeHistogram(sample.histogram, -1);
     return mapMaybe(histogram, (scaled) => {
-      if (!scaled) {return undefined;}
       const labels = operations.enableDelayedNameRemoval
         ? sample.labels
         : removeMetricName(sample.labels, operations.enableTypeAndUnitLabels);

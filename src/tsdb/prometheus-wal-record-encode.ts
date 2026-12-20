@@ -203,6 +203,8 @@ function labelsForMetadata(entry: StoredMetricMetadata): readonly Label[] {
   return normalizeLabels([{ name: '__name__', value: entry.metadata.metricFamilyName }]);
 }
 
+export type CreatedWalSeries = Readonly<{ key: string; ref: bigint }>;
+
 export async function assertDenseArray(values: readonly unknown[], context: string): Promise<void> {
   for (let index = 0; index < values.length; index += 1) {
     if (!Object.hasOwn(values, index)) {throw new TypeError('Prometheus WAL ' + context + ' array has a missing entry at index ' + index);}
@@ -217,6 +219,7 @@ export function encodeAppendRecords(
   seriesRefs: Map<string, bigint>,
   seriesLabels: Map<bigint, readonly Label[]>,
   nextRef: { value: bigint },
+  createdSeries: CreatedWalSeries[],
 ): readonly Buffer[] {
   const newSeries: { ref: bigint; labels: readonly Label[] }[] = [];
   const refFor = (labels: readonly Label[]): bigint => {
@@ -227,6 +230,7 @@ export function encodeAppendRecords(
     nextRef.value += 1n;
     seriesRefs.set(key, ref);
     seriesLabels.set(ref, labels);
+    createdSeries.push({ key, ref });
     newSeries.push({ ref, labels });
     return ref;
   };

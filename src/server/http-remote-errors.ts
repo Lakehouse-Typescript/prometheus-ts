@@ -1,27 +1,9 @@
-export class RemoteWriteHttpError extends Error {
-  constructor(readonly statusCode: number, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'RemoteWriteHttpError';
-  }
-}
+import { OtlpHttpError } from '../error-definitions.js';
+export { RemoteWriteHttpError } from '../error-definitions.js';
 
-export class RemoteReadHttpError extends Error {
-  constructor(readonly statusCode: number, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'RemoteReadHttpError';
-  }
-}
+export { RemoteReadHttpError } from '../error-definitions.js';
 
-export class OtlpHttpError extends Error {
-  constructor(
-    readonly statusCode: number,
-    message: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = 'OtlpHttpError';
-  }
-}
+export { OtlpHttpError } from '../error-definitions.js';
 
 export class OtlpPayloadTooLargeError extends OtlpHttpError {
   constructor(message: string) {

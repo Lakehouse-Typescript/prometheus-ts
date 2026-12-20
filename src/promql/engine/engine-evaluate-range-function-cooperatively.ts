@@ -6,6 +6,9 @@ import { meanCooperatively, quantileCooperatively, populationVarianceCompensated
 import { nativeHistogramsEqualCooperatively, scaleNativeHistogramCooperatively } from './engine-histogram-operations.js';
 import { nativeHistogramHasResetCooperatively, nativeHistogramDifferenceCooperatively, nativeHistogramCounterIncreaseCooperatively, interpolateNativeHistogramCooperatively } from './engine-histogram-counter.js';
 import { combineNativeHistogramsCooperatively, reconcileNativeHistogramsCooperatively } from './engine-histogram-cooperative.js';
+import {
+  compactNativeHistogramCooperatively,
+} from './engine-histogram-compaction.js';
 
 export class PromQLCooperativeRangeFunctionService {
   constructor(private readonly runtime: PromQLCooperativeRangeFunctionContext) {}
@@ -43,6 +46,11 @@ async evaluateRangeFunctionCooperatively(...args: RangeFunctionArguments): Promi
           result = await combineNativeHistogramsCooperatively(request.histograms, request.average, context);
           break;
         case 'histogram-reconcile': result = await reconcileNativeHistogramsCooperatively(request.histograms, context); break;
+        case 'histogram-compact':
+          result = await compactNativeHistogramCooperatively(
+            request.histogram, context,
+          );
+          break;
         case 'histogram-difference':
           result = await nativeHistogramDifferenceCooperatively(request.previous, request.current, context);
           break;

@@ -134,7 +134,9 @@ cachedRangeSelectorWindow(
           && item.samples[item.startIndex]!.timestamp <= bounds.rangeStart) {item.startIndex += 1;}
       } else {
         while (item.startIndex < item.endIndex
-          && item.samples[item.startIndex]!.timestamp < bounds.start) {item.startIndex += 1;}
+          && item.samples[item.startIndex]!.timestamp <= bounds.start) {
+          item.startIndex += 1;
+        }
       }
       const count = item.endIndex - item.startIndex;
       if (count === 0) {continue;}

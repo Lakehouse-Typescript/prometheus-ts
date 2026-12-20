@@ -7,9 +7,11 @@ import { type PromQLQueryContext, type CachedRangeSelectorCount } from './engine
 import { asVector, scalar, asScalar, vector, removeMetricName, histogramFunctionValue, temporalFunctionValue } from './engine-label-matching.js';
 import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
 import { nativeHistogramStdvarCooperatively } from './engine-histogram-functions.js';
-import { isFloatVectorSample, applyFunctionToValue } from './engine-function-helpers.js';
+import { applyFunctionToValue } from './engine-function-helpers.js';
 import { histogramCountAsNumber } from './engine-statistics.js';
 import { cooperativeValueFunctionNames } from './engine-duration-hash.js';
+import { scalarExtrema, scalarFromVector } from './engine-scalar-values.js';
+import { validateRangeModifier } from './engine-call-utils.js';
 
 export class PromQLCooperativeCallHandlerC {
   constructor(private readonly runtime: PromQLCooperativeCallHandlerCContext) {}
@@ -58,18 +60,11 @@ if (['end', 'range', 'start', 'step', 'pi', 'time', 'max_of', 'min_of', 'scalar'
       if (name === 'max_of' || name === 'min_of') {
         const left = asScalar(args[0]!, name);
         const right = asScalar(args[1]!, name);
-        let useRight = false;
-        if (name === 'max_of') {
-          useRight = left < right || Number.isNaN(left);
-        } else {
-          useRight = left > right || Number.isNaN(left);
-        }
-        return scalar(useRight ? right : left);
+        return scalar(scalarExtrema(name, left, right));
       }
       if (name === 'vector') {return vector([{ labels: [], timestamp, value: asScalar(args[0]!, name) }]);}
       const input = asVector(args[0]!, name);
-      const sample = input.samples[0];
-      return scalar(input.samples.length === 1 && sample && isFloatVectorSample(sample) ? sample.value : Number.NaN);
+      return scalar(scalarFromVector(input));
     }
     return undefined;
   }
@@ -123,9 +118,7 @@ if (cooperativeValueFunctionNames.has(name)) {
     }
     const rangeMetadata = this.runtime.infoFunction.rangeExpressionMetadata(rangeArgument, timestamp, context);
     if (!rangeMetadata) {throw new TypeError(`${name} expects a range vector`);}
-    if (rangeMetadata.rangeModifier !== undefined) {
-      throw new TypeError(`${rangeMetadata.rangeModifier} is not supported with ${name}`);
-    }
+    validateRangeModifier(name, rangeMetadata.rangeModifier);
     const cached = this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorCounts(rangeArgument, timestamp, context);
     let counts: readonly CachedRangeSelectorCount[];
     if (cached !== undefined) {

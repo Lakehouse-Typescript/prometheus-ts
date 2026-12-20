@@ -184,6 +184,30 @@ export class DatabaseHeadStateService {
       : series.store.sampleAtForQuery(sampleIndex);
   }
 
+  headSeriesTimestampAt(series: HeadSeries, index: number): number | undefined {
+    if (this.runtime.state.agentMode) {
+      return index === 0 ? series.agentLatestSample?.timestamp : undefined;
+    }
+    const indexes = series.sampleIndexes;
+    if (typeof indexes === 'number') {
+      return index === 0 ? series.store.timestampAt(indexes) : undefined;
+    }
+    if (indexes === undefined) {
+      return;
+    }
+    let sampleIndex: number | undefined;
+    if (Array.isArray(indexes)) {
+      sampleIndex = indexes[index];
+    } else if (indexes instanceof HeadSampleIndex) {
+      sampleIndex = indexes.sampleIndexAt(index);
+    } else {
+      sampleIndex = headSampleIndexAtInline(indexes, index);
+    }
+    return sampleIndex === undefined
+      ? undefined
+      : series.store.timestampAt(sampleIndex);
+  }
+
   headSeriesSampleCount(series: HeadSeries): number {
     if (this.runtime.state.agentMode) {
       return Number(series.agentLatestSample !== undefined);
@@ -243,8 +267,8 @@ export class DatabaseHeadStateService {
     return low;
   }
 
-  latestHeadSeriesSample(series: HeadSeries): Sample | undefined {
-    return this.headSeriesSampleAt(
+  latestHeadSeriesTimestamp(series: HeadSeries): number | undefined {
+    return this.headSeriesTimestampAt(
       series,
       this.headSeriesSampleCount(series) - 1,
     );

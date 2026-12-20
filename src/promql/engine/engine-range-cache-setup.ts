@@ -90,6 +90,7 @@ export class PromQLRangeCacheSetupService {
     storage: Queryable,
     tracker: PromQLQueryCostTracker | undefined,
   ): void {
+    const skipStats = context.histogramStatsSelectors;
     const cachedRateCalls =
       this.runtime.cachedRateCache.createCachedRateRangeCalls(
         expression,
@@ -106,10 +107,10 @@ export class PromQLRangeCacheSetupService {
     if (tracker) {
       return;
     }
-    const rateSelectors =
-      cachedRateCalls === undefined
-        ? undefined
-        : new Set([...cachedRateCalls.values()].map((call) => call.selector));
+    const rateSelectors = new Set([
+      ...(skipStats ?? []),
+      ...[...(cachedRateCalls?.values() ?? [])].map((call) => call.selector),
+    ]);
     const cachedRangeSelectors =
       this.runtime.rangeCachePreparation.createCachedRangeSelectors(
         expression,
@@ -143,6 +144,7 @@ export class PromQLRangeCacheSetupService {
     storage: Queryable,
     tracker: PromQLQueryCostTracker | undefined,
   ): Promise<void> {
+    const skipStats = context.histogramStatsSelectors;
     const cachedRateCalls =
       await this.runtime.cachedRateCache
         .createCachedRateRangeCallsCooperatively(
@@ -160,10 +162,10 @@ export class PromQLRangeCacheSetupService {
     if (tracker) {
       return;
     }
-    const rateSelectors =
-      cachedRateCalls === undefined
-        ? undefined
-        : new Set([...cachedRateCalls.values()].map((call) => call.selector));
+    const rateSelectors = new Set([
+      ...(skipStats ?? []),
+      ...[...(cachedRateCalls?.values() ?? [])].map((call) => call.selector),
+    ]);
     const cachedRangeSelectors =
       await this.runtime.cachedRangeSelectorWindow
         .createCachedRangeSelectorsCooperatively(

@@ -5,6 +5,15 @@ import { extrapolationFactor } from './engine-histogram-interpolation.js';
 import { histogramCountAsNumber } from './engine-statistics.js';
 import type { RangeFunctionOptions, RangeFunctionSeriesData } from './engine-range-function-context.js';
 import type { RangeFunctionResult } from './engine-range-function-basic.js';
+import { histogramBucketKindsDiffer } from './engine-histogram-counter.js';
+import {
+  annotateMixedHistogramSchemas,
+} from './engine-histogram-range-annotations.js';
+import { customBoundsMatch } from './engine-histogram-custom-bounds.js';
+import { CUSTOM_BUCKET_SCHEMA } from '../../model/histogram.js';
+import {
+  annotateHistogramResetCollision,
+} from './engine-histogram-reset-hints.js';
 
 export function* evaluateHistogramRangeFunctionSteps(
   options: RangeFunctionOptions,
@@ -36,7 +45,24 @@ function* evaluateHistogramAggregationSteps(
     );
     return null;
   }
-  return { kind: 'histogram', labels: data.series.labels, timestamp: options.outputTimestamp, histogram };
+  annotateHistogramResetCollision(
+    data.histogramValues, options.context, options.rangePosition,
+  );
+  const first = data.histogramValues[0]!;
+  const reconciled = first.schema === CUSTOM_BUCKET_SCHEMA
+    && data.histogramValues.some((value) =>
+      !customBoundsMatch(first.customValues, value.customValues));
+  if (reconciled) {
+    addQueryAnnotation(options.context, 'info',
+      'PromQL info: mismatched custom buckets were reconciled '
+      + 'during aggregation '
+      + `(${options.rangePosition})`);
+  }
+  const compact = reconciled
+    ? (yield { kind: 'histogram-compact', histogram }) as NativeHistogram
+    : histogram;
+  return { kind: 'histogram', labels: data.series.labels,
+    timestamp: options.outputTimestamp, histogram: compact };
 }
 
 function* evaluateHistogramCounterSteps(
@@ -47,9 +73,15 @@ function* evaluateHistogramCounterSteps(
   if (!isHistogramCounterFunction(options.name)) {return undefined;}
   if (data.histogramSamples.length === 0) {return undefined;}
   if (data.histogramSamples.length !== data.sampleCount) {return null;}
+  const histograms = yield* relevantCounterHistograms(options, data);
+  if (histograms.some((histogram) =>
+    histogramBucketKindsDiffer(histogram, histograms[0]!))) {
+    annotateMixedHistogramSchemas(options, data);
+    return null;
+  }
   const compatible = (yield {
     kind: 'histogram-reconcile',
-    histograms: data.histogramValues,
+    histograms,
   }) as NativeHistogram[] | undefined;
   if (!compatible) {
     addQueryAnnotation(
@@ -59,14 +91,73 @@ function* evaluateHistogramCounterSteps(
     );
     return null;
   }
+  const reconciled = yield* annotateCustomSubtraction(options, data);
   const result = yield* calculateHistogramCounterSteps(options, data);
   if (!result.histogram) {return null;}
+  let histogram = result.histogram;
+  if (reconciled) {
+    histogram = (yield {
+      kind: 'histogram-compact', histogram,
+    }) as NativeHistogram;
+  }
   return {
     kind: 'histogram',
     labels,
     timestamp: options.outputTimestamp,
-    histogram: result.histogram,
+    histogram,
   };
+}
+
+function* annotateCustomSubtraction(
+  options: RangeFunctionOptions, data: RangeFunctionSeriesData,
+): Generator<RangeFunctionYield, boolean, RangeFunctionResume> {
+  const samples = data.histogramSamples;
+  if (samples.length < 2
+    || samples[0]!.histogram.schema !== CUSTOM_BUCKET_SCHEMA) {
+    return false;
+  }
+  let baseline = samples[0]!;
+  if (options.name === 'rate' || options.name === 'increase'
+    || options.name === 'irate') {
+    const reset = (yield {
+      kind: 'histogram-reset', previous: baseline, current: samples[1]!,
+      useStartTimestamps: options.useStartTimestamps,
+    }) as boolean;
+    if (reset && options.name === 'irate') {return false;}
+    if (reset) {baseline = samples[1]!;}
+  }
+  const last = samples.at(-1)!;
+  if (!customBoundsMatch(
+    baseline.histogram.customValues, last.histogram.customValues,
+  )) {
+    addQueryAnnotation(options.context, 'info',
+      'PromQL info: mismatched custom buckets were reconciled '
+      + 'during subtraction '
+      + `(${options.rangePosition})`);
+    return true;
+  }
+  return false;
+}
+
+function* relevantCounterHistograms(
+  options: RangeFunctionOptions, data: RangeFunctionSeriesData,
+): Generator<RangeFunctionYield, readonly NativeHistogram[],
+  RangeFunctionResume> {
+  const samples = data.histogramSamples;
+  if (options.name === 'delta' && samples.length > 1) {
+    return [samples[0]!.histogram, samples.at(-1)!.histogram];
+  }
+  if (options.name === 'idelta' || samples.length < 2
+    || !histogramBucketKindsDiffer(
+      samples[0]!.histogram, samples[1]!.histogram,
+    )) {
+    return data.histogramValues;
+  }
+  const reset = (yield {
+    kind: 'histogram-reset', previous: samples[0]!, current: samples[1]!,
+    useStartTimestamps: options.useStartTimestamps,
+  }) as boolean;
+  return reset ? data.histogramValues.slice(1) : data.histogramValues;
 }
 
 function isHistogramCounterFunction(name: string): boolean {
@@ -98,11 +189,16 @@ function* calculateHistogramCounterSteps(
     return { histogram };
   }
   if (name === 'irate') {
-    const histogram = (yield {
-      kind: 'histogram-counter-increase',
-      samples: data.histogramSamples.slice(-2),
+    const reset = (yield {
+      kind: 'histogram-reset', previous, current: last,
       useStartTimestamps,
-    }) as NativeHistogram | undefined;
+    }) as boolean;
+    const histogram = reset
+      ? { ...last.histogram, counterResetHint: 'gauge' as const }
+      : (yield {
+        kind: 'histogram-difference', previous: previous.histogram,
+        current: last.histogram,
+      }) as NativeHistogram | undefined;
     return { histogram: yield* scaleHistogramSteps(histogram, 1 / ((last.timestamp - previous.timestamp) / 1_000)) };
   }
   if (name === 'delta') {

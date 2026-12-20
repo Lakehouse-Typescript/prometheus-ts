@@ -1,6 +1,10 @@
 import { compareLabelSets, normalizeLabels, type Label } from '../model/labels.js';
 import type { RuleGroup } from './parser.js';
-import { alertStatusState, type AlertStatus, type AlertTemplateMetrics, type RuleAlertIndex, type RuleAlertIndexEntry, type RuleGroupStatus, type RuleStatus } from './manager-types.js';
+import {
+  alertStatusState, type AlertStatus, type AlertTemplateMetrics,
+  type MutableAlert, type RuleAlertIndex, type RuleAlertIndexEntry,
+  type RuleGroupStatus, type RuleStatus,
+} from './manager-types.js';
 import { RuleManagerState } from './manager-state.js';
 import { asRecord, ruleGroupKey, ruleName } from './manager-utils.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
@@ -8,11 +12,26 @@ import { compareUtf8Strings } from '../util/utf8.js';
 import { sortCooperatively } from '../util/sort.js';
 
 export abstract class RuleManagerStatus extends RuleManagerState {
+  private alertStatus(alert: MutableAlert): AlertStatus {
+    const { name, state, labels, annotations } = alert;
+    const { activeAt, firedAt, value } = alert;
+    const base = this.externalUrl.replace(/\/+$/u, '');
+    return {
+      name, state, labels, annotations, activeAt, firedAt, value,
+      evaluationIntervalMs: alert.evaluationIntervalMs,
+      ...(base ? {
+        generatorURL: `${base}/graph?g0.expr=${encodeURIComponent(
+          alert.expression,
+        )}&g0.tab=1`,
+      } : {}),
+    };
+  }
+
   getAlerts(): readonly AlertStatus[] {
     return [...this.alerts.values()]
-      .map(({ name, state, labels, annotations, activeAt, firedAt, value }) => ({
-        status: { name, state, labels, annotations, activeAt, firedAt, value },
-        sortLabels: normalizeLabels(asRecord(labels)),
+      .map((alert) => ({
+        status: this.alertStatus(alert),
+        sortLabels: normalizeLabels(asRecord(alert.labels)),
       }))
       .sort((left, right) => compareUtf8Strings(left.status.name, right.status.name)
         || compareLabelSets(left.sortLabels, right.sortLabels))
@@ -29,10 +48,10 @@ export abstract class RuleManagerStatus extends RuleManagerState {
     const alerts: Array<Readonly<{ status: AlertStatus; sortLabels: readonly Label[] }>> = [];
     for (let index = 0; index < snapshot.length; index += 1) {
       checkCancelled();
-      const { name, state, labels, annotations, activeAt, firedAt, value } = snapshot[index]!;
+      const alert = snapshot[index]!;
       alerts.push({
-        status: { name, state, labels, annotations, activeAt, firedAt, value },
-        sortLabels: normalizeLabels(asRecord(labels)),
+        status: this.alertStatus(alert),
+        sortLabels: normalizeLabels(asRecord(alert.labels)),
       });
       if ((index + 1) % 4_096 === 0) {
         await yieldToEventLoop();

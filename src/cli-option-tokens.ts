@@ -34,6 +34,7 @@ export function parseCliTokens(args: readonly string[]): ParsedCliTokens {
     'query.max-concurrency',
     'query.max-in-flight-samples',
     'rules.max-concurrent-evals',
+    'rules.alert.resend-delay',
     'query.convert-classic-histograms-from',
     'web.search.max-limit',
     'web.max-notifications-subscribers',

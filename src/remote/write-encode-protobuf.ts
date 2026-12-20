@@ -479,9 +479,10 @@ export async function mergeRemoteWriteRequests(
       checkTimeout,
       decompressedBytes[index]!,
     );
-    samples.push(...decoded.samples, ...decoded.histograms);
-    exemplars.push(...decoded.exemplars);
-    metadata.push(...decoded.metadata);
+    appendAll(samples, decoded.samples);
+    appendAll(samples, decoded.histograms);
+    appendAll(exemplars, decoded.exemplars);
+    appendAll(metadata, decoded.metadata);
   }
   const groups = outgoingSeries({ samples, exemplars, metadata });
   const labelCount =

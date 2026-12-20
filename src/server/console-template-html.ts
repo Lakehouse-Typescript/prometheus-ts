@@ -1,7 +1,9 @@
 import {
   advanceCss,
   advanceJs,
+  cssSignature,
   isHtmlSpace,
+  jsSignature,
   newCssState,
   newJsState,
   type CssState,
@@ -48,21 +50,6 @@ export function cloneHtmlState(state: HtmlState): HtmlState {
     js: { ...state.js, templates: state.js.templates.map((frame) => ({ ...frame })) },
     css: { ...state.css },
   };
-}
-
-function jsSignature(state: JsState): string {
-  return JSON.stringify({
-    mode: state.mode,
-    escaped: state.escaped,
-    regexClass: state.regexClass,
-    canStartRegex: state.canStartRegex,
-    word: state.word,
-    templates: state.templates,
-  });
-}
-
-function cssSignature(state: CssState): string {
-  return JSON.stringify(state);
 }
 
 export function htmlSignature(state: HtmlState): string {

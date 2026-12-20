@@ -208,6 +208,8 @@ export class HeadSampleStore implements Iterable<Sample> {
   private readonly seriesIdsByFingerprint = new Map<string, number>();
   private readonly histogramsByIndex = new Map<number, StoredHistogram>();
   private readonly querySampleCache = new Map<number, FloatSample>();
+  private readonly querySampleCacheIndexes: number[] = [];
+  private querySampleCacheCursor = 0;
   private sampleCount = 0;
   private tailLength = 0;
   private sealedBackingBytes = 0;
@@ -358,11 +360,16 @@ export class HeadSampleStore implements Iterable<Sample> {
       return Object.freeze(sample);
     }
     const immutableSample = Object.freeze(sample);
-    if (this.querySampleCache.size >= querySampleCacheLimit) {
-      const oldestIndex = this.querySampleCache.keys().next().value;
-      if (oldestIndex !== undefined) {
-        this.querySampleCache.delete(oldestIndex);
-      }
+    if (this.querySampleCacheIndexes.length < querySampleCacheLimit) {
+      this.querySampleCacheIndexes.push(index);
+    } else {
+      // A ring avoids scanning deleted Map entries during sequential queries.
+      const oldestIndex =
+        this.querySampleCacheIndexes[this.querySampleCacheCursor]!;
+      this.querySampleCache.delete(oldestIndex);
+      this.querySampleCacheIndexes[this.querySampleCacheCursor] = index;
+      this.querySampleCacheCursor =
+        (this.querySampleCacheCursor + 1) % querySampleCacheLimit;
     }
     this.querySampleCache.set(index, immutableSample);
     return immutableSample;

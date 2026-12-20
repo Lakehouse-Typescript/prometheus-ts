@@ -320,7 +320,48 @@ export function canAppendNativeHistogramChunk(
     || (first.startTimestamp !== undefined) !== (next.startTimestamp !== undefined)
     || (previous.stale && !next.stale)) {return false;}
   if (next.stale) {return true;}
-  return !first.stale && sameNativeHistogramLayout(first.histogram, next.histogram);
+  if (first.stale
+    || !sameNativeHistogramLayout(first.histogram, next.histogram)) {
+    return false;
+  }
+  if (next.histogram.counterResetHint === 'gauge') {return true;}
+  return next.histogram.counterResetHint !== 'reset'
+    && !histogramCountsDecreased(previous.histogram, next.histogram);
+}
+
+function integerBucketsDecreased(
+  previous: readonly bigint[], next: readonly bigint[],
+): boolean {
+  if (previous.length !== next.length) {return true;}
+  let previousCount = 0n;
+  let nextCount = 0n;
+  for (let index = 0; index < previous.length; index += 1) {
+    previousCount += previous[index]!;
+    nextCount += next[index]!;
+    if (nextCount < previousCount) {return true;}
+  }
+  return false;
+}
+
+function histogramCountsDecreased(
+  previous: NativeHistogram, next: NativeHistogram,
+): boolean {
+  if (next.count < previous.count || next.zeroCount < previous.zeroCount) {
+    return true;
+  }
+  if (previous.representation === 'integer'
+    && next.representation === 'integer') {
+    return integerBucketsDecreased(previous.negativeDeltas, next.negativeDeltas)
+      || integerBucketsDecreased(previous.positiveDeltas, next.positiveDeltas);
+  }
+  if (previous.representation === 'float' && next.representation === 'float') {
+    const decreased = (before: readonly number[], after: readonly number[]) =>
+      before.length !== after.length
+      || after.some((count, index) => count < before[index]!);
+    return decreased(previous.negativeCounts, next.negativeCounts)
+      || decreased(previous.positiveCounts, next.positiveCounts);
+  }
+  return true;
 }
 
 export function estimateNativeHistogramChunkLayoutBytes(sample: NativeHistogramSample): number {

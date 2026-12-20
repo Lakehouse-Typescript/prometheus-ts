@@ -2,11 +2,41 @@ import type { PromQLCachedRateCallContext } from './engine-runtime.js';
 import type { PromQLVector, PromQLVectorSample } from '../ast.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { cachedCounterExtrapolationFactor, evaluateAlignedCachedRateAggregate } from './engine-cached-rate-aligned-aggregate.js';
-import { annotateCounterRangeMetricName, type PromQLQueryContext, type CachedRateRangeCall, type CachedRateRangeSeries,  } from './engine-query-cost.js';
+import {
+  annotateCounterRangeMetricName,
+  type PromQLQueryContext,
+  type CachedRateRangeCall,
+  type CachedRateRangeSeries,
+  type CachedRateAlignedWindow,
+} from './engine-query-cost.js';
+import {
+  advanceAlignedRateWindow,
+} from './engine-cached-rate-range-bounds-utils.js';
 import { markCachedAggregateVector } from './engine-cached-aggregate.js';
 import { incrementCompensatedSum } from './engine-statistics.js';
 import { withDropMetricNameMarker } from './engine-query-context.js';
 import { vector } from './engine-label-matching.js';
+import { rangePosition } from '../expression-position.js';
+import {
+  annotateStartTimeOverlap, hasOverlapInWindow,
+} from './engine-start-time-annotations.js';
+
+function annotateCachedStartTimeOverlap(
+  cache: CachedRateRangeCall,
+  series: CachedRateRangeSeries,
+  context: PromQLQueryContext,
+): void {
+  if (!context.useStartTimestamps
+    || (cache.name !== 'rate' && cache.name !== 'increase')
+    || !series.overlapIndexes?.length) {return;}
+  if (hasOverlapInWindow(
+    series.overlapIndexes, series.startIndex, series.endIndex,
+  )) {
+    annotateStartTimeOverlap(
+      context, series.labels, rangePosition(cache.expression),
+    );
+  }
+}
 
 export class PromQLCachedRateCallService {
   constructor(private readonly runtime: PromQLCachedRateCallContext) {}
@@ -36,6 +66,7 @@ export class PromQLCachedRateCallService {
     );
   }
   if (sampleCount === 0) {return 0;}
+  annotateCachedStartTimeOverlap(cache, series, context);
   if (cache.name === 'resets') {
     const value = series.resetEndIndex - series.resetStartIndex;
     this.runtime.cachedRateHelpers.appendCachedRateSample(cache, series, seriesIndex, timestamp, value, samples, activeGroupIndexes);
@@ -79,8 +110,11 @@ evaluateCachedRateSeriesFast(
   context: PromQLQueryContext,
   samples: PromQLVectorSample[],
   activeGroupIndexes: number[],
+  alignedWindow?: CachedRateAlignedWindow,
 ): number {
-  const sampleCount = this.advanceCachedRateSeries(series, rangeStart, rangeEnd);
+  const sampleCount = this.advanceCachedRateSeries(
+    series, rangeStart, rangeEnd, alignedWindow,
+  );
   if (sampleCount > 0) {
     const uniqueStartIndex = Math.max(series.startIndex, series.highestReadEndIndex);
     const uniqueSampleCount = Math.max(0, series.endIndex - uniqueStartIndex);
@@ -93,6 +127,7 @@ evaluateCachedRateSeriesFast(
     );
   }
   if (sampleCount === 0) {return 0;}
+  annotateCachedStartTimeOverlap(cache, series, context);
   if (cache.name === 'resets') {
     this.runtime.cachedRateHelpers.appendCachedRateSample(
       cache,
@@ -140,11 +175,27 @@ evaluateCachedRateSeriesFast(
   return sampleCount;
 }
 
-advanceCachedRateSeries(series: CachedRateRangeSeries, rangeStart: number, rangeEnd: number): number {
-  while (series.endIndex < series.samples.length
-    && series.samples[series.endIndex]!.timestamp <= rangeEnd) {series.endIndex += 1;}
-  while (series.startIndex < series.endIndex
-    && series.samples[series.startIndex]!.timestamp <= rangeStart) {series.startIndex += 1;}
+advanceCachedRateSeries(
+  series: CachedRateRangeSeries, rangeStart: number, rangeEnd: number,
+  alignedWindow?: CachedRateAlignedWindow,
+): number {
+  if (alignedWindow) {
+    if (series.endIndex > alignedWindow.endIndex) {series.resetEndIndex = 0;}
+    if (series.startIndex > alignedWindow.startIndex) {
+      series.resetStartIndex = 0;
+    }
+    series.startIndex = alignedWindow.startIndex;
+    series.endIndex = alignedWindow.endIndex;
+  } else {
+    while (series.endIndex < series.samples.length
+      && series.samples[series.endIndex]!.timestamp <= rangeEnd) {
+      series.endIndex += 1;
+    }
+    while (series.startIndex < series.endIndex
+      && series.samples[series.startIndex]!.timestamp <= rangeStart) {
+      series.startIndex += 1;
+    }
+  }
   if (series.resetIndexes.length > 0) {
     while (series.resetStartIndex < series.resetIndexes.length
       && series.resetIndexes[series.resetStartIndex]! <= series.startIndex) {series.resetStartIndex += 1;}
@@ -160,13 +211,16 @@ evaluateCachedRateSeriesValueFast(
   rangeStart: number,
   rangeEnd: number,
   context: PromQLQueryContext,
+  alignedWindow?: CachedRateAlignedWindow,
 ): number | undefined {
   const sampleCount = this.advanceCachedRateSeries(
     series,
     rangeStart,
     rangeEnd,
+    alignedWindow,
   );
   if (sampleCount === 0) {return undefined;}
+  annotateCachedStartTimeOverlap(cache, series, context);
   if (cache.name === 'resets') {
     return series.resetEndIndex - series.resetStartIndex;
   }
@@ -417,6 +471,9 @@ evaluateAlignedCachedRateAggregate(
     const rangeStart = rangeEnd - cache.rangeMs;
     const alignedAggregate = this.evaluateAlignedCachedRateAggregate(cache, timestamp, rangeStart, rangeEnd, context);
     if (alignedAggregate !== undefined) {return alignedAggregate;}
+  const alignedWindow = cache.alignedWindow
+    ? advanceAlignedRateWindow(cache.alignedWindow, rangeStart, rangeEnd)
+    : undefined;
   if (cache.name === 'irate' && cache.aggregate && !context.rangeEvaluation?.costTracker) {
     return yield* this.evaluateGroupedCachedIrateSteps(cache, timestamp, rangeStart, rangeEnd, context);
   }
@@ -445,6 +502,7 @@ evaluateAlignedCachedRateAggregate(
           context,
           samples,
           activeGroupIndexes,
+          alignedWindow,
         )
         : yield* this.evaluateCachedRateSeries(
           cache,

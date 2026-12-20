@@ -7,6 +7,7 @@ import {
   type LabelMatcher,
 } from '../../../model/labels.js';
 import {
+  isNativeHistogramSample,
   sampleReadUnits,
   samplesEqual,
   type Sample,
@@ -32,7 +33,7 @@ export type PreparedQueryState = {
   selectors: readonly PrometheusBlockSelector[];
   deletionsSnapshot: DeletionRecord[];
   preparedByFingerprint: Map<string, MutableSeries>;
-  seriesNeedingNormalization: WeakSet<MutableSeries>;
+  seriesNeedingNormalization: Set<MutableSeries>;
   preparedSeriesByMatcherKey: Map<string, readonly MutableSeries[]>;
   preparedSeriesAreLabelOrdered: boolean;
   instantSampleCursors: WeakMap<
@@ -43,6 +44,7 @@ export type PreparedQueryState = {
   pendingPreparationReservationUnits: number;
   processedSamples: number;
   processedSeries: number;
+  hasNativeHistograms: boolean;
 };
 
 type BlockSnapshot = Readonly<{
@@ -79,7 +81,7 @@ export class DatabaseQueryPreparationStateService {
       selectors: preparedSelectors,
       deletionsSnapshot: this.runtime.state.deletions,
       preparedByFingerprint: new Map(),
-      seriesNeedingNormalization: new WeakSet(),
+      seriesNeedingNormalization: new Set(),
       preparedSeriesByMatcherKey: new Map(),
       preparedSeriesAreLabelOrdered: false,
       instantSampleCursors: new WeakMap(),
@@ -87,6 +89,7 @@ export class DatabaseQueryPreparationStateService {
       pendingPreparationReservationUnits: 0,
       processedSamples: 0,
       processedSeries: 0,
+      hasNativeHistograms: false,
     };
   }
 
@@ -133,12 +136,11 @@ export class DatabaseQueryPreparationStateService {
         series,
         maxTime,
       );
-      const exact = this.runtime.headState.headSeriesSampleAt(
+      const exactTimestamp = this.runtime.headState.headSeriesTimestampAt(
         series,
         position,
-        false,
       );
-      const latest = exact?.timestamp === maxTime ? position : position - 1;
+      const latest = exactTimestamp === maxTime ? position : position - 1;
       if (latest < first || latest >= count) {
         return;
       }
@@ -276,6 +278,9 @@ export class DatabaseQueryPreparationStateService {
   }
 
   recordPreparedSample(state: PreparedQueryState, sample: Sample): void {
+    if (isNativeHistogramSample(sample)) {
+      state.hasNativeHistograms = true;
+    }
     const { context } = state;
     if (!context.onPreparedSampleUnits) {
       context.onSamplePrepared?.(sample);
@@ -482,15 +487,14 @@ export class DatabaseQueryPreparationStateService {
   }
 
   async normalizePreparedSeries(state: PreparedQueryState): Promise<void> {
-    for (const series of state.preparedByFingerprint.values()) {
+    let normalized = 0;
+    for (const series of state.seriesNeedingNormalization) {
       state.context.checkTimeout();
-      state.processedSeries += 1;
-      if (state.processedSeries % 4_096 === 0) {
+      await this.normalizeSeries(state, series);
+      normalized += 1;
+      if (normalized % 4_096 === 0) {
         await yieldToEventLoop();
         state.context.checkTimeout();
-      }
-      if (state.seriesNeedingNormalization.has(series)) {
-        await this.normalizeSeries(state, series);
       }
     }
   }
@@ -527,6 +531,7 @@ export class DatabaseQueryPreparationStateService {
 
   async indexPreparedSeriesByMatcher(state: PreparedQueryState): Promise<void> {
     const matcherSets = this.matcherSetsForPreparedSelectors(state.selectors);
+    const singleMatcherSet = matcherSets.size === 1;
     let scannedSeries = 0;
     for (const [key, matchers] of matcherSets) {
       if (state.preparedSeriesByMatcherKey.has(key)) {
@@ -538,7 +543,8 @@ export class DatabaseQueryPreparationStateService {
         if (scannedSeries % 1_024 === 0) {
           state.context.checkTimeout();
         }
-        if (matchesLabels(series.labels, matchers)) {
+        // All prepared series already matched the only selector's matchers.
+        if (singleMatcherSet || matchesLabels(series.labels, matchers)) {
           matching.push(series);
         }
         if (scannedSeries % 4_096 === 0) {
@@ -547,7 +553,6 @@ export class DatabaseQueryPreparationStateService {
         }
       }
       state.context.checkTimeout();
-      await yieldToEventLoop();
       if (!state.preparedSeriesAreLabelOrdered) {
         await sortCooperatively(
           matching,

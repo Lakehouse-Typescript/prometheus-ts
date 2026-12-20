@@ -8,6 +8,11 @@ export const NO_RECORDED_VALUE_MASK = 1;
 
 const uint64Max = (1n << 64n) - 1n;
 
+export type OtlpResourceLabels = Readonly<{
+  promoted: ReadonlyMap<string, string>;
+  identifying: ReadonlyMap<string, string>;
+}>;
+
 export function attributeValue(value: unknown): string {
   if (typeof value === 'string') {return value;}
   if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'bigint') {return String(value);}
@@ -43,16 +48,31 @@ export function startTimestampMilliseconds(nanoseconds: bigint): number | undefi
 
 export function pointLabels(
   metric: string,
-  resourceLabels: ReadonlyMap<string, string>,
+  resourceLabels: OtlpResourceLabels,
   scopeLabels: ReadonlyMap<string, string>,
   pointAttributes: readonly OtlpAttribute[],
   config: OtlpConfig,
   additions: readonly Label[] = [],
 ): readonly Label[] {
-  const labels = new Map<string, string>([['__name__', metric]]);
-  for (const [name, value] of resourceLabels) {labels.set(name, value);}
+  const labels = new Map<string, string>();
+  // Sort before joining attributes whose names collide after sanitization.
+  const attributes = [...pointAttributes].sort((left, right) => {
+    if (left.key < right.key) {return -1;}
+    return Number(left.key > right.key);
+  });
+  for (const attribute of attributes) {
+    const name = labelName(attribute.key, config);
+    const value = attributeValue(attribute.value);
+    const previous = labels.get(name);
+    labels.set(name, previous ? `${previous};${value}` : value);
+  }
+  for (const [name, value] of resourceLabels.promoted) {
+    if (!labels.get(name)) {labels.set(name, value);}
+  }
+  for (const [name, value] of resourceLabels.identifying) {
+    labels.set(name, value);
+  }
   for (const [name, value] of scopeLabels) {labels.set(name, value);}
-  for (const attribute of pointAttributes) {labels.set(labelName(attribute.key, config), attributeValue(attribute.value));}
   for (const addition of additions) {labels.set(addition.name, addition.value);}
   labels.set('__name__', metric);
   return normalizeLabels([...labels].map(([name, value]) => ({ name, value })));

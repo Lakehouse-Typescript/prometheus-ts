@@ -1,7 +1,43 @@
 import { type NativeHistogramBucket, type NativeHistogramInput, type NativeHistogram, createNativeHistogram, CUSTOM_BUCKET_SCHEMA, expandSpanIndices, createPromQLNativeHistogram, type HistogramSpan } from './histogram-types.js';
 import { nativeHistogramBuckets, nativeHistogramBucketsAsync } from './histogram-buckets.js';
 import { histogramCheckpoint, createNativeHistogramAsync, createPromQLNativeHistogramAsync } from './histogram-async.js';
-import { integerBucketCounts } from './histogram-resolution.js';
+import {
+  bucketSpansFromIndices, integerBucketCounts,
+} from './histogram-resolution.js';
+
+type TrimmedBucketLayout = Readonly<{
+  spans: readonly HistogramSpan[]; counts: readonly number[];
+}>;
+
+function compactTrimmedBuckets(
+  spans: readonly HistogramSpan[], counts: readonly number[], compact: boolean,
+): TrimmedBucketLayout {
+  if (!compact) {return { spans, counts };}
+  const indices = expandSpanIndices(spans);
+  const retained = indices.filter((_, index) => counts[index] !== 0);
+  return {
+    spans: bucketSpansFromIndices(retained),
+    counts: counts.filter((count) => count !== 0),
+  };
+}
+
+async function compactTrimmedBucketsAsync(
+  spans: readonly HistogramSpan[], counts: readonly number[], compact: boolean,
+  checkTimeout?: () => void,
+): Promise<TrimmedBucketLayout> {
+  if (!compact) {return { spans, counts };}
+  const indices = await expandSpanIndicesAsync(spans, checkTimeout);
+  const retained: number[] = [];
+  const retainedCounts: number[] = [];
+  for (let index = 0; index < indices.length; index += 1) {
+    if (counts[index] !== 0) {
+      retained.push(indices[index]!);
+      retainedCounts.push(counts[index]!);
+    }
+    if ((index + 1) % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
+  }
+  return { spans: bucketSpansFromIndices(retained), counts: retainedCounts };
+}
 
 export function histogramCountAsNumber(count: bigint | number): number {
   return typeof count === 'bigint' ? Number(count) : count;
@@ -131,10 +167,10 @@ export function trimNativeHistogram(
     if (bucket.side === 'zero') {continue;}
     const originalCount = histogramCountAsNumber(bucket.count);
     const positive = bucket.side === 'positive' || bucket.side === 'custom';
-    if (originalCount > 0) {
+    if (originalCount !== 0) {
       if (bucket.side === 'negative') {hasNegative = true;}
       else {hasPositive = true;}
-    }
+    } else {continue;}
     const trimmed = trimHistogramBucket(bucket, threshold, trimUpper, positive, custom);
     if (bucket.side === 'negative') {negativeCountsByIndex.set(bucket.index, trimmed.count);}
     else {positiveCountsByIndex.set(bucket.index, trimmed.count);}
@@ -157,8 +193,16 @@ export function trimNativeHistogram(
 
   const negativeCounts = custom
     ? []
-    : expandSpanIndices(histogram.negativeSpans).map((index) => negativeCountsByIndex.get(index)!);
-  const positiveCounts = expandSpanIndices(histogram.positiveSpans).map((index) => positiveCountsByIndex.get(index)!);
+    : expandSpanIndices(histogram.negativeSpans).map((index) =>
+      negativeCountsByIndex.get(index) ?? 0);
+  const positiveCounts = expandSpanIndices(histogram.positiveSpans)
+    .map((index) => positiveCountsByIndex.get(index) ?? 0);
+  const negative = compactTrimmedBuckets(
+    histogram.negativeSpans, negativeCounts, trimmedBuckets,
+  );
+  const positive = compactTrimmedBuckets(
+    histogram.positiveSpans, positiveCounts, trimmedBuckets,
+  );
   return createPromQLNativeHistogram({
     representation: 'float',
     schema: histogram.schema,
@@ -166,12 +210,12 @@ export function trimNativeHistogram(
     sum: trimmedBuckets ? updatedSum : histogram.sum,
     zeroCount,
     zeroThreshold: histogram.zeroThreshold,
-    negativeSpans: histogram.negativeSpans,
-    positiveSpans: histogram.positiveSpans,
+    negativeSpans: negative.spans,
+    positiveSpans: positive.spans,
     customValues: histogram.customValues,
     counterResetHint: histogram.counterResetHint,
-    negativeCounts,
-    positiveCounts,
+    negativeCounts: negative.counts,
+    positiveCounts: positive.counts,
   });
 }
 
@@ -215,25 +259,24 @@ export async function trimNativeHistogramAsync(
   let zeroBucket: NativeHistogramBucket | undefined;
 
   for (let index = 0; index < buckets.length; index += 1) {
+    if ((index + 1) % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
     const bucket = buckets[index]!;
     if (bucket.side === 'zero') {
       zeroBucket = bucket;
-      if ((index + 1) % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
       continue;
     }
     const originalCount = histogramCountAsNumber(bucket.count);
     const positive = bucket.side === 'positive' || bucket.side === 'custom';
-    if (originalCount > 0) {
+    if (originalCount !== 0) {
       if (bucket.side === 'negative') {hasNegative = true;}
       else {hasPositive = true;}
-    }
+    } else {continue;}
     const trimmed = trimHistogramBucket(bucket, threshold, trimUpper, positive, custom);
     if (bucket.side === 'negative') {negativeCountsByIndex.set(bucket.index, trimmed.count);}
     else {positiveCountsByIndex.set(bucket.index, trimmed.count);}
     updatedCount += trimmed.count;
     updatedSum += trimmed.midpoint * trimmed.count;
     if (trimmed.count !== originalCount) {trimmedBuckets = true;}
-    if ((index + 1) % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
   }
 
   if (!custom) {
@@ -253,13 +296,19 @@ export async function trimNativeHistogramAsync(
   const negativeCounts: number[] = [];
   const positiveCounts: number[] = [];
   for (const index of negativeIndices) {
-    negativeCounts.push(negativeCountsByIndex.get(index)!);
+    negativeCounts.push(negativeCountsByIndex.get(index) ?? 0);
     if (negativeCounts.length % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
   }
   for (const index of positiveIndices) {
-    positiveCounts.push(positiveCountsByIndex.get(index)!);
+    positiveCounts.push(positiveCountsByIndex.get(index) ?? 0);
     if (positiveCounts.length % 1_024 === 0) {await histogramCheckpoint(checkTimeout);}
   }
+  const negative = await compactTrimmedBucketsAsync(
+    histogram.negativeSpans, negativeCounts, trimmedBuckets, checkTimeout,
+  );
+  const positive = await compactTrimmedBucketsAsync(
+    histogram.positiveSpans, positiveCounts, trimmedBuckets, checkTimeout,
+  );
   return createPromQLNativeHistogramAsync({
     representation: 'float',
     schema: histogram.schema,
@@ -267,12 +316,12 @@ export async function trimNativeHistogramAsync(
     sum: trimmedBuckets ? updatedSum : histogram.sum,
     zeroCount,
     zeroThreshold: histogram.zeroThreshold,
-    negativeSpans: histogram.negativeSpans,
-    positiveSpans: histogram.positiveSpans,
+    negativeSpans: negative.spans,
+    positiveSpans: positive.spans,
     customValues: histogram.customValues,
     counterResetHint: histogram.counterResetHint,
-    negativeCounts,
-    positiveCounts,
+    negativeCounts: negative.counts,
+    positiveCounts: positive.counts,
   }, checkTimeout);
 }
 

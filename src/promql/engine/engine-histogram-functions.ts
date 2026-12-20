@@ -1,5 +1,8 @@
 import { nativeHistogramBuckets, nativeHistogramBucketsAsync, type NativeHistogram, type NativeHistogramBucket } from '../../model/histogram.js';
-import { histogramCountAsNumber, yieldPromQLHistogramWork } from './engine-statistics.js';
+import {
+  compensatedSumValue, histogramCountAsNumber, incrementCompensatedSum,
+  yieldPromQLHistogramWork, type CompensatedSum,
+} from './engine-statistics.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 
 type QuantileSelection = Readonly<{
@@ -337,7 +340,7 @@ export function classicHistogramFraction(
   }
   if (buckets.length === 0 || buckets.at(-1)?.upperBound !== Infinity) {return Number.NaN;}
   const total = buckets.at(-1)!.count;
-  if (total === 0 || Number.isNaN(total)) {return Number.NaN;}
+  if (total === 0) {return Number.NaN;}
   if (lower >= upper) {return 0;}
 
   const cumulativeAt = (value: number): number => {
@@ -348,6 +351,7 @@ export function classicHistogramFraction(
     const previous = buckets[bucketIndex - 1];
     if (!previous) {
       if (bucket.upperBound <= 0) {return bucket.count;}
+      if (value <= 0) {return 0;}
       const fraction = value / bucket.upperBound;
       return bucket.count * fraction;
     }
@@ -359,31 +363,30 @@ export function classicHistogramFraction(
   return (cumulativeAt(upper) - cumulativeAt(lower)) / total;
 }
 
+function addHistogramVarianceBucket(
+  variance: CompensatedSum, bucket: NativeHistogramBucket, average: number,
+): void {
+  const population = histogramCountAsNumber(bucket.count);
+  if (population === 0) {return;}
+  let center: number;
+  if (bucket.side === 'custom') {center = (bucket.upper + bucket.lower) / 2;}
+  else if (bucket.side === 'zero') {center = 0;}
+  else {
+    center = Math.sqrt(bucket.upper * bucket.lower);
+    if (bucket.upper < 0) {center = -center;}
+  }
+  const delta = center - average;
+  incrementCompensatedSum(variance, population * delta * delta);
+}
+
 export function nativeHistogramStdvar(histogram: NativeHistogram): number {
-  const buckets = nativeHistogramBuckets(histogram);
   const count = histogramCountAsNumber(histogram.count);
   const average = histogram.sum / count;
-  let variance = 0;
-  let correction = 0;
-
-  for (const bucket of buckets) {
-    const population = histogramCountAsNumber(bucket.count);
-    if (population === 0) {continue;}
-    let center: number;
-    if (bucket.side === 'custom') {center = (bucket.upper + bucket.lower) / 2;}
-    else if (bucket.side === 'zero') {center = 0;}
-    else {
-      center = Math.sqrt(bucket.upper * bucket.lower);
-      if (bucket.upper < 0) {center = -center;}
-    }
-    const term = population * (center - average) ** 2;
-    const adjusted = term - correction;
-    const next = variance + adjusted;
-    correction = (next - variance) - adjusted;
-    variance = next;
+  const variance = { value: 0, correction: 0 };
+  for (const bucket of nativeHistogramBuckets(histogram)) {
+    addHistogramVarianceBucket(variance, bucket, average);
   }
-
-  return (variance + correction) / count;
+  return compensatedSumValue(variance) / count;
 }
 
 export async function nativeHistogramStdvarCooperatively(
@@ -393,28 +396,12 @@ export async function nativeHistogramStdvarCooperatively(
   const buckets = await nativeHistogramBucketsAsync(histogram, context.checkTimeout);
   const count = histogramCountAsNumber(histogram.count);
   const average = histogram.sum / count;
-  let variance = 0;
-  let correction = 0;
+  const variance = { value: 0, correction: 0 };
 
   for (let index = 0; index < buckets.length; index += 1) {
-    const bucket = buckets[index]!;
-    const population = histogramCountAsNumber(bucket.count);
-    if (population !== 0) {
-      let center: number;
-      if (bucket.side === 'custom') {center = (bucket.upper + bucket.lower) / 2;}
-      else if (bucket.side === 'zero') {center = 0;}
-      else {
-        center = Math.sqrt(bucket.upper * bucket.lower);
-        if (bucket.upper < 0) {center = -center;}
-      }
-      const term = population * (center - average) ** 2;
-      const adjusted = term - correction;
-      const next = variance + adjusted;
-      correction = (next - variance) - adjusted;
-      variance = next;
-    }
+    addHistogramVarianceBucket(variance, buckets[index]!, average);
     await yieldPromQLHistogramWork(context, index + 1);
   }
 
-  return (variance + correction) / count;
+  return compensatedSumValue(variance) / count;
 }

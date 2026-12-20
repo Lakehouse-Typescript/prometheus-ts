@@ -412,6 +412,39 @@ export class RemoteWriteQueue extends RemoteWriteQueueCompaction {
     }
   }
 
+  private async acknowledgeWithRetry(
+    requests: readonly QueuedRequest[],
+    sent: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let backoff = this.config.queueConfig.minBackoffMs;
+    let failures = 0;
+    for (;;) {
+      try {
+        await this.acknowledgeBatch(requests, sent);
+        return;
+      } catch (error) {
+        if (!this.running || signal.aborted) {
+          return;
+        }
+        failures += 1;
+        if (failures <= 3 || failures % 100 === 0) {
+          log(
+            'error',
+            `Remote write queue for ${displayTarget(this.config)} ` +
+              'could not acknowledge a processed request: ' +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        }
+        await waitForRetry(backoff, signal);
+        if (!this.running || signal.aborted) {
+          return;
+        }
+        backoff = Math.min(this.config.queueConfig.maxBackoffMs, backoff * 2);
+      }
+    }
+  }
+
   private async trySendQueued(
     queued: QueuedRequest,
     signal: AbortSignal,
@@ -435,7 +468,7 @@ export class RemoteWriteQueue extends RemoteWriteQueueCompaction {
               `${result.droppedExemplars} exemplars not written`,
           );
         }
-        await this.acknowledgeBatch(acknowledgedRequests, true);
+        await this.acknowledgeWithRetry(acknowledgedRequests, true, signal);
         return undefined;
       }
       if (result.permanent) {
@@ -445,7 +478,7 @@ export class RemoteWriteQueue extends RemoteWriteQueueCompaction {
           `Remote write to ${displayTarget(this.config)} dropped a request: ` +
             result.error.message,
         );
-        await this.acknowledgeBatch(acknowledgedRequests);
+        await this.acknowledgeWithRetry(acknowledgedRequests, false, signal);
         return undefined;
       }
       this.retriedRequests += 1;

@@ -23,12 +23,7 @@ export type DecodedRemoteWriteV2 = Readonly<{
   exemplarsWritten: number;
 }>;
 
-export class RemoteWriteUnsupportedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RemoteWriteUnsupportedError';
-  }
-}
+export { RemoteWriteUnsupportedError } from '../error-definitions.js';
 
 export type RawSample = Readonly<{
   timestamp: number;

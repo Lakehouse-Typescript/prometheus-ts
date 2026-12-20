@@ -46,9 +46,10 @@ export type RuntimeMetricData = Readonly<{
   templateMetrics: Readonly<{ expansions: number; failures: number }>;
   queryCostMetrics: ReturnType<PromQLQueryEngine['getQueryCostMetrics']> | undefined;
   querySamplesMetrics: ReturnType<PromQLQueryEngine['getQueryCostMetrics']>['querySamples'] | undefined;
-  scrapeMetrics: ReturnType<ScrapeManager['getMetrics']>;
+  scrapeMetrics: ReturnType<ScrapeManager['getMetrics']> | undefined;
   notificationMetrics: ReturnType<AlertmanagerNotifier['getMetrics']> | undefined;
-  statusNotificationMetrics: ReturnType<StatusNotifications['getMetrics']>;
+  statusNotificationMetrics:
+    ReturnType<StatusNotifications['getMetrics']> | undefined;
   remoteWriteMetrics: ReturnType<RemoteWriteManager['getMetrics']> | undefined;
   remoteReadMetrics: ReturnType<RemoteReadManager['getMetrics']> | undefined;
   otlpMetrics: ReturnType<OtlpMetricsReceiver['getMetrics']> | undefined;
@@ -179,11 +180,11 @@ export async function renderRuntimeMetrics(
   const remoteWriteMetrics = remoteWriteManager?.getMetrics();
   const remoteReadMetrics = remoteReadManager?.getMetrics();
   const otlpMetrics = otlpReceiver?.getMetrics();
-  const scrapeMetrics = scrapeManager!.getMetrics();
+  const scrapeMetrics = scrapeManager?.getMetrics();
   const queryCostMetrics = queryEngine?.enableQueryCost ? queryEngine.getQueryCostMetrics() : undefined;
   const queryPreparationMetrics = queryEngine?.getQueryPreparationMetrics();
   const querySamplesMetrics = queryEngine?.enablePerStepStats ? queryEngine.getQueryCostMetrics().querySamples : undefined;
-  const statusNotificationMetrics = statusNotifications!.getMetrics();
+  const statusNotificationMetrics = statusNotifications?.getMetrics();
   const queryLog = queryLogMetrics?.();
   const templateMetrics = ruleManager?.getTemplateMetrics() ?? { expansions: 0, failures: 0 };
   const processCpuUsage = process.cpuUsage();

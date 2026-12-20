@@ -7,6 +7,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { getPromQLFunctionDefinition } from '../functions.js';
 import { isCachedSimpleRangeFunctionName, type PromQLQueryContext, type CachedRateRangeSeries, type CachedRateAggregatePlan, type CachedRateAggregateGroup, type CachedSimpleRangeCall, type CachedRangeSelectorSeries, type CachedSimpleRangeAggregatePlan, type CachedSimpleRangeAggregateGroup, type CachedSimpleRangeFunctionName } from './engine-query-cost.js';
 import { floatSampleHasCounterReset } from './engine-histogram-counter.js';
+import { hasStartTimeOverlap } from './engine-start-time-annotations.js';
 import { removeMetricName } from './engine-label-matching.js';
 import { aggregateLabels } from './engine-statistics.js';
 import { createAlignedSimpleRangeAggregatePlan } from './engine-cached-range-series.js';
@@ -52,6 +53,7 @@ createCachedRateRangeSeries(
     context: PromQLQueryContext,
   ): CachedRateRangeSeries | undefined {
     const resetIndexes: number[] = [];
+    const overlapIndexes: number[] = [];
     const useStartTimestamps = context.useStartTimestamps;
     let previous: FloatSample | undefined;
     let minimumValue = Infinity;
@@ -64,6 +66,10 @@ createCachedRateRangeSeries(
       if (isNativeHistogramSample(sample) || !Number.isFinite(sample.value)) {return undefined;}
       if (previous && sample.timestamp <= previous.timestamp) {return undefined;}
       const floatSample = sample as FloatSample;
+      if (previous && useStartTimestamps
+        && hasStartTimeOverlap(previous, floatSample)) {
+        overlapIndexes.push(index);
+      }
       minimumValue = Math.min(minimumValue, floatSample.value);
       if (previous) {maximumIncrease = Math.max(maximumIncrease, floatSample.value - previous.value);}
       if (previous && (useStartTimestamps
@@ -81,6 +87,7 @@ createCachedRateRangeSeries(
         : removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels),
       samples: samples as readonly FloatSample[],
       resetIndexes,
+      overlapIndexes,
       startIndex: 0,
       endIndex: 0,
       resetStartIndex: 0,
@@ -97,6 +104,7 @@ async createCachedRateRangeSeriesCooperatively(
     context: PromQLQueryContext,
   ): Promise<CachedRateRangeSeries | null | undefined> {
     const resetIndexes: number[] = [];
+    const overlapIndexes: number[] = [];
     const useStartTimestamps = context.useStartTimestamps;
     let samplesWithoutStale: FloatSample[] | undefined;
     let previous: FloatSample | undefined;
@@ -120,6 +128,10 @@ async createCachedRateRangeSeriesCooperatively(
       minimumValue = Math.min(minimumValue, floatSample.value);
       if (previous) {maximumIncrease = Math.max(maximumIncrease, floatSample.value - previous.value);}
       const sampleIndex = samplesWithoutStale?.length ?? index;
+      if (previous && useStartTimestamps
+        && hasStartTimeOverlap(previous, floatSample)) {
+        overlapIndexes.push(sampleIndex);
+      }
       if (previous && (useStartTimestamps
         ? floatSampleHasCounterReset(previous, floatSample, true)
         : floatSample.value < previous.value)) {
@@ -137,6 +149,7 @@ async createCachedRateRangeSeriesCooperatively(
         : removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels),
       samples: samplesWithoutStale ?? samples as readonly FloatSample[],
       resetIndexes,
+      overlapIndexes,
       startIndex: 0,
       endIndex: 0,
       resetStartIndex: 0,

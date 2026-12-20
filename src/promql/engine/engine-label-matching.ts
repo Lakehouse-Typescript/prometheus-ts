@@ -210,11 +210,24 @@ export function labelsForAbsent(expression: Expression | undefined, dropTypeAndU
     ? absentLabelsBySelector.get(expression)?.get(dropTypeAndUnitLabels)
     : undefined;
   if (cached) {return cached;}
-  const labels = normalizeLabels(expression.matchers
-    .filter((matcher) => matcher.name !== '__name__'
-      && (!dropTypeAndUnitLabels || (matcher.name !== '__type__' && matcher.name !== '__unit__'))
-      && matcher.operator === '=')
-    .map(({ name, value }) => ({ name, value })));
+  const seen = new Set<string>();
+  const exact = new Map<string, string>();
+  for (const { name, operator, value } of expression.matchers) {
+    if (name === '__name__'
+      || (dropTypeAndUnitLabels
+        && (name === '__type__' || name === '__unit__'))) {
+      continue;
+    }
+    if (operator === '=' && !seen.has(name)) {
+      seen.add(name);
+      exact.set(name, value);
+    } else {
+      exact.delete(name);
+    }
+  }
+  const labels = normalizeLabels(
+    [...exact].map(([name, value]) => ({ name, value })),
+  );
   if (cacheable) {
     const cachedByFeature =
       absentLabelsBySelector.get(expression) ??
@@ -289,7 +302,8 @@ export function resultLabels(
   const includeFrom = groupRight ? left.labels : right.labels;
   const includeNames = matching?.include ?? [];
   const comparison = isComparison(operator);
-  const preserveName = comparison && !useBool
+  const trimming = operator === '</' || operator === '>/';
+  const preserveName = (comparison || trimming) && !useBool
     && (matching?.mode !== 'on' || matching?.cardinality !== undefined);
   const labels = new Map((preserveName || delayedNameRemoval ? base : removeMetricName(base, dropTypeAndUnitLabels))
     .map(({ name, value }) => [name, value]));

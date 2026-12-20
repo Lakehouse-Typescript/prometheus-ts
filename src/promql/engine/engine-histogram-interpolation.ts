@@ -135,7 +135,7 @@ export function interpolateNativeHistogramAt(
 
 type FloatBoundary = Readonly<{ value: number; startTimestamp: number }>;
 
-function computeLeftFloatBoundary(
+export function computeLeftFloatBoundary(
   samples: readonly FloatSample[],
   firstIndex: number,
   rangeStart: number,
@@ -185,7 +185,7 @@ function computeLeftFloatBoundary(
   return { value, startTimestamp };
 }
 
-function computeRightFloatBoundary(
+export function computeRightFloatBoundary(
   samples: readonly FloatSample[],
   lastIndex: number,
   rangeEnd: number,
@@ -197,6 +197,7 @@ function computeRightFloatBoundary(
   let startTimestamp = last.startTimestamp ?? 0;
   if (last.timestamp <= rangeEnd) {return { value, startTimestamp };}
   if (lastIndex === 0) {
+    if (!isCounter) {return { value, startTimestamp };}
     value = interpolateFloatPoints({ timestamp: startTimestamp, value: 0 }, last, rangeEnd, isCounter);
     return { value, startTimestamp };
   }
@@ -338,44 +339,48 @@ export function* extendedHistogramRangeValueSteps(
   let left = first.histogram;
   if (modifier === 'smoothed' && first.timestamp < rangeStart) {
     const next = samples[firstIndex + 1]!;
-    left = (yield {
+    const interpolated = (yield {
       kind: 'histogram-interpolate',
       left: first,
       right: next,
       fraction: (rangeStart - first.timestamp) / (next.timestamp - first.timestamp),
       isCounter,
       useStartTimestamps,
-    }) as NativeHistogram | undefined ?? left;
+    }) as NativeHistogram | undefined;
+    if (!interpolated) {return undefined;}
+    left = interpolated;
   }
   let right = last.histogram;
   if (modifier === 'smoothed' && last.timestamp > rangeEnd && lastIndex > 0) {
     const previous = samples[lastIndex - 1]!;
-    right = (yield {
+    const interpolated = (yield {
       kind: 'histogram-interpolate',
       left: previous,
       right: last,
       fraction: (rangeEnd - previous.timestamp) / (last.timestamp - previous.timestamp),
       isCounter,
       useStartTimestamps,
-    }) as NativeHistogram | undefined ?? right;
+    }) as NativeHistogram | undefined;
+    if (!interpolated) {return undefined;}
+    right = interpolated;
   }
 
+  let increase = (yield {
+    kind: 'histogram-difference', previous: left, current: right,
+  }) as NativeHistogram | undefined;
+  if (!increase) {return undefined;}
   if (isCounter) {
-    const path: NativeHistogramSample[] = [{ kind: 'histogram', labels: first.labels, timestamp: rangeStart, histogram: left }];
-    for (let index = 0; index < samples.length; index += 1) {
-      if (index > 0 && index % 1_024 === 0) {
-        checkTimeout();
-        yield { kind: 'checkpoint' };
-      }
-      const sample = samples[index]!;
-      if (sample.timestamp > rangeStart && sample.timestamp < rangeEnd) {path.push(sample);}
+    const corrections = yield* extendedHistogramCorrections(
+      samples, firstIndex, lastIndex, rangeStart, left, right,
+      modifier, checkTimeout,
+    );
+    if (corrections.length > 0) {
+      increase = (yield {
+        kind: 'histogram-combine',
+        histograms: [increase, ...corrections],
+        average: false,
+      }) as NativeHistogram | undefined;
     }
-    path.push({ kind: 'histogram', labels: last.labels, timestamp: rangeEnd, histogram: right });
-    let increase = (yield {
-      kind: 'histogram-counter-increase',
-      samples: path,
-      useStartTimestamps,
-    }) as NativeHistogram | undefined;
     if (name === 'rate' && increase) {
       increase = (yield {
         kind: 'histogram-scale',
@@ -383,9 +388,58 @@ export function* extendedHistogramRangeValueSteps(
         factor: 1 / ((rangeEnd - rangeStart) / 1_000),
       }) as NativeHistogram | undefined;
     }
-    return increase;
   }
-  return (yield { kind: 'histogram-difference', previous: left, current: right }) as NativeHistogram | undefined;
+  return increase;
+}
+
+function* extendedHistogramCorrections(
+  samples: readonly NativeHistogramSample[],
+  firstIndex: number, lastIndex: number, rangeStart: number,
+  left: NativeHistogram, right: NativeHistogram,
+  modifier: SelectorRangeModifier, checkTimeout: () => void,
+): Generator<RangeFunctionYield, NativeHistogram[], RangeFunctionResume> {
+  let first = firstIndex + 1;
+  const last = lastIndex - 1;
+  let previous: NativeHistogramSample = {
+    kind: 'histogram', labels: samples[firstIndex]!.labels,
+    timestamp: rangeStart, histogram: left,
+  };
+  const following = samples[first];
+  if (modifier === 'smoothed' && samples[firstIndex]!.timestamp < rangeStart
+    && following) {
+    const reset = (yield {
+      kind: 'histogram-reset', previous: samples[firstIndex]!,
+      current: following, useStartTimestamps: false,
+    }) as boolean;
+    if (reset) {
+      previous = following;
+      first += 1;
+    }
+  }
+  if (first > last + 1) {return [];}
+  const corrections: NativeHistogram[] = [];
+  for (let index = first; index <= last; index += 1) {
+    if ((index - first) % 1_024 === 0) {checkTimeout();}
+    if (index > first && (index - first) % 1_024 === 0) {
+      yield { kind: 'checkpoint' };
+    }
+    const current = samples[index]!;
+    const reset = (yield {
+      kind: 'histogram-reset', previous, current, useStartTimestamps: false,
+    }) as boolean;
+    if (reset) {corrections.push(previous.histogram);}
+    previous = current;
+  }
+  const boundary: NativeHistogramSample = {
+    kind: 'histogram', labels: samples[lastIndex]!.labels,
+    timestamp: samples[lastIndex]!.timestamp, histogram: right,
+  };
+  const reset = (yield {
+    kind: 'histogram-reset', previous, current: boundary,
+    useStartTimestamps: false,
+  }) as boolean;
+  if (reset) {corrections.push(previous.histogram);}
+  return corrections;
 }
 
 function* countExtendedChangesSteps(

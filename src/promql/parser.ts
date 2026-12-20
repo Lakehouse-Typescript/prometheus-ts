@@ -18,6 +18,12 @@ import {
   type PromQLParserOptions,
 } from './parser-internals.js';
 import { PromQLSelectorParser } from './parser-selector.js';
+import {
+  recordAggregateExpressionPosition, recordAggregateParameterPosition,
+  recordBinaryPosition, recordCallPosition, recordSelectorPosition,
+} from './expression-position.js';
+import { PromQLParseError } from '../error-definitions.js';
+
 
 export type { PromQLParserOptions } from './parser-internals.js';
 
@@ -31,6 +37,7 @@ class PromQLParser extends PromQLSelectorParser {
   }
 
   private parseBinary(minimumPrecedence: number): Expression {
+    const offset = this.current().offset;
     let left = this.parseUnary();
     while (true) {
       const token = this.current();
@@ -64,7 +71,7 @@ class PromQLParser extends PromQLSelectorParser {
         right,
         ...(vectorMatching === undefined ? {} : { vectorMatching }),
       };
-      left = expression;
+      left = recordBinaryPosition(expression, this.source, offset);
     }
     return left;
   }
@@ -118,7 +125,7 @@ class PromQLParser extends PromQLSelectorParser {
       } else if (aggregateOperators.has(identifier)) {
         expression = this.parseAggregate(identifier);
       } else if (this.current().value === '(') {
-        expression = this.parseCall(identifier);
+        expression = this.parseCall(identifier, token.offset);
       } else {
         if (reservedMetricNames.has(identifier)) {
           this.fail(
@@ -132,6 +139,10 @@ class PromQLParser extends PromQLSelectorParser {
       }
     } else {
       this.fail(`Expected an expression, found ${JSON.stringify(token.value)}`);
+    }
+    if (expression.kind === 'selector'
+      && (token.kind === 'identifier' || token.value === '{')) {
+      recordSelectorPosition(expression, this.source, token.offset);
     }
     return this.parsePostfix(expression);
   }
@@ -230,10 +241,13 @@ class PromQLParser extends PromQLSelectorParser {
       grouping = { mode, labels: this.parseLabelList() };
     }
     this.expectPunctuation('(');
+    const parameterOffset = this.current().offset;
+    let expressionOffset = parameterOffset;
     const args: Expression[] = [];
     if (this.current().value !== ')') {
       args.push(this.parseBinary(1));
       while (this.consumePunctuation(',')) {
+        expressionOffset = this.current().offset;
         args.push(this.parseBinary(1));
       }
     }
@@ -265,21 +279,30 @@ class PromQLParser extends PromQLSelectorParser {
       this.index += 1;
       grouping = { mode, labels: this.parseLabelList() };
     }
-    return {
+    const aggregate: AggregateExpression = {
       kind: 'aggregate',
       operator,
       ...(grouping === undefined ? {} : { grouping }),
       ...(parameter === undefined ? {} : { parameter }),
       expression,
     };
+    recordAggregateExpressionPosition(aggregate, this.source, expressionOffset);
+    if (parameter === undefined) {return aggregate;}
+    return recordAggregateParameterPosition(
+      aggregate, this.source, parameterOffset,
+    );
   }
 
-  private parseCall(name: string): CallExpression {
+  private parseCall(name: string, offset: number): CallExpression {
     this.expectPunctuation('(');
+    const argumentOffset = this.current().offset;
     const args: Expression[] = [];
+    const argumentOffsets: number[] = [];
     if (this.current().value !== ')') {
+      argumentOffsets.push(this.current().offset);
       args.push(this.parseBinary(1));
       while (this.consumePunctuation(',')) {
+        argumentOffsets.push(this.current().offset);
         args.push(
           name === 'info' && args.length === 1
             ? this.parseInfoSelectorArgument()
@@ -288,7 +311,10 @@ class PromQLParser extends PromQLSelectorParser {
       }
     }
     this.expectPunctuation(')');
-    return { kind: 'call', name, arguments: args };
+    return recordCallPosition(
+      { kind: 'call', name, arguments: args }, this.source, offset,
+      argumentOffset, argumentOffsets,
+    );
   }
 
   private parseInfoSelectorArgument(): SelectorExpression {
@@ -298,14 +324,10 @@ class PromQLParser extends PromQLSelectorParser {
     const selector = this.parseSelector(undefined, true);
     if (
       selector.kind !== 'selector' ||
-      selector.rangeMs !== undefined ||
-      selector.offsetMs !== 0 ||
-      selector.offsetExpression !== undefined ||
-      selector.at !== undefined
+      selector.rangeMs !== undefined
     ) {
-      this.fail(
-        'info expects an unmodified label selector as its second argument',
-      );
+      this.fail('info expects an instant label selector ' +
+        'as its second argument');
     }
     return selector;
   }
@@ -432,12 +454,7 @@ class PromQLParser extends PromQLSelectorParser {
   }
 }
 
-export class PromQLParseError extends SyntaxError {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'PromQLParseError';
-  }
-}
+export { PromQLParseError } from '../error-definitions.js';
 
 export function parsePromQL(
   source: string,

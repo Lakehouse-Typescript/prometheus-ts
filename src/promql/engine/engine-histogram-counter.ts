@@ -2,6 +2,7 @@ import { CUSTOM_BUCKET_SCHEMA, createPromQLNativeHistogramAsync, nativeHistogram
 import { type FloatSample } from '../../model/sample.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 import { reconcileNativeHistogramsCooperatively, histogramPopulationsBySideCooperatively } from './engine-histogram-cooperative.js';
+import { customBoundsMatch } from './engine-histogram-custom-bounds.js';
 import { histogramCountAsNumber, yieldPromQLHistogramWork } from './engine-statistics.js';
 import { scaleNativeHistogramCooperatively, reconcileNativeHistograms, histogramLayoutMatches, histogramPopulations, toFloatHistogram } from './engine-histogram-operations.js';
 
@@ -13,6 +14,48 @@ type HistogramIncrease = {
   positive: number[];
   processed: number;
 };
+
+function hasHistogramLayoutReset(
+  previous: NativeHistogram, current: NativeHistogram,
+): boolean {
+  return previous.schema !== CUSTOM_BUCKET_SCHEMA
+    && current.schema !== CUSTOM_BUCKET_SCHEMA
+    && (current.schema > previous.schema
+      || current.zeroThreshold < previous.zeroThreshold);
+}
+
+export function histogramBucketKindsDiffer(
+  left: NativeHistogram, right: NativeHistogram,
+): boolean {
+  return (left.schema === CUSTOM_BUCKET_SCHEMA)
+    !== (right.schema === CUSTOM_BUCKET_SCHEMA);
+}
+
+function initialResetChangesLayout(
+  previous: NativeHistogram, current: NativeHistogram,
+): boolean {
+  return histogramBucketKindsDiffer(previous, current)
+    || (previous.schema === CUSTOM_BUCKET_SCHEMA
+      && !customBoundsMatch(previous.customValues, current.customValues));
+}
+
+function zeroHistogramLike(histogram: NativeHistogram): NativeHistogram {
+  return {
+    representation: 'float', schema: histogram.schema,
+    count: 0, sum: 0, zeroCount: 0, zeroThreshold: histogram.zeroThreshold,
+    negativeSpans: [], positiveSpans: [], customValues: histogram.customValues,
+    negativeCounts: [], positiveCounts: [], counterResetHint: 'unknown',
+  };
+}
+
+function hasVirtualHistogramZero(
+  sample: NativeHistogramSample, useStartTimestamps: boolean,
+  rangeStart: number | undefined,
+): boolean {
+  const start = sample.startTimestamp ?? 0;
+  return useStartTimestamps && rangeStart !== undefined && start !== 0
+    && start > rangeStart && start < sample.timestamp;
+}
 
 async function histogramPopulationDifferencesCooperatively(
   before: NativeHistogram,
@@ -102,12 +145,15 @@ function addResetIncreases(
   custom: boolean,
   increase: HistogramIncrease,
   checkTimeout?: () => void,
+  originalSamples: readonly NativeHistogramSample[] = samples,
 ): void {
   for (let index = 1; index < samples.length; index += 1) {
     checkTimeout?.();
     const previous = samples[index - 1];
     const current = samples[index];
-    if (!previous || !current || !nativeHistogramHasReset(previous, current, useStartTimestamps)) {continue;}
+    if (!previous || !current || !nativeHistogramHasReset(
+      originalSamples[index - 1]!, originalSamples[index]!, useStartTimestamps,
+    )) {continue;}
     addHistogramToIncrease(increase, previous.histogram, custom);
   }
 }
@@ -126,13 +172,14 @@ export async function nativeHistogramHasResetCooperatively(
     current.startTimestamp ?? 0,
     current.timestamp,
   )) {return true;}
-  if ((before.counterResetHint === 'gauge') !== (after.counterResetHint === 'gauge')) {return true;}
   if (after.counterResetHint === 'reset') {return true;}
-  if (after.counterResetHint === 'no-reset' || after.counterResetHint === 'gauge') {return false;}
+  if (after.counterResetHint === 'no-reset') {return false;}
+  if (hasHistogramLayoutReset(before, after)) {return true;}
   const compatible = await reconcileNativeHistogramsCooperatively([before, after], context);
   const reconciledBefore = compatible?.[0];
   const reconciledAfter = compatible?.[1];
   if (!reconciledBefore || !reconciledAfter) {return true;}
+  if (reconciledAfter.zeroThreshold > after.zeroThreshold) {return true;}
   if (histogramCountAsNumber(reconciledAfter.count) < histogramCountAsNumber(reconciledBefore.count)
     || histogramCountAsNumber(reconciledAfter.zeroCount) < histogramCountAsNumber(reconciledBefore.zeroCount)) {return true;}
   const previousPopulations = await histogramPopulationsBySideCooperatively(reconciledBefore, context);
@@ -198,10 +245,24 @@ export async function nativeHistogramCounterIncreaseCooperatively(
   context: PromQLQueryContext,
 ): Promise<NativeHistogram | undefined> {
   if (samples.length === 0) {return undefined;}
+  if (samples.length === 1
+    && !hasVirtualHistogramZero(samples[0]!, useStartTimestamps, rangeStart)) {
+    return undefined;
+  }
+  if (samples.length > 1
+    && initialResetChangesLayout(samples[0]!.histogram, samples[1]!.histogram)
+    && !hasVirtualHistogramZero(samples[0]!, useStartTimestamps, rangeStart)
+    && await nativeHistogramHasResetCooperatively(
+      samples[0]!, samples[1]!, useStartTimestamps, context,
+    )) {
+    samples = [
+      { ...samples[0]!, histogram: zeroHistogramLike(samples[1]!.histogram) },
+      ...samples.slice(1),
+    ];
+  }
   const histograms: NativeHistogram[] = [];
   for (let index = 0; index < samples.length; index += 1) {
     const sample = samples[index]!;
-    if (sample.histogram.counterResetHint === 'gauge') {return undefined;}
     histograms.push(sample.histogram);
     await yieldPromQLHistogramWork(context, index + 1);
   }
@@ -226,8 +287,8 @@ export async function nativeHistogramCounterIncreaseCooperatively(
   };
 
   for (let index = 1; index < samples.length; index += 1) {
-    const previous = { ...samples[index - 1]!, histogram: compatible[index - 1]! };
-    const current = { ...samples[index]!, histogram: compatible[index]! };
+    const previous = samples[index - 1]!;
+    const current = samples[index]!;
     if (await nativeHistogramHasResetCooperatively(previous, current, useStartTimestamps, context)) {
       await addHistogramToIncreaseCooperatively(increase, compatible[index - 1]!, custom, context);
     }
@@ -343,11 +404,12 @@ export function nativeHistogramHasReset(
     current.startTimestamp ?? 0,
     current.timestamp,
   )) {return true;}
-  if ((before.counterResetHint === 'gauge') !== (after.counterResetHint === 'gauge')) {return true;}
   if (after.counterResetHint === 'reset') {return true;}
-  if (after.counterResetHint === 'no-reset' || after.counterResetHint === 'gauge') {return false;}
+  if (after.counterResetHint === 'no-reset') {return false;}
+  if (hasHistogramLayoutReset(before, after)) {return true;}
   const [reconciledBefore, reconciledAfter] = reconcileNativeHistograms([before, after]) ?? [];
   if (!reconciledBefore || !reconciledAfter || !histogramLayoutMatches(reconciledBefore, reconciledAfter)) {return true;}
+  if (reconciledAfter.zeroThreshold > after.zeroThreshold) {return true;}
   if (histogramCountAsNumber(reconciledAfter.count) < histogramCountAsNumber(reconciledBefore.count)) {return true;}
   const previousBuckets = nativeHistogramBuckets(reconciledBefore);
   const currentBuckets = nativeHistogramBuckets(reconciledAfter);
@@ -384,8 +446,22 @@ export function nativeHistogramCounterIncrease(
   rangeStart?: number,
   checkTimeout?: () => void,
 ): NativeHistogram | undefined {
+  if (samples.length === 0) {return undefined;}
+  if (samples.length === 1
+    && !hasVirtualHistogramZero(samples[0]!, useStartTimestamps, rangeStart)) {
+    return undefined;
+  }
+  if (samples.length > 1
+    && initialResetChangesLayout(samples[0]!.histogram, samples[1]!.histogram)
+    && !hasVirtualHistogramZero(samples[0]!, useStartTimestamps, rangeStart)
+    && nativeHistogramHasReset(samples[0]!, samples[1]!, useStartTimestamps)) {
+    samples = [
+      { ...samples[0]!, histogram: zeroHistogramLike(samples[1]!.histogram) },
+      ...samples.slice(1),
+    ];
+  }
   const compatible = reconcileNativeHistograms(samples.map((sample) => sample.histogram));
-  if (!compatible || compatible.length !== samples.length || samples.some((sample) => sample.histogram.counterResetHint === 'gauge')) {return undefined;}
+  if (!compatible || compatible.length !== samples.length) {return undefined;}
   const normalizedSamples = samples.map((sample, index) => ({ ...sample, histogram: compatible[index]! }));
   const first = normalizedSamples[0]!;
   const last = normalizedSamples.at(-1)!;
@@ -408,7 +484,10 @@ export function nativeHistogramCounterIncrease(
     zero: histogramCountAsNumber(last.histogram.zeroCount) - histogramCountAsNumber(first.histogram.zeroCount),
     processed: 0,
   };
-  addResetIncreases(normalizedSamples, useStartTimestamps, custom, increase, checkTimeout);
+  addResetIncreases(
+    normalizedSamples, useStartTimestamps, custom, increase,
+    checkTimeout, samples,
+  );
 
   if (hasVirtualZero) {
     addHistogramToIncrease(increase, first.histogram, custom);

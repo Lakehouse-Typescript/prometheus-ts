@@ -29,6 +29,11 @@ import {
 } from './wal.js';
 
 export class WriteAheadLog {
+  private closed = false;
+  private closePromise: Promise<void> | undefined;
+  private operationQueue: Promise<void> = Promise.resolve();
+  // Staging can run alongside writes. Commits join both queues.
+  private stageQueue: Promise<void> = Promise.resolve();
   private readonly preparedReplacements = new Map<
     string,
     PrometheusWriteAheadLog
@@ -237,13 +242,32 @@ export class WriteAheadLog {
     exemplars: readonly Exemplar[] = [],
     metadata: readonly StoredMetricMetadata[] = [],
   ): Promise<void> {
-    if (this.bucketDurationMs === undefined) {
-      if (!this.core) {
-        return Promise.reject(new Error('WAL is closed'));
-      }
-      return this.core.append(samples, exemplars, metadata);
+    if (this.closed) {
+      return Promise.reject(new Error('WAL is closed'));
     }
-    return this.appendBucketed(samples, exemplars, metadata);
+    const sampleInputs = samples.slice();
+    const exemplarInputs = exemplars.slice();
+    const metadataInputs = metadata.slice();
+    return this.enqueueOperation(async () => {
+      if (this.bucketDurationMs === undefined) {
+        if (!this.core) {throw new Error('WAL is closed');}
+        await this.core.append(sampleInputs, exemplarInputs, metadataInputs);
+      } else {
+        await this.appendBucketed(sampleInputs, exemplarInputs, metadataInputs);
+      }
+    });
+  }
+
+  private enqueueOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.operationQueue.then(operation);
+    this.operationQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private enqueueStage<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.stageQueue.then(operation);
+    this.stageQueue = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   private async appendBucketed(
@@ -314,6 +338,13 @@ export class WriteAheadLog {
   }
 
   async truncateBefore(timestamp: number): Promise<readonly number[]> {
+    this.ensureOpen();
+    return this.enqueueOperation(() => this.truncateBeforeUnqueued(timestamp));
+  }
+
+  private async truncateBeforeUnqueued(
+    timestamp: number,
+  ): Promise<readonly number[]> {
     if (this.bucketDurationMs === undefined) {
       return Object.freeze([]);
     }
@@ -370,6 +401,15 @@ export class WriteAheadLog {
     samples: readonly Sample[],
     metadata: readonly StoredMetricMetadata[] = [],
   ): Promise<string> {
+    this.ensureOpen();
+    return this.enqueueStage(() =>
+      this.prepareReplacementUnqueued(samples, metadata));
+  }
+
+  private async prepareReplacementUnqueued(
+    samples: readonly Sample[],
+    metadata: readonly StoredMetricMetadata[],
+  ): Promise<string> {
     if (this.bucketDurationMs !== undefined) {
       throw new Error(
         'Staged WAL replacement is unavailable for bucketed WALs',
@@ -403,6 +443,18 @@ export class WriteAheadLog {
     exemplars: readonly Exemplar[],
     metadata: readonly StoredMetricMetadata[],
   ): Promise<void> {
+    this.ensureOpen();
+    return this.enqueueStage(() => this.appendPreparedReplacementUnqueued(
+      stage, samples, exemplars, metadata,
+    ));
+  }
+
+  private async appendPreparedReplacementUnqueued(
+    stage: string,
+    samples: readonly Sample[],
+    exemplars: readonly Exemplar[],
+    metadata: readonly StoredMetricMetadata[],
+  ): Promise<void> {
     const stagedWal = this.preparedReplacements.get(stage);
     if (!stagedWal) {
       throw new Error('Prepared WAL replacement is unavailable');
@@ -413,6 +465,20 @@ export class WriteAheadLog {
   async commitPreparedReplacement(
     stage: string,
     options: Readonly<{ preserveStageOnFailure?: boolean }> = {},
+  ): Promise<void> {
+    this.ensureOpen();
+    const stageReady = this.stageQueue;
+    const result = this.enqueueOperation(async () => {
+      await stageReady;
+      await this.commitPreparedReplacementUnqueued(stage, options);
+    });
+    this.stageQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async commitPreparedReplacementUnqueued(
+    stage: string,
+    options: Readonly<{ preserveStageOnFailure?: boolean }>,
   ): Promise<void> {
     const core = this.core;
     if (!core) {
@@ -434,11 +500,9 @@ export class WriteAheadLog {
       }
       throw new Error('Prepared WAL replacement is unavailable');
     }
-    let currentClosed = false;
     let preservePreparedReplacement = false;
     try {
       await core.close();
-      currentClosed = true;
       await this.replaceWalDirectory(stage);
       stagedWal.rebindDirectory(this.path);
       this.core = stagedWal;
@@ -494,13 +558,11 @@ export class WriteAheadLog {
       } catch (recoveryError) {
         inspectionError ??= recoveryError;
       }
-      if (currentClosed) {
-        this.core = await this.openCore().catch((openError: unknown) => {
-          this.core = undefined;
-          inspectionError ??= openError;
-          return undefined;
-        });
-      }
+      this.core = await this.openCore().catch((openError: unknown) => {
+        this.core = undefined;
+        inspectionError ??= openError;
+        return undefined;
+      });
       if (options.preserveStageOnFailure) {
         try {
           await stat(stage);
@@ -526,6 +588,14 @@ export class WriteAheadLog {
   }
 
   async discardPreparedReplacement(stage: string): Promise<void> {
+    if (this.closed) {return;}
+    return this.enqueueStage(() =>
+      this.discardPreparedReplacementUnqueued(stage));
+  }
+
+  private async discardPreparedReplacementUnqueued(
+    stage: string,
+  ): Promise<void> {
     const stagedWal = this.preparedReplacements.get(stage);
     if (!stagedWal) {
       return;
@@ -542,6 +612,16 @@ export class WriteAheadLog {
     samples: readonly Sample[],
     exemplars: readonly Exemplar[] = [],
     metadata: readonly StoredMetricMetadata[] = [],
+  ): Promise<void> {
+    this.ensureOpen();
+    return this.enqueueOperation(() =>
+      this.replaceUnqueued(samples, exemplars, metadata));
+  }
+
+  private async replaceUnqueued(
+    samples: readonly Sample[],
+    exemplars: readonly Exemplar[],
+    metadata: readonly StoredMetricMetadata[],
   ): Promise<void> {
     if (this.bucketDurationMs !== undefined) {
       await Promise.all(
@@ -560,12 +640,13 @@ export class WriteAheadLog {
       await this.appendBucketed(samples, exemplars, metadata);
       return;
     }
-    const stage = await this.prepareReplacement(samples, metadata);
+    const stage = await this.prepareReplacementUnqueued(samples, metadata);
     try {
-      await this.appendPreparedReplacement(stage, [], exemplars, []);
-      await this.commitPreparedReplacement(stage);
+      await this.appendPreparedReplacementUnqueued(stage, [], exemplars, []);
+      await this.commitPreparedReplacementUnqueued(stage, {});
     } catch (error) {
-      await this.discardPreparedReplacement(stage).catch(() => undefined);
+      await this.discardPreparedReplacementUnqueued(stage)
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -578,8 +659,22 @@ export class WriteAheadLog {
     return (await PrometheusWriteAheadLog.open(this.path)).wal;
   }
 
-  async close(
+  close(
     options: Readonly<{ preservePreparedReplacements?: boolean }> = {},
+  ): Promise<void> {
+    if (!this.closePromise) {
+      this.closed = true;
+      const stageReady = this.stageQueue;
+      this.closePromise = this.enqueueOperation(async () => {
+        await stageReady;
+        await this.closeResources(options);
+      });
+    }
+    return this.closePromise;
+  }
+
+  private async closeResources(
+    options: Readonly<{ preservePreparedReplacements?: boolean }>,
   ): Promise<void> {
     const preparedReplacements = [...this.preparedReplacements];
     this.preparedReplacements.clear();
@@ -596,7 +691,20 @@ export class WriteAheadLog {
     ]);
   }
 
+  private ensureOpen(): void {
+    if (this.closed) {
+      throw new Error('WAL is closed');
+    }
+  }
+
   async createMemorySnapshot(data: MemorySnapshotData): Promise<void> {
+    this.ensureOpen();
+    return this.enqueueOperation(() => this.createMemorySnapshotUnqueued(data));
+  }
+
+  private async createMemorySnapshotUnqueued(
+    data: MemorySnapshotData,
+  ): Promise<void> {
     if (!this.memorySnapshotPath) {
       throw new Error('Memory snapshots are not enabled for this WAL');
     }
@@ -607,6 +715,20 @@ export class WriteAheadLog {
   }
 
   async read(): Promise<
+    Readonly<{
+      samples: readonly Sample[];
+      exemplars: readonly Exemplar[];
+      metadata: readonly StoredMetricMetadata[];
+    }>
+  > {
+    if (this.closed) {
+      await this.closePromise?.catch(() => undefined);
+      return this.readUnqueued();
+    }
+    return this.enqueueOperation(() => this.readUnqueued());
+  }
+
+  private async readUnqueued(): Promise<
     Readonly<{
       samples: readonly Sample[];
       exemplars: readonly Exemplar[];

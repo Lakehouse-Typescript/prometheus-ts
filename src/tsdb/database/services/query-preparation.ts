@@ -8,7 +8,6 @@ import { estimateQueryCostFromSeries } from '../query-cost.js';
 import type { HeadSampleStore } from '../../head-sample-store.js';
 import type { MutableSeries } from '../early.js';
 import type { PreparedQueryState } from './query-preparation-state.js';
-import { isNativeHistogramSample } from '../../../model/sample.js';
 
 const maxCachedPreparedQuerySamples = 262_144;
 
@@ -44,19 +43,6 @@ function preparedSelectorKey(selectors: readonly QuerySelectorRange[]): string {
       matchers.map(({ name, operator, value }) => [name, operator, value]),
     ]),
   );
-}
-
-function containsOnlyFloatSamples(
-  seriesByFingerprint: ReadonlyMap<string, MutableSeries>,
-): boolean {
-  for (const series of seriesByFingerprint.values()) {
-    for (const sample of series.samples) {
-      if (isNativeHistogramSample(sample)) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 export class DatabaseQueryPreparationService {
@@ -168,7 +154,7 @@ export class DatabaseQueryPreparationService {
       (selectors.length === 1 || context.onPreparedSampleUnits !== undefined) &&
       snapshot &&
       state.processedSamples <= maxCachedPreparedQuerySamples &&
-      containsOnlyFloatSamples(state.preparedByFingerprint) &&
+      !state.hasNativeHistograms &&
       this.isHeadSnapshotCurrent(snapshot)
     ) {
       this.cachedHeadPreparedQuery = {

@@ -354,9 +354,10 @@ function parseNumericToken(
   if (xIndex > 0 && /^\d+$/u.test(token.slice(xIndex + 1))) {
     const prefix = token.slice(0, xIndex);
     const repeats = Number(token.slice(xIndex + 1));
+    const count = prefix === '_' ? repeats : repeats + 1;
     if (
       !Number.isSafeInteger(repeats) ||
-      repeats + 1 > maximumInputSamplesPerSeries
+      count > maximumInputSamplesPerSeries
     ) {
       throw new RangeError(
         `${context} expands beyond ${maximumInputSamplesPerSeries} samples`,
@@ -364,7 +365,7 @@ function parseNumericToken(
     }
     if (prefix === '_') {
       return Object.freeze(
-        Array.from({ length: repeats + 1 }, () => ({
+        Array.from({ length: count }, () => ({
           kind: 'missing' as const,
         })),
       );
@@ -380,12 +381,13 @@ function parseNumericToken(
         const start = parseFloatValue(prefix.slice(0, index), context);
         const magnitude = parseFloatValue(prefix.slice(index + 1), context);
         const delta = prefix[index] === '-' ? -magnitude : magnitude;
-        return Object.freeze(
-          Array.from({ length: repeats + 1 }, (_, step) => ({
-            kind: 'float' as const,
-            value: start + step * delta,
-          })),
-        );
+        const values: ValueToken[] = [];
+        let value = start;
+        for (let step = 0; step <= repeats; step += 1) {
+          values.push({ kind: 'float', value });
+          value += delta;
+        }
+        return Object.freeze(values);
       } catch {
         continue;
       }

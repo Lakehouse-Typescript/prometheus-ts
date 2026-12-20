@@ -1,4 +1,5 @@
-import { isNativeHistogramSample } from '../../model/sample.js';
+import { isNativeHistogramSample, type Sample } from '../../model/sample.js';
+import { hasStartTimeOverlap } from './engine-start-time-annotations.js';
 import type {
   RangeFunctionYield,
   RangeFunctionResume,
@@ -29,6 +30,31 @@ const rangeFunctionsNeedingFloatSamples = new Set([
   'irate',
 ]);
 
+const rangeFunctionsWithoutDetailedSamples = new Set([
+  'changes', 'count_over_time', 'first_over_time', 'last_over_time',
+  'present_over_time', 'resets', 'ts_of_first_over_time',
+  'ts_of_last_over_time',
+]);
+
+function usesLastTwoSamples(name: string): boolean {
+  return name === 'idelta' || name === 'irate';
+}
+
+function startTimeOverlapTracker(options: RangeFunctionOptions) {
+  if (!options.useStartTimestamps || options.rangeModifier !== undefined
+    || (options.name !== 'rate' && options.name !== 'increase')) {return;}
+  let previous: Sample | undefined;
+  return {
+    detected: false,
+    observe(sample: Sample) {
+      if (this.detected) {return;}
+      this.detected = previous !== undefined
+        && hasStartTimeOverlap(previous, sample);
+      previous = sample;
+    },
+  };
+}
+
 export function* collectRangeFunctionSeriesSteps(
   series: RangeFunctionSeries,
   options: RangeFunctionOptions,
@@ -38,19 +64,15 @@ export function* collectRangeFunctionSeriesSteps(
   let hasHistograms = false;
   let hasFloats = false;
   let hasSampleDropMetricNameMarker = false;
+  const overlap = startTimeOverlapTracker(options);
   const needsDetailedSamples = options.rangeModifier === undefined
-    && options.name !== 'changes'
-    && options.name !== 'count_over_time'
-    && options.name !== 'first_over_time'
-    && options.name !== 'last_over_time'
-    && options.name !== 'present_over_time'
-    && options.name !== 'resets'
-    && options.name !== 'ts_of_first_over_time'
-    && options.name !== 'ts_of_last_over_time';
+    && !rangeFunctionsWithoutDetailedSamples.has(options.name);
   const needsFloatSamples = rangeFunctionsNeedingFloatSamples.has(options.name);
   const sampleBounds = rangeSelectorWindowBounds(series);
-  const sampleStart = sampleBounds?.start ?? 0;
   const sampleEnd = sampleBounds?.end ?? series.samples.length;
+  const first = sampleBounds?.start ?? 0;
+  const sampleStart = usesLastTwoSamples(options.name)
+    ? Math.max(first, sampleEnd - 2) : first;
   const histogramSamples = [];
   const histogramValues = [];
   const floatSamples = [];
@@ -67,6 +89,7 @@ export function* collectRangeFunctionSeriesSteps(
       yield { kind: 'checkpoint' };
     }
     if (!sample) {continue;}
+    overlap?.observe(sample);
     sampleCount += 1;
     if (isNativeHistogramSample(sample)) {
       hasHistograms = true;
@@ -93,6 +116,7 @@ export function* collectRangeFunctionSeriesSteps(
     hasHistograms,
     hasFloats,
     hasSampleDropMetricNameMarker,
+    hasStartTimeOverlap: overlap?.detected ?? false,
     histogramSamples,
     histogramValues,
     floatSamples,

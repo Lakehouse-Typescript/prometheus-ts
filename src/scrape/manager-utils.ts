@@ -8,6 +8,8 @@ import type { ScrapeConfig } from '../config/index.js';
 import type { HttpClientRawResponse } from '../util/http-client.js';
 import type { FileTargetGroup } from '../discovery/file.js';
 import type { DiscoveredGroup, Target } from './targets.js';
+import { ScrapeBodySizeLimitError } from '../error-definitions.js';
+
 
 export const scrapeOffsetSeed = randomBytes(8).readBigUInt64BE(0);
 
@@ -76,12 +78,7 @@ export async function readScrapeResponse(
   return Buffer.concat(chunks, total);
 }
 
-export class ScrapeBodySizeLimitError extends RangeError {
-  constructor(limit: number) {
-    super(`Scrape response exceeds the configured ${limit}-byte body size limit`);
-    this.name = 'ScrapeBodySizeLimitError';
-  }
-}
+export { ScrapeBodySizeLimitError } from '../error-definitions.js';
 
 export async function enforceScrapeLimits(samples: readonly Sample[], job: ScrapeConfig, signal: AbortSignal): Promise<void> {
   if (job.sampleLimit > 0 && samples.length > job.sampleLimit) {

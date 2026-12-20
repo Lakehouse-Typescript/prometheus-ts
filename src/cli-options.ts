@@ -28,6 +28,7 @@ export type CliOptions = Readonly<{
   queryMaxConcurrency: number;
   queryMaxInFlightSamples: number;
   rulesMaxConcurrentEvals: number;
+  rulesAlertResendDelayMs: number;
   webSearchMaxLimit: number;
   webMaxNotificationSubscribers: number;
   remoteReadMaxRequestBytes: number;
@@ -358,6 +359,14 @@ function parseCliNumericOptions(values: Map<string, string>) {
       '--rules.max-concurrent-evals must be a positive safe integer',
     );
   }
+  const rulesAlertResendDelayMs = parseDuration(
+    values.get('rules.alert.resend-delay') ?? '1m',
+  );
+  if (rulesAlertResendDelayMs <= 0) {
+    throw new TypeError(
+      '--rules.alert.resend-delay must be a positive duration',
+    );
+  }
   const webSearchMaxLimit = Number(
     values.get('web.search.max-limit') ?? 10_000,
   );
@@ -398,6 +407,7 @@ function parseCliNumericOptions(values: Map<string, string>) {
     queryMaxConcurrency,
     queryMaxInFlightSamples,
     rulesMaxConcurrentEvals,
+    rulesAlertResendDelayMs,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
     remoteReadMaxRequestBytes,
@@ -502,6 +512,7 @@ function createStatusFlags(
     'query.max-in-flight-samples':
       queryMaxInFlightSamples === 0 ? 'auto' : String(queryMaxInFlightSamples),
     'rules.max-concurrent-evals': String(rulesMaxConcurrentEvals),
+    'rules.alert.resend-delay': values.get('rules.alert.resend-delay') ?? '1m',
     'web.listen-address': listenAddresses.map(formatListenAddress).join(','),
     'web.external-url': formatExternalUrl(externalUrl),
     'web.route-prefix': routePrefix,
@@ -550,6 +561,7 @@ function buildCliOptions(
     queryMaxConcurrency,
     queryMaxInFlightSamples,
     rulesMaxConcurrentEvals,
+    rulesAlertResendDelayMs,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
     remoteReadMaxRequestBytes,
@@ -584,6 +596,7 @@ function buildCliOptions(
     queryMaxConcurrency,
     queryMaxInFlightSamples,
     rulesMaxConcurrentEvals,
+    rulesAlertResendDelayMs,
     webSearchMaxLimit,
     webMaxNotificationSubscribers,
     remoteReadMaxRequestBytes,

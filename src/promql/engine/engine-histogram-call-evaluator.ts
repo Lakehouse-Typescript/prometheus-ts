@@ -8,10 +8,11 @@ import type { Label } from '../../model/index.js';
 import { isNativeHistogramSample } from '../../model/sample.js';
 import { histogramCountAsNumber } from './engine-statistics.js';
 import {
-  addQueryAnnotation,
-  queryMetricDescription,
   type PromQLQueryContext,
 } from './engine-query-cost.js';
+import {
+  annotateNativeHistogramInfo, histogramInputPosition,
+} from './engine-histogram-call-input.js';
 import {
   asScalar,
   asString,
@@ -114,6 +115,7 @@ export class PromQLHistogramCallEvaluationService {
         context,
         groups,
         results,
+        histogramInputPosition(input),
       );
     }
     for (const group of groups.values()) {
@@ -145,19 +147,13 @@ export class PromQLHistogramCallEvaluationService {
       }
     >,
     results: PromQLVectorSample[],
+    position: string,
   ): void {
     if (isNativeHistogramSample(sample)) {
       const fraction = nativeHistogramFraction(lower, upper, sample.histogram);
       if (fraction.hasNaNObservations) {
-        addQueryAnnotation(
-          context,
-          'info',
-          'PromQL histogram_fraction counted only ' +
-            'bucketed observations for ' +
-            `${queryMetricDescription(sample.labels)}` +
-            ' because NaN observations are not ' +
-            'assigned to buckets.',
-        );
+        annotateNativeHistogramInfo(context, sample.labels, position,
+          'fraction');
       }
       results.push(
         withDropMetricNameMarker(

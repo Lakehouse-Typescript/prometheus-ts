@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parsePromQL } from '../promql/parser.js';
+import {
+  validatePromQLExpression, type PromQLAstOptions,
+} from '../promql/translate.js';
 import type { Expression } from '../promql/ast.js';
 import { parseDuration } from '../util/duration.js';
 import { resolveFilePatterns } from '../util/glob.js';
@@ -45,7 +48,7 @@ export type RuleGroup = Readonly<{
   rules: readonly Rule[];
 }>;
 
-export type RuleParsingOptions = Readonly<{
+export type RuleParsingOptions = PromQLAstOptions & Readonly<{
   ignoreUnknownFields?: boolean;
   allowUnquotedUTF8Names?: boolean;
   defaultQueryOffsetMs?: number;
@@ -145,13 +148,40 @@ function preservesRecordingSchema(expression: Expression): boolean {
 }
 
 export async function resolveRuleFiles(baseDirectory: string, patterns: readonly string[]): Promise<readonly string[]> {
-  return resolveFilePatterns(baseDirectory, patterns);
+  const files = new Set<string>();
+  for (const pattern of patterns) {
+    const matches = await resolveFilePatterns(baseDirectory, [pattern]);
+    const isPattern = ['*', '?', '[', '{'].some((character) =>
+      pattern.includes(character));
+    if (matches.length === 0 && !isPattern) {
+      throw new TypeError(
+        `Rule file ${JSON.stringify(pattern)} does not exist`,
+      );
+    }
+    for (const file of matches) {files.add(file);}
+  }
+  return [...files].sort();
 }
 
-function parseRule(value: unknown, context: string, ignoreUnknown: boolean, allowUnquotedUTF8Names: boolean): Rule {
+function parseRule(
+  value: unknown, context: string, options: RuleParsingOptions,
+): Rule {
+  const ignoreUnknown = options.ignoreUnknownFields ?? false;
   const record = asRecord(value, context);
   const expression = stringValue(record.expr, `${context}.expr`);
-  const parsedExpression = parsePromQL(expression, { allowUnquotedUTF8Names });
+  let parsedExpression: Expression;
+  try {
+    parsedExpression = parsePromQL(expression, {
+      allowUnquotedUTF8Names: options.allowUnquotedUTF8Names ?? false,
+    });
+    validatePromQLExpression(parsedExpression, options);
+  } catch (error) {
+    throw new TypeError(
+      `${context}.expr: ${error instanceof Error
+        ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
   const recordingName = record.record;
   const alertName = record.alert;
   if ((recordingName === undefined) === (alertName === undefined)) {
@@ -195,7 +225,6 @@ export async function loadRuleGroups(
   options: RuleParsingOptions = {},
 ): Promise<readonly RuleGroup[]> {
   const ignoreUnknown = options.ignoreUnknownFields ?? false;
-  const allowUnquotedUTF8Names = options.allowUnquotedUTF8Names ?? false;
   const defaultQueryOffsetMs = options.defaultQueryOffsetMs ?? 0;
   if (!Number.isSafeInteger(defaultQueryOffsetMs) || defaultQueryOffsetMs < 0) {
     throw new RangeError('Default rule query offset must be a non-negative safe duration');
@@ -235,8 +264,7 @@ export async function loadRuleGroups(
         rules: Object.freeze(record.rules.map((rule, ruleIndex) => parseRule(
           rule,
           `${context}.rules[${ruleIndex}]`,
-          ignoreUnknown,
-          allowUnquotedUTF8Names,
+          options,
         ))),
       }));
     }

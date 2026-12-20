@@ -12,10 +12,11 @@ import {
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { sortCooperatively } from '../../util/sort.js';
 import {
-  queryMetricDescription,
-  addQueryAnnotation,
   type PromQLQueryContext,
 } from './engine-query-cost.js';
+import {
+  annotateClassicHistogramInfo, annotateNativeHistogramInfo,
+} from './engine-histogram-call-input.js';
 import {
   removeMetricName,
   parseHistogramBucketBound,
@@ -49,6 +50,7 @@ export function evaluateClassicHistogramGroups(
   timestamp: number,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
+  position: string,
 ): FloatSample[] {
   return Array.from(groups, (group) =>
     evaluateClassicHistogramGroup(
@@ -57,6 +59,7 @@ export function evaluateClassicHistogramGroups(
       timestamp,
       context,
       delayedNameRemoval,
+      position,
     ),
   );
 }
@@ -67,6 +70,7 @@ function evaluateClassicHistogramGroup(
   timestamp: number,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
+  position: string,
 ): FloatSample {
   const sortedBuckets = [...group.buckets].sort(
     (left, right) => left.upperBound - right.upperBound,
@@ -113,16 +117,8 @@ function evaluateClassicHistogramGroup(
       previousCount = current.count;
     }
     if (forcedMonotonicity) {
-      const metric =
-        group.metricName === undefined
-          ? 'a classic histogram'
-          : `metric ${JSON.stringify(group.metricName)}`;
-      addQueryAnnotation(
-        context,
-        'info',
-        `PromQL histogram_quantile adjusted non-monotonic ` +
-          `bucket counts for ${metric}.`,
-      );
+      annotateClassicHistogramInfo(context,
+        delayedNameRemoval ? group.metricName : undefined, position);
     }
     const totalCount = buckets.at(-1)!.count;
     if (totalCount > 0) {
@@ -167,6 +163,7 @@ export async function collectCooperativeHistogramSamples(
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
   dropTypeAndUnitLabels: boolean,
+  position: string,
 ): Promise<{
   groups: Map<string, ClassicHistogramGroup>;
   nativeResults: FloatSample[];
@@ -185,6 +182,7 @@ export async function collectCooperativeHistogramSamples(
         delayedNameRemoval,
         dropTypeAndUnitLabels,
         nativeResults,
+        position,
       );
     } else {
       addClassicHistogramBucket(
@@ -207,6 +205,7 @@ async function appendNativeQuantileSample(
   delayedNameRemoval: boolean,
   dropTypeAndUnitLabels: boolean,
   results: FloatSample[],
+  position: string,
 ): Promise<void> {
   const quantileResult = await nativeHistogramQuantileCooperatively(
     quantile,
@@ -214,17 +213,8 @@ async function appendNativeQuantileSample(
     context,
   );
   if (quantileResult.nanObservationEffect !== undefined) {
-    const metric = queryMetricDescription(sample.labels);
-    addQueryAnnotation(
-      context,
-      'info',
-      quantileResult.nanObservationEffect === 'skewed'
-        ? `PromQL histogram_quantile may be skewed high for ${metric} ` +
-          'because NaN observations are treated as positive infinity.'
-        : `PromQL histogram_quantile returned NaN for ${metric} ` +
-          'because the requested quantile falls above ' +
-          'all non-NaN observations.',
-    );
+    annotateNativeHistogramInfo(context, sample.labels, position,
+      quantileResult.nanObservationEffect);
   }
   results.push(
     withDropMetricNameMarker(
@@ -272,6 +262,7 @@ export async function evaluateClassicHistogramGroupCooperatively(
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
   progress: HistogramProgress,
+  position: string,
 ): Promise<FloatSample> {
   const sortedBuckets = [...group.buckets];
   await sortCooperatively(
@@ -293,6 +284,8 @@ export async function evaluateClassicHistogramGroupCooperatively(
     buckets,
     context,
     progress,
+    delayedNameRemoval,
+    position,
   );
   return withDropMetricNameMarker(
     { labels: group.labels, timestamp, value },
@@ -324,6 +317,8 @@ async function classicHistogramQuantileValue(
   buckets: HistogramBucket[],
   context: PromQLQueryContext,
   progress: HistogramProgress,
+  delayedNameRemoval: boolean,
+  position: string,
 ): Promise<number> {
   if (quantile < 0) {
     return -Infinity;
@@ -344,16 +339,8 @@ async function classicHistogramQuantileValue(
     progress,
   );
   if (forcedMonotonicity) {
-    const metric =
-      group.metricName === undefined
-        ? 'a classic histogram'
-        : `metric ${JSON.stringify(group.metricName)}`;
-    addQueryAnnotation(
-      context,
-      'info',
-      `PromQL histogram_quantile adjusted non-monotonic ` +
-        `bucket counts for ${metric}.`,
-    );
+    annotateClassicHistogramInfo(context,
+      delayedNameRemoval ? group.metricName : undefined, position);
   }
   const totalCount = buckets.at(-1)!.count;
   if (totalCount <= 0) {

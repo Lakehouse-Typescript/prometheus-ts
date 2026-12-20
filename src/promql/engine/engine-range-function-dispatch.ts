@@ -1,14 +1,23 @@
 import type { PromQLVector, PromQLVectorSample } from '../ast.js';
-import { isNativeHistogramSample } from '../../model/sample.js';
+import {
+  formatPrometheusFloat, isNativeHistogramSample,
+} from '../../model/sample.js';
 import type { RangeFunctionArguments, RangeFunctionResume, RangeFunctionYield } from './engine-range-types.js';
-import { annotateInvalidQuantile, annotateMixedRangeSamples, annotateCounterRangeMetricName } from './engine-query-cost.js';
+import {
+  addQueryAnnotation, annotateInvalidQuantile, annotateMixedRangeSamples,
+  annotateCounterRangeMetricName,
+} from './engine-query-cost.js';
 import { removeMetricName, vector } from './engine-label-matching.js';
 import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
 import { collectRangeFunctionSeriesSteps } from './engine-range-function-collect.js';
+import { annotateStartTimeOverlap } from './engine-start-time-annotations.js';
 import { rangeFunctionOptionsFromArguments, type RangeFunctionOptions, type RangeFunctionProgress, type RangeFunctionSeriesData } from './engine-range-function-context.js';
 import { evaluateBasicRangeFunctionSteps, type RangeFunctionResult } from './engine-range-function-basic.js';
 import { evaluateHistogramRangeFunctionSteps } from './engine-range-function-histograms.js';
 import { evaluateSpecialFloatRangeFunctionSteps, evaluateStandardFloatRangeFunctionSteps } from './engine-range-function-floats.js';
+import {
+  annotateHistogramRange, validateExtendedHistogramRange,
+} from './engine-histogram-range-annotations.js';
 
 export function* evaluateRangeFunctionSteps(
   args: RangeFunctionArguments,
@@ -38,6 +47,7 @@ function* evaluateRangeFunctionSeriesSteps(
   progress: RangeFunctionProgress,
 ): Generator<RangeFunctionYield, RangeFunctionResult, RangeFunctionResume> {
   annotateRangeFunctionInputs(options, data);
+  if (!(yield* validateExtendedHistogramRange(options, data))) {return null;}
   const dropsName = rangeFunctionDropsMetricName(options, data);
   const labels = dropsName && !options.delayedNameRemoval
     ? removeMetricName(data.series.labels, options.dropTypeAndUnitLabels)
@@ -54,8 +64,23 @@ function* evaluateRangeFunctionSeriesSteps(
 }
 
 function annotateRangeFunctionInputs(options: RangeFunctionOptions, data: RangeFunctionSeriesData): void {
+  if (data.hasStartTimeOverlap && !(data.hasFloats && data.hasHistograms)) {
+    annotateStartTimeOverlap(
+      options.context, data.series.labels, options.rangePosition,
+    );
+  }
+  if (options.rangeModifier === undefined
+    && annotateHistogramRange(options, data)) {return;}
   if (options.name === 'quantile_over_time' && data.hasFloats) {
     annotateInvalidQuantile(options.context, options.functionParameters[0] ?? Number.NaN);
+  }
+  if (options.name === 'integral' && data.hasFloats) {
+    const strategy = options.functionParameters[0] ?? 2;
+    if (!Number.isInteger(strategy) || strategy < 0 || strategy > 2) {
+      addQueryAnnotation(options.context, 'warning',
+        'PromQL warning: strategy should be 0, 1, or 2 (default), using 2, '
+        + `got ${formatPrometheusFloat(strategy)} (${options.rangePosition})`);
+    }
   }
   if (!data.hasHistograms || !data.hasFloats) {return;}
   if (dropsMixedRangeTypes(options.name)) {

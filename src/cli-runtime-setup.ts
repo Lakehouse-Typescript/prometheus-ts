@@ -141,6 +141,8 @@ async function loadInitialRuleGroups(
   );
   return loadRuleGroups(ruleFiles, config.evaluationIntervalMs, {
     allowUnquotedUTF8Names: options.enableUnquotedUTF8Names,
+    enableExperimentalFunctions: options.enableExperimentalFunctions,
+    enableBinopFillModifiers: options.enablePromQLBinopFillModifiers,
     defaultQueryOffsetMs: config.ruleQueryOffsetMs,
   });
 }
@@ -332,6 +334,7 @@ async function initializeManagers(runtime: CliRuntimeContext): Promise<void> {
     config.alertRelabelConfigs,
     config.evaluationIntervalMs,
     dirname(configPath),
+    options.rulesAlertResendDelayMs,
   );
   runtime.ruleManager = new RuleManager(
     runtime.currentRuleGroups,

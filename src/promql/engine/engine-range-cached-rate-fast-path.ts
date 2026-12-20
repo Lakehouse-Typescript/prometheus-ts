@@ -8,6 +8,9 @@ import type {
   PromQLQueryContext,
 } from './engine-query-cost.js';
 import { type RangeSeriesMap } from './engine-range-storage-common.js';
+import {
+  advanceAlignedRateWindow,
+} from './engine-cached-rate-range-bounds-utils.js';
 
 type CachedRateCallSelection = Readonly<{
   call: CallExpression;
@@ -261,6 +264,9 @@ export class PromQLCachedRateRangeFastPathService {
               context,
             ) - cached.selector.offsetMs;
       const rangeStart = rangeEnd - cached.rangeMs;
+      const alignedWindow = cached.alignedWindow
+        ? advanceAlignedRateWindow(cached.alignedWindow, rangeStart, rangeEnd)
+        : undefined;
       for (
         let seriesIndex = 0;
         seriesIndex < cached.series.length;
@@ -278,6 +284,7 @@ export class PromQLCachedRateRangeFastPathService {
             rangeStart,
             rangeEnd,
             context,
+            alignedWindow,
           );
         samplesRead += item.endIndex - item.startIndex;
         if (value !== undefined) {

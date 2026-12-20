@@ -11,6 +11,7 @@ import {
   vector,
   labelsForMatching,
 } from './engine-label-matching.js';
+import { validateVectorMatchGroups } from './engine-vector-match-validation.js';
 
 export type VectorMatchIndex = Map<string, PromQLVectorSample[]>;
 export type VectorMatchProgress = { processed: number };
@@ -149,35 +150,18 @@ export async function validateVectorMatchGroupsCooperatively(
   leftByKey: VectorMatchIndex,
   rightByKey: VectorMatchIndex,
   cardinality: NonNullable<VectorMatching['cardinality']> | 'one-to-one',
+  matching: VectorMatching | undefined,
+  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
 ): Promise<void> {
-  for (const [key, leftGroup] of leftByKey) {
+  const validation = validateVectorMatchGroups(
+    leftByKey, rightByKey, cardinality, matching, enableTypeAndUnitLabels,
+  );
+  for (const _step of validation) {
     if (recordVectorMatchWork(context, progress)) {
       await yieldToEventLoop();
       context.checkTimeout();
-    }
-    const rightGroup = rightByKey.get(key) ?? [];
-    if (rightGroup.length === 0) {
-      continue;
-    }
-    if (
-      cardinality === 'one-to-one' &&
-      (leftGroup.length > 1 || rightGroup.length > 1)
-    ) {
-      throw new TypeError(
-        'Many-to-many vector matching is not supported for this operation',
-      );
-    }
-    if (cardinality === 'many-to-one' && rightGroup.length > 1) {
-      throw new TypeError(
-        'group_left requires the right side to have unique matching labels',
-      );
-    }
-    if (cardinality === 'one-to-many' && leftGroup.length > 1) {
-      throw new TypeError(
-        'group_right requires the left side to have unique matching labels',
-      );
     }
   }
 }

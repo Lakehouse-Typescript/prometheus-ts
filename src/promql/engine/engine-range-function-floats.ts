@@ -3,7 +3,9 @@ import type { RangeFunctionOptions, RangeFunctionProgress, RangeFunctionSeriesDa
 import type { RangeFunctionResult } from './engine-range-function-basic.js';
 import { floatSampleHasCounterReset } from './engine-histogram-counter.js';
 import { extrapolationFactor } from './engine-histogram-interpolation.js';
-import { incrementCompensatedSum, type CompensatedSum } from './engine-statistics.js';
+import {
+  compensatedSumValue, incrementCompensatedSum, type CompensatedSum,
+} from './engine-statistics.js';
 
 export function* evaluateSpecialFloatRangeFunctionSteps(
   options: RangeFunctionOptions,
@@ -134,8 +136,7 @@ function* integralSteps(
 ): Generator<RangeFunctionYield, number, RangeFunctionResume> {
   const requested = options.functionParameters[0] ?? 2;
   const strategy = Number.isInteger(requested) && requested >= 0 && requested <= 2 ? requested : 2;
-  let sum = 0;
-  let correction = 0;
+  const sum = { value: 0, correction: 0 };
   for (let index = 1; index < data.floatSamples.length; index += 1) {
     progress.processedSamples += 1;
     if (progress.processedSamples % 1_024 === 0) {yield { kind: 'checkpoint' };}
@@ -144,27 +145,34 @@ function* integralSteps(
     const current = data.floatSamples[index]!;
     const previousValue = Number.isNaN(previous.value) ? 0 : previous.value;
     const currentValue = Number.isNaN(current.value) ? 0 : current.value;
-    const intervalValue = integralIntervalValue(strategy, previousValue, currentValue);
-    const area = intervalValue * ((current.timestamp - previous.timestamp) / 1_000);
-    if (Number.isFinite(sum) && Number.isFinite(area)) {
-      const next = sum + area;
-      correction += Math.abs(sum) >= Math.abs(area) ? (sum - next) + area : (area - next) + sum;
-      sum = next;
-    } else {
-      sum += area;
-      correction = 0;
+    const interval = integralIntervalValue(
+      strategy, previousValue, currentValue,
+    );
+    if (interval.value !== 0 || interval.correction !== 0) {
+      const seconds = (current.timestamp - previous.timestamp) / 1_000;
+      sum.correction += interval.correction * seconds;
+      incrementCompensatedSum(sum, interval.value * seconds);
     }
   }
-  return Number.isFinite(sum) ? sum + correction : sum;
+  return compensatedSumValue(sum);
 }
 
-function integralIntervalValue(strategy: number, previous: number, current: number): number {
-  if (strategy === 0) {return previous;}
-  if (strategy === 1) {return current;}
-  const combined = previous + current;
-  if (Number.isFinite(combined)) {return combined / 2;}
-  if (Number.isFinite(previous) && Number.isFinite(current)) {return previous / 2 + current / 2;}
-  return combined / 2;
+function integralIntervalValue(
+  strategy: number, previous: number, current: number,
+): CompensatedSum {
+  if (strategy === 0) {return { value: previous, correction: 0 };}
+  if (strategy === 1) {return { value: current, correction: 0 };}
+  let average = { value: previous, correction: 0 };
+  incrementCompensatedSum(average, current);
+  if (!Number.isFinite(average.value)
+    && Number.isFinite(previous) && Number.isFinite(current)) {
+    average = { value: previous / 2, correction: 0 };
+    incrementCompensatedSum(average, current / 2);
+  } else {
+    average.value /= 2;
+    average.correction /= 2;
+  }
+  return average;
 }
 
 function* madSteps(

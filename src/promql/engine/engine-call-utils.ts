@@ -7,6 +7,12 @@ import type { PromQLQueryContext } from './engine-query-cost.js';
 
 export type ClassicFractionGroup = { labels: readonly Label[]; buckets: { upperBound: number; count: number }[] };
 
+export function formatHistogramQuantileLabel(value: number): string {
+  const formatted = formatPrometheusFloat(value);
+  return Number.isFinite(value) && !/[.eE]/u.test(formatted)
+    ? `${formatted}.0` : formatted;
+}
+
 export function isTemporalFunction(name: string): name is 'end' | 'range' | 'start' | 'step' {
   return name === 'end' || name === 'range' || name === 'start' || name === 'step';
 }
@@ -79,7 +85,7 @@ export function appendHistogramQuantileLabels(
 ): void {
   for (const sample of samples) {
     const labels = new Map(sample.labels.map(({ name, value }) => [name, value]));
-    labels.set(labelName, formatPrometheusFloat(quantile));
+    labels.set(labelName, formatHistogramQuantileLabel(quantile));
     results.push(withDropMetricNameMarker({
       labels: normalizeLabels([...labels].map(([name, value]) => ({ name, value }))),
       timestamp,
@@ -113,7 +119,10 @@ export function validateRangeModifier(name: string, modifier: 'anchored' | 'smoo
   const supported = modifier === 'anchored'
     ? ['changes', 'delta', 'increase', 'rate', 'resets']
     : ['delta', 'increase', 'rate'];
-  if (!supported.includes(name)) {throw new TypeError(`${modifier} is not supported with ${name}`);}
+  if (!supported.includes(name)) {
+    throw new TypeError(`${modifier} modifier can only be used with: `
+      + `${supported.join(', ')} - not with ${name}`);
+  }
 }
 
 export function isClampFunction(name: string): boolean {

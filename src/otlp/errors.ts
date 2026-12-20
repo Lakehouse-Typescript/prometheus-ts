@@ -1,9 +1,5 @@
-export class OtlpRequestError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'OtlpRequestError';
-  }
-}
+import { OtlpRequestError } from '../error-definitions.js';
+export { OtlpRequestError } from '../error-definitions.js';
 
 export function parseOtlpInput<T>(parse: () => T): T {
   try {

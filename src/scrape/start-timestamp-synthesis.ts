@@ -137,7 +137,8 @@ function bucketCounts(histogram: NativeHistogram, side: 'negative' | 'positive')
 }
 
 function sameCustomValues(left: readonly number[], right: readonly number[]): boolean {
-  return left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
+  return left.length === right.length
+    && left.every((value, index) => value === right[index]);
 }
 
 function widenHistogramZeroThreshold(
@@ -293,9 +294,11 @@ function lowerBucketExists(current: NativeHistogram, baseline: NativeHistogram, 
   return false;
 }
 
-function histogramReset(currentInput: NativeHistogram, baselineInput: NativeHistogram): boolean {
+function histogramReset(
+  currentInput: NativeHistogram,
+  baselineInput: NativeHistogram,
+): boolean {
   if (currentInput.counterResetHint === 'reset') {return true;}
-  if (currentInput.counterResetHint === 'no-reset') {return false;}
   if (currentInput.schema !== CUSTOM_BUCKET_SCHEMA
     && baselineInput.schema !== CUSTOM_BUCKET_SCHEMA
     && currentInput.schema > baselineInput.schema) {return true;}
@@ -361,10 +364,11 @@ function subtractFloatBuckets(
 }
 
 function subtractHistogram(currentInput: NativeHistogram, baselineInput: NativeHistogram): NativeHistogram | undefined {
+  // Check the original layouts before alignment can hide a reset.
+  if (histogramReset(currentInput, baselineInput)) {return undefined;}
   const aligned = alignHistograms(currentInput, baselineInput);
   if (!aligned) {return undefined;}
   const { current, baseline } = aligned;
-  if (histogramReset(current, baseline)) {return undefined;}
   const negative = current.representation === 'integer'
     ? subtractIntegerBuckets(current, baseline, 'negative')
     : subtractFloatBuckets(current, baseline, 'negative');
@@ -380,23 +384,30 @@ function subtractHistogram(currentInput: NativeHistogram, baselineInput: NativeH
     customValues: current.customValues,
     counterResetHint: current.counterResetHint,
   };
-  return current.representation === 'integer'
-    ? createNativeHistogram({
-      representation: 'integer',
-      ...common,
-      count: (current.count as bigint) - (baseline.count as bigint),
-      zeroCount: (current.zeroCount as bigint) - (baseline.zeroCount as bigint),
-      negativeDeltas: (negative as Readonly<{ spans: readonly HistogramSpan[]; deltas: readonly bigint[] }>).deltas,
-      positiveDeltas: (positive as Readonly<{ spans: readonly HistogramSpan[]; deltas: readonly bigint[] }>).deltas,
-    })
-    : createNativeHistogram({
-      representation: 'float',
-      ...common,
-      count: (current.count as number) - (baseline.count as number),
-      zeroCount: (current.zeroCount as number) - (baseline.zeroCount as number),
-      negativeCounts: (negative as Readonly<{ spans: readonly HistogramSpan[]; counts: readonly number[] }>).counts,
-      positiveCounts: (positive as Readonly<{ spans: readonly HistogramSpan[]; counts: readonly number[] }>).counts,
-    });
+  try {
+    return current.representation === 'integer'
+      ? createNativeHistogram({
+        representation: 'integer',
+        ...common,
+        count: (current.count as bigint) - (baseline.count as bigint),
+        zeroCount:
+          (current.zeroCount as bigint) - (baseline.zeroCount as bigint),
+        negativeDeltas: (negative as { deltas: readonly bigint[] }).deltas,
+        positiveDeltas: (positive as { deltas: readonly bigint[] }).deltas,
+      })
+      : createNativeHistogram({
+        representation: 'float',
+        ...common,
+        count: (current.count as number) - (baseline.count as number),
+        zeroCount:
+          (current.zeroCount as number) - (baseline.zeroCount as number),
+        negativeCounts: (negative as { counts: readonly number[] }).counts,
+        positiveCounts: (positive as { counts: readonly number[] }).counts,
+      });
+  } catch (error) {
+    if (error instanceof RangeError) {return undefined;}
+    throw error;
+  }
 }
 
 function synthesizeHistogram(
@@ -428,10 +439,17 @@ function synthesizeHistogram(
   let adjustedHistogram = baselineHistogram === undefined
     ? histogram
     : subtractHistogram(histogram, baselineHistogram);
+  if (reset && histogram.counterResetHint === 'no-reset') {
+    adjustedHistogram = createNativeHistogram({
+      ...histogram, counterResetHint: 'reset',
+    });
+  }
   if (adjustedHistogram === undefined) {
     startTimestamp = resetTimestamp(sample.timestamp);
     baselineHistogram = undefined;
-    adjustedHistogram = histogram;
+    adjustedHistogram = createNativeHistogram({
+      ...histogram, counterResetHint: 'reset',
+    });
   }
   const normalized = createNativeHistogramSample({
     ...sample,

@@ -8,6 +8,7 @@ import { removeMetricName, isComparison, scalar, applyOperator, vector, compareV
 import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-query-context.js';
 import { divideNativeHistogramByScalar, scaleNativeHistogram } from './engine-histogram-operations.js';
 import { sampleWithLabels } from './engine-function-helpers.js';
+import { validateVectorMatchGroups } from './engine-vector-match-validation.js';
 
 export class PromQLBinaryEvaluationService {
   constructor(private readonly runtime: PromQLBinaryEvaluationContext) {}
@@ -20,6 +21,7 @@ evaluateBinary(
     timestamp: number,
     context: PromQLQueryContext,
     vectorMatching?: VectorMatching,
+    position?: string,
   ): PromQLValue {
     if (vectorMatching && (left.kind !== 'vector' || right.kind !== 'vector')) {
       throw new TypeError('Vector matching modifiers require two instant vectors');
@@ -36,7 +38,10 @@ evaluateBinary(
     if (left.kind !== 'vector' || right.kind !== 'vector') {
       throw new TypeError('Binary operations cannot combine these PromQL value types');
     }
-    return this.evaluateVectorVectorBinary(operator, useBool, left, right, timestamp, context, vectorMatching);
+    return this.evaluateVectorVectorBinary(
+      operator, useBool, left, right, timestamp, context, vectorMatching,
+      position,
+    );
   }
 
 evaluateScalarBinary(operator: string, useBool: boolean, left: number, right: number): PromQLValue {
@@ -111,7 +116,10 @@ evaluateHistogramScalar(
         return undefined;
       }
       const trimmed = trimNativeHistogram(sample.histogram, value, operator === '</');
-      return trimmed ? this.markBinaryOutput({ ...sample, labels: this.binaryOutputLabels(sample.labels, true), histogram: trimmed }, true, sample) : undefined;
+      if (!trimmed) {return undefined;}
+      return this.markBinaryOutput(
+        { ...sample, histogram: trimmed }, false, sample,
+      );
     }
     if (scalarOnLeft && operator !== '*') {
       this.annotateHistogramBinaryOmission(operator, sample, 'because this operation requires the histogram on the left side.', context);
@@ -125,10 +133,6 @@ evaluateHistogramScalar(
     const histogram = operator === '/' && !scalarOnLeft
       ? divideNativeHistogramByScalar(sample.histogram, value)
       : scaleNativeHistogram(sample.histogram, value);
-    if (!histogram) {
-      this.annotateHistogramBinaryOmission(operator, sample, 'because the scaled histogram exceeds the supported bucket population range.', context);
-      return undefined;
-    }
     return this.markBinaryOutput({ ...sample, labels: this.binaryOutputLabels(sample.labels, true), histogram }, true, sample);
   }
 
@@ -179,6 +183,7 @@ evaluateVectorVectorBinary(
     timestamp: number,
     context: PromQLQueryContext,
     vectorMatching?: VectorMatching,
+    position?: string,
   ): PromQLValue {
     if (vectorMatching?.cardinality && isSetOperator(operator)) {
       throw new TypeError('Set operators do not accept group_left or group_right');
@@ -214,6 +219,7 @@ evaluateVectorVectorBinary(
             context,
             vectorMatching,
             resultKeys,
+            position,
           );
           if (sample) {results.push(sample);}
         }
@@ -224,13 +230,19 @@ evaluateVectorVectorBinary(
     const rightByKey = groupSamplesByKey(right.samples, matchKey);
     const setResult = this.evaluateSetOperator(operator, left, right, leftByKey, rightByKey, matchKey);
     if (setResult !== undefined) {return setResult;}
-    this.validateVectorCardinality(leftByKey, rightByKey, cardinality);
+    this.validateVectorCardinality(
+      leftByKey, rightByKey, cardinality, vectorMatching,
+    );
     const pairs = buildBinaryPairs(left, right, leftByKey, rightByKey, matchKey, cardinality);
     appendFillPairs(pairs, left, right, leftByKey, rightByKey, matchKey, vectorMatching, timestamp, this.runtime.state.enableTypeAndUnitLabels);
     const results: PromQLVectorSample[] = [];
     const resultKeys = new Set<string>();
     for (const pair of pairs) {
-      const sample = this.runtime.cooperativeVectorBinary.evaluateVectorBinaryPair(operator, useBool, pair, timestamp, context, vectorMatching, resultKeys);
+      const sample = this.runtime.cooperativeVectorBinary
+        .evaluateVectorBinaryPair(
+        operator, useBool, pair, timestamp, context, vectorMatching, resultKeys,
+        position,
+      );
       if (sample) {results.push(sample);}
     }
     return vector(results);
@@ -255,20 +267,13 @@ validateVectorCardinality(
     leftByKey: Map<string, PromQLVectorSample[]>,
     rightByKey: Map<string, PromQLVectorSample[]>,
     cardinality: NonNullable<VectorMatching['cardinality']> | 'one-to-one',
+    matching: VectorMatching | undefined,
   ): void {
-    for (const [key, leftGroup] of leftByKey) {
-      const rightGroup = rightByKey.get(key) ?? [];
-      if (rightGroup.length === 0) {continue;}
-      if (cardinality === 'one-to-one' && (leftGroup.length > 1 || rightGroup.length > 1)) {
-        throw new TypeError('Many-to-many vector matching is not supported for this operation');
-      }
-      if (cardinality === 'many-to-one' && rightGroup.length > 1) {
-        throw new TypeError('group_left requires the right side to have unique matching labels');
-      }
-      if (cardinality === 'one-to-many' && leftGroup.length > 1) {
-        throw new TypeError('group_right requires the left side to have unique matching labels');
-      }
-    }
+    const validation = validateVectorMatchGroups(
+      leftByKey, rightByKey, cardinality, matching,
+      this.runtime.state.enableTypeAndUnitLabels,
+    );
+    while (!validation.next().done) {}
   }
 
 binaryOutputLabels(labels: readonly Label[], dropName: boolean): readonly Label[] {
