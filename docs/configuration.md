@@ -1,7 +1,7 @@
 # Configuration
 
-Start with the [quickstart configuration](../README.md#quickstart) to scrape the
-server's own metrics. The server reads settings from three places.
+Start with the [quickstart configuration](../README.md#quick-start) to scrape
+the server's own metrics. The server reads settings from three places.
 
 - **Scrape jobs, rules, retention, and remote endpoints**. `prometheus.yml` via
   `--config.file`
@@ -175,8 +175,8 @@ storage:
 
 Age defaults to `15d`. Set `time: 0s` to turn off age-based retention. The size
 limit is optional. When either policy reaches its limit, storage removes the
-oldest eligible blocks. The size budget applies to persisted blocks. The head
-and write-ahead log (WAL) follow their own lifecycle.
+oldest eligible blocks. The size budget includes persisted blocks and the
+write-ahead log (WAL). The active head remains available as the WAL grows.
 
 Run one server process per TSDB path. Clean shutdown removes the path's `LOCK`
 file. New lock records include the process ID and host name. On Linux, they also

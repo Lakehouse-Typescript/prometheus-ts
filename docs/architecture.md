@@ -51,7 +51,8 @@ flowchart LR
    tombstones, and XOR, XOR2, or native histogram chunks. Chunk segments are
    written to the temporary block in bounded 4 MiB batches and the block index
    is written incrementally. The completed files are synced before the block is
-   promoted atomically. Time and size retention apply to the blocks. Head
+   promoted atomically. Time retention applies to blocks, and size retention
+   includes the WAL when selecting blocks to remove. Head
    reconstruction yields between batches, and the replacement block and head
    views are installed together. `TimeSeriesDatabase.compact()` returns the
    created blocks with full series data by default; pass
@@ -96,7 +97,10 @@ remote-read response buffering. Size the process heap for the samples held until
 the next head compaction, active-series indexes, and expected concurrent query
 work. Ingest rate, block duration, out-of-order window, series cardinality, and
 histogram density shape that working set. `retention.size` budgets persisted
-block files on disk, while `retention.time` sets the queryable history.
+blocks and WAL files on disk, while `retention.time` sets the queryable history.
+
+Run `npm run bench:head-query-cache` to measure sequential head reads beyond
+the bounded query cache. Pass a sample count after `--` to change the workload.
 
 The metrics endpoint reports allocated backing bytes for the active head's
 sample-store buffers and packed series-index buffers. Pair these figures with

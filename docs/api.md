@@ -17,7 +17,7 @@ On this page
 ## Query over HTTP
 
 Use an instant query to evaluate an expression at one time. With the
-[quickstart](../README.md#quickstart) running, check the self-scrape:
+[quickstart](../README.md#quick-start) running, check the self-scrape:
 
 ```sh
 curl -fsSG 'http://127.0.0.1:9090/api/v1/query' \
@@ -239,7 +239,7 @@ Start the server with `--web.enable-admin-api` to enable these `POST` and
 
 ## Use the TypeScript API
 
-After [building from a checkout](../README.md#1-build-from-a-checkout), save
+After [building from a checkout](../README.md#development), save
 this as `query-metrics.mjs` in the repository root. It parses two samples,
 stores them locally, and uses PromQL to total the request counts.
 

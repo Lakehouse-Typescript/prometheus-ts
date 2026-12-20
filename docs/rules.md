@@ -13,7 +13,7 @@ On this page
 
 ## Add a rule group
 
-With the [quickstart](../README.md#quickstart) running, save the rules below
+With the [quickstart](../README.md#quick-start) running, save the rules below
 as `self-rules.yml` next to `prometheus.yml`.
 
 ```yaml
@@ -134,7 +134,9 @@ alerting:
 `global.external_labels` adds labels to outgoing alerts, and
 `alerting.alert_relabel_configs` shapes their payload. The notifier sends to
 Alertmanager API v2, refreshes firing alerts periodically, and retains
-resolved alerts for delivery. List destinations at `/api/v1/alertmanagers`
+resolved alerts for delivery. New and resolved alerts are sent promptly.
+The default minimum resend delay is one minute and can be set with
+`--rules.alert.resend-delay`. List destinations at `/api/v1/alertmanagers`
 and inspect notification counters at `/metrics`.
 
 Use any supported [discovery provider](discovery.md) for dynamic destinations.

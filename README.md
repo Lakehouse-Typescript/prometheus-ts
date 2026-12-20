@@ -6,6 +6,9 @@ A TypeScript monitoring server for Node.js. It scrapes metrics, stores them on
 disk, and lets you query them with PromQL. It can record query results as new
 metrics and send alerts to Alertmanager.
 
+[Quick start](#quick-start) · [Guides](#guides) ·
+[Development](#development) · [License](#license)
+
 ## Install
 
 Install the package in your project with Node.js 22.19 or later:

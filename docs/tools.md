@@ -1,7 +1,7 @@
 # Command line
 
 Run the examples from the repository root after building the project.
-[Build instructions](../README.md#1-build-from-a-checkout)
+[Development instructions](../README.md#development)
 
 | Entry point | From a checkout | Installed binary |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ On this page
 ## Validate and inspect configuration
 
 Use the quickstart configuration to check the file and inspect the
-`prometheus` job. [Quickstart](../README.md#quickstart)
+`prometheus` job. [Quickstart](../README.md#quick-start)
 
 ```sh
 node dist/promtool.js check config prometheus.yml

@@ -23,7 +23,7 @@ global:
 ```
 
 Check the config and start the server with the same feature flag.
-[Build instructions](../../README.md#1-build-from-a-checkout)
+[Development instructions](../../README.md#development)
 
 ```sh
 node dist/promtool.js check config prometheus.yml --enable-feature=openmetrics2
