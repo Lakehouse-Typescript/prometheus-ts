@@ -250,6 +250,10 @@ Start the server with `--web.enable-admin-api` to enable these `POST` and
 | `/api/v1/admin/tsdb/delete_series` | Deletes samples matching repeated `match[]` selectors and optional inclusive `start` and `end` timestamps. |
 | `/api/v1/admin/tsdb/clean_tombstones` | Compacts previously deleted samples out of stored data. |
 
+Snapshots include the deletion journal alongside persisted blocks. Run
+`clean_tombstones` before taking a snapshot to rewrite blocks with deleted
+samples removed.
+
 ## Use the TypeScript API
 
 After [building from a checkout](../README.md#development), save

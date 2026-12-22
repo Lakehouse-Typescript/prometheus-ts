@@ -42,6 +42,11 @@ On this page
 | Federation | `/federate` selects current samples with repeated `match[]` selectors and adds external labels. Supports Prometheus text, protobuf encodings, and opt-in OpenMetrics 2.0. |
 | Head snapshot | `memory-snapshot-on-shutdown` saves the retained server head, metadata, exemplars, and WAL position. Startup validates the snapshot and replays later records. |
 
+The TSDB reads Prometheus blocks in the data directory and blocks in the
+server's `blocks/` directory. When both layouts contain blocks, the library's
+`blockDirectory` option selects the desired directory. Native histogram chunks
+include custom buckets, and the reader also handles the older local encoding.
+
 ## Metric metadata and start timestamps
 
 Scrapes, Remote Write, OTLP, and recording rules contribute metric-family
