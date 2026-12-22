@@ -43,7 +43,9 @@ npx prometheus-ts --config.file=prometheus.yml --web.listen-address=127.0.0.1:90
 ```
 
 Run `up{job="prometheus"}` on the [query page](http://127.0.0.1:9090/query).
-A result of `1` means the scrape succeeded. See
+A result of `1` means the scrape succeeded. The server metric
+`prometheus_target_scrape_iterations_missed_total` counts scheduled scrapes
+skipped while processing or waiting. See
 [Targets](http://127.0.0.1:9090/targets) for scrape status.
 
 ## Guides

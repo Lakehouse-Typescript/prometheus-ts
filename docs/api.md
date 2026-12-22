@@ -128,9 +128,14 @@ windows.
 
 The shared query resource budget is visible through the query-preparation
 self-metrics, including current units, the configured limit, and rejected
-reservation attempts. When active query work reaches the configured budget,
+reservation attempts. Preparing a series reserves eight units for its labels
+and indexing. When active query work reaches the configured budget,
 the server returns HTTP 503 with `errorType: "resource_limit"`; set a higher
 explicit value to support larger concurrent query working sets.
+
+`label_replace` and `label_join` support values up to 1,048,576 characters.
+The query also has a 33,554,432-character transformation budget. Queries that
+exceed either limit return an execution error.
 
 For one query, `timeout` can shorten the server deadline. Set `limit` to cap
 returned vector or matrix series. A truncated response includes a warning,
@@ -285,6 +290,17 @@ head range promotes through exponential levels up to 10% of the configured
 retention, capped at 31 days. With time retention disabled, the maximum is 31
 days. When an integration explicitly sets `blockDurationMs` without a maximum,
 its blocks keep that configured duration.
+
+The database accepts timestamps up to 10 minutes ahead of the current clock.
+Set `maxFutureTimeMs` when opening the database to adjust this window.
+Scrapes drop individual samples beyond the window and log the count. Remote
+writes and direct appends return an error for a batch containing such a sample.
+Opening the database removes WAL samples beyond the configured window during
+recovery. Set the window before opening if those timestamps need to be kept.
+
+Series deletion applies to the matching series and their stored time ranges
+at deletion time. Later samples beyond those ranges and newly created series
+remain available after tombstone cleanup.
 
 Run `node query-metrics.mjs`. It prints `15` and removes the temporary
 database. The TypeScript query API accepts instant and range requests with a

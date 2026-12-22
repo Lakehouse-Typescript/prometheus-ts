@@ -107,6 +107,13 @@ timestamps in Unix seconds. It accepts the same time bounds and selectors as
 `dump`. Import expects explicit sample timestamps and a `# EOF` marker.
 It groups samples into aligned two-hour blocks and retains metadata and
 exemplars. Repeat `--label NAME=VALUE` to attach or replace labels.
+File input is read incrementally. Use `-` as the input path to read from
+standard input. The importer sorts samples in a temporary SQLite database
+under the output directory, so allow space for the input, temporary database,
+and generated blocks. The temporary database is removed when the import
+finishes or reports an error. If the process is terminated, remove its
+`.promtool-backfill-*` directory after confirming the import has stopped.
+The streaming API can set `temporaryDirectory` to use another disk.
 
 Pass `--enable-feature=openmetrics2` for 2.0 import or export.
 [OpenMetrics 2.0](practices/openmetrics2.md)
