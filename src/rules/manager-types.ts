@@ -6,6 +6,8 @@ export type RuleManagerOptions = Readonly<{
   allowUnquotedUTF8Names?: boolean;
   enableTypeAndUnitLabels?: boolean;
   autoRecordingMetadata?: boolean;
+  /** Notify with the changed group key and its alerts after each evaluation. */
+  notifyByGroup?: boolean;
   /**
    * Restore the `for` state of pending alerts from stored ALERTS_FOR_STATE series
    * after the first evaluation of each group the manager starts with, as Prometheus

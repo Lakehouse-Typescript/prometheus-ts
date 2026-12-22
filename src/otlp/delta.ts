@@ -18,7 +18,7 @@ type DeltaState = (
       startTime: bigint;
       endTime: bigint;
       count: bigint;
-      sum: number;
+      sum: number | undefined;
       bounds: readonly number[];
       bucketCounts: readonly bigint[];
     }>
@@ -189,7 +189,7 @@ function validateDeltaHistogramPoint(
   ) {
     return 'OTLP HistogramDataPoint counts must be uint64';
   }
-  if (point.count === 0n && point.sum !== 0) {
+  if (point.count === 0n && (point.sum ?? 0) !== 0) {
     return 'OTLP HistogramDataPoint sum must be zero when count is zero';
   }
   if (
@@ -509,7 +509,10 @@ export class OtlpDeltaToCumulativeProcessor {
           inputStart: point.startTimeUnixNano,
           inputFingerprint: pointFingerprint(point),
           count: (contiguous ? previous.count : 0n) + point.count,
-          sum: (contiguous ? previous.sum : 0) + point.sum,
+          sum: point.sum === undefined ||
+            (contiguous && previous.sum === undefined)
+            ? undefined
+            : (contiguous ? previous.sum! : 0) + point.sum,
           bounds: point.explicitBounds,
           bucketCounts: Object.freeze(
             point.bucketCounts.map(
@@ -529,11 +532,12 @@ export class OtlpDeltaToCumulativeProcessor {
           );
         }
         this.remember(key, state);
+        const { sum: _sum, ...rest } = point;
         return Object.freeze({
-          ...point,
+          ...rest,
           startTimeUnixNano: state.startTime,
           count: state.count,
-          sum: state.sum,
+          ...(state.sum === undefined ? {} : { sum: state.sum }),
           bucketCounts: state.bucketCounts,
         });
       })

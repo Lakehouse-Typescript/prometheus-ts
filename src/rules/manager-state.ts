@@ -25,6 +25,9 @@ import { log } from '../util/logger.js';
 
 export abstract class RuleManagerState {
   protected readonly alerts = new Map<string, MutableAlert>();
+  protected readonly alertsByGroup = new Map<
+    string, Map<string, MutableAlert>
+  >();
   protected readonly recordingRuleSeries = new Map<
     string,
     {
@@ -47,8 +50,10 @@ export abstract class RuleManagerState {
     | ((
         alerts: readonly AlertStatus[],
         timestamp: number,
+        groupKey?: string,
       ) => void | Promise<void>)
     | undefined;
+  protected readonly notifyByGroup: boolean;
   protected readonly externalUrl: string;
   protected readonly ruleEvaluationLimiter: RuleEvaluationLimiter | undefined;
   protected ruleEvaluationBatches = new Map<
@@ -71,6 +76,7 @@ export abstract class RuleManagerState {
       | ((
           alerts: readonly AlertStatus[],
           timestamp: number,
+          groupKey?: string,
         ) => void | Promise<void>)
       | undefined = undefined,
     externalUrl = '',
@@ -78,6 +84,7 @@ export abstract class RuleManagerState {
   ) {
     this.storage = storage;
     this.onAlertsChanged = onAlertsChanged;
+    this.notifyByGroup = options.notifyByGroup ?? false;
     this.externalUrl = externalUrl;
     this.queryEngine = queryEngine;
     this.externalLabels = externalLabels;
@@ -139,6 +146,27 @@ export abstract class RuleManagerState {
     }
   }
 
+  protected groupAlerts(groupKey: string): ReadonlyMap<string, MutableAlert> {
+    return this.alertsByGroup.get(groupKey) ?? new Map();
+  }
+
+  protected setAlert(alert: MutableAlert): void {
+    this.alerts.set(alert.key, alert);
+    let group = this.alertsByGroup.get(alert.group);
+    if (!group) {
+      group = new Map();
+      this.alertsByGroup.set(alert.group, group);
+    }
+    group.set(alert.key, alert);
+  }
+
+  protected deleteAlert(key: string, groupKey: string): void {
+    this.alerts.delete(key);
+    const group = this.alertsByGroup.get(groupKey);
+    group?.delete(key);
+    if (group?.size === 0) {this.alertsByGroup.delete(groupKey);}
+  }
+
   start(): void {
     if (this.controller) {
       return;
@@ -189,6 +217,7 @@ export abstract class RuleManagerState {
   ): Promise<void> {
     const wasRunning = this.controller !== undefined;
     await this.stop();
+    const previousGroupKeys = this.groups.map(ruleGroupKey);
     const positions = new Map<string, Map<number, number>>();
     const nextGroups = new Map(groups.map((group) => [ruleGroupKey(group),
       group]));
@@ -267,7 +296,8 @@ export abstract class RuleManagerState {
       return [{ ...alert, key, ruleIndex: index }];
     });
     this.alerts.clear();
-    for (const alert of retainedAlerts) {this.alerts.set(alert.key, alert);}
+    this.alertsByGroup.clear();
+    for (const alert of retainedAlerts) {this.setAlert(alert);}
     this.recordingRuleSeries.clear();
     for (const [key, recorded] of retainedRecordings) {
       this.recordingRuleSeries.set(key, recorded);
@@ -286,7 +316,7 @@ export abstract class RuleManagerState {
       this.start();
     }
     try {
-      await this.notifyAlertsChanged(timestamp);
+      await this.notifyAlertsChanged(timestamp, undefined, previousGroupKeys);
     } catch (error) {
       log(
         'warn',
@@ -304,5 +334,9 @@ export abstract class RuleManagerState {
     group: RuleGroup,
     timestamp: number,
   ): Promise<void>;
-  protected abstract notifyAlertsChanged(timestamp: number): Promise<void>;
+  protected abstract notifyAlertsChanged(
+    timestamp: number,
+    groupKey?: string,
+    previousGroupKeys?: readonly string[],
+  ): Promise<void>;
 }

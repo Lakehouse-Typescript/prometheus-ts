@@ -19,6 +19,7 @@ import { divideNativeHistogramByScalarCooperatively, scaleNativeHistogramCoopera
 import {
   hasDropMetricNameMarker, withDropMetricNameMarker,
 } from './engine-query-context.js';
+import { appendUniqueBinaryResult } from './engine-binary-results.js';
 
 type SelectorProgress = { processed: number };
 
@@ -343,6 +344,7 @@ async evaluateScalarVectorBinaryCooperatively(
     }
     if (!vectorInput) {throw new TypeError('Expected one vector and one scalar');}
     const results: PromQLVectorSample[] = [];
+    const keys = new Set<string>();
     for (let index = 0; index < vectorInput.samples.length; index += 1) {
       const sample = vectorInput.samples[index]!;
       if (isNativeHistogramSample(sample)) {
@@ -355,13 +357,17 @@ async evaluateScalarVectorBinaryCooperatively(
           this.runtime.state.enableDelayedNameRemoval,
           this.runtime.state.enableTypeAndUnitLabels,
         );
-        if (result) {results.push(result);}
+        appendUniqueBinaryResult(results, keys, result);
       } else {
         const sampleVector = vector([sample]);
         const evaluated = left.kind === 'vector'
           ? this.runtime.binaryEvaluation.evaluateBinary(operator, useBool, sampleVector, right, timestamp, context)
           : this.runtime.binaryEvaluation.evaluateBinary(operator, useBool, left, sampleVector, timestamp, context);
-        if (evaluated.kind === 'vector') {results.push(...evaluated.samples);}
+        if (evaluated.kind === 'vector') {
+          for (const result of evaluated.samples) {
+            appendUniqueBinaryResult(results, keys, result);
+          }
+        }
       }
       if ((index + 1) % 1_024 === 0) {
         context.checkTimeout();

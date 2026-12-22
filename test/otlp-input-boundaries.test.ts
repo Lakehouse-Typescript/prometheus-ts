@@ -73,5 +73,9 @@ test.each([false, true])('bucketless histogram, NHCB %s', (convert) => {
   expect(result.rejectedDataPoints).toBe(0);
   expect(result.samples.map(({ labels, value }) => [
     labels.find(({ name }) => name === '__name__')?.value, value,
-  ])).toEqual([['latency_sum', 3], ['latency_count', 2]]);
+  ])).toEqual([
+    ['latency_sum', 3], ['latency_count', 2], ['latency_bucket', 2],
+  ]);
+  expect(result.samples[2]?.labels)
+    .toContainEqual({ name: 'le', value: '+Inf' });
 });

@@ -240,8 +240,6 @@ function parseKubernetesSelectors(
 
 function parseKubernetesAttachMetadata(
   value: unknown,
-  role: KubernetesSdRole,
-  selectorRoles: ReadonlySet<KubernetesSdRole>,
   context: string,
 ): KubernetesSdConfig['attachMetadata'] {
   const attachRecord =
@@ -274,52 +272,6 @@ function parseKubernetesAttachMetadata(
       `${context}.attach_metadata.cronjob`,
     ),
   });
-  const nodeMetadataRoles: readonly KubernetesSdRole[] = [
-    'pod',
-    'endpoints',
-    'endpointslice',
-  ];
-  const namespaceMetadataRoles: readonly KubernetesSdRole[] = [
-    'pod',
-    'endpoints',
-    'endpointslice',
-    'service',
-    'ingress',
-  ];
-  if (attachMetadata.node && !nodeMetadataRoles.includes(role)) {
-    throw new TypeError(
-      `${context}` +
-        '.attach_metadata.node is supported for ' +
-        'pod, endpoints, and endpointslice ' +
-        'roles',
-    );
-  }
-  if (attachMetadata.namespace && !namespaceMetadataRoles.includes(role)) {
-    throw new TypeError(
-      `${context}` +
-        '.attach_metadata.namespace is not ' +
-        'supported for ' +
-        `${role}` +
-        ' discovery',
-    );
-  }
-  if (
-    (attachMetadata.deployment ||
-      attachMetadata.job ||
-      attachMetadata.cronjob) &&
-    role !== 'pod'
-  ) {
-    throw new TypeError(
-      `${context}` +
-        '.attach_metadata.deployment, job, and ' +
-        'cronjob require the pod role',
-    );
-  }
-  if (role === 'pod' && selectorRoles.has('node') && !attachMetadata.node) {
-    throw new TypeError(
-      `${context}.selectors with role node require attach_metadata.node: true`,
-    );
-  }
   return attachMetadata;
 }
 
@@ -367,8 +319,6 @@ function parseKubernetesSdConfig(
   );
   const attachMetadata = parseKubernetesAttachMetadata(
     record.attach_metadata,
-    role,
-    selectorData.selectorRoles,
     context,
   );
   return Object.freeze({

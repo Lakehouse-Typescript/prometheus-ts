@@ -112,23 +112,37 @@ function translateUnit(unit: string, config: OtlpConfig): string {
   return translated;
 }
 
-function appendSuffix(
-  name: string,
-  suffix: string,
-  removePrevious = false,
-): string {
+function appendSuffix(name: string, suffix: string): string {
   if (!suffix) {
     return name;
   }
-  const base = removePrevious
-    ? name
-        .split('_')
-        .filter((token) => token !== suffix)
-        .join('_')
-    : name;
-  return base === suffix || base.endsWith(`_${suffix}`)
-    ? base
-    : `${base}_${suffix}`;
+  if (!name) {return suffix;}
+  if (name === suffix || name.endsWith(`_${suffix}`)) {return name;}
+  return `${name}_${suffix}`;
+}
+
+function appendMetricUnit(
+  name: string,
+  unit: string,
+  escapeName: boolean,
+): string {
+  if (!unit) {return name;}
+  const perIndex = unit.indexOf('_per_');
+  let main = unit;
+  let per = '';
+  if (perIndex >= 0) {
+    main = unit.slice(0, perIndex);
+    per = unit.slice(perIndex + 1);
+  } else if (unit.startsWith('per_')) {
+    main = '';
+    per = unit;
+  }
+  const hasMain = escapeName
+    ? name.split('_').includes(main)
+    : name.endsWith(main);
+  let result = main && !hasMain ? appendSuffix(name, main) : name;
+  if (per) {result = appendSuffix(result, per);}
+  return result;
 }
 
 function translatedMetricNames(
@@ -139,7 +153,7 @@ function translatedMetricNames(
   metricName: string;
   metricType: MetricType;
 }> {
-  const base = translateMetricName(metric.name, config);
+  let base = translateMetricName(metric.name, config);
   let type: MetricType;
   if (metric.data.kind === 'sum') {
     type = metric.data.isMonotonic ? 'counter' : 'gauge';
@@ -156,16 +170,28 @@ function translatedMetricNames(
   const strategyAddsSuffixes =
     config.translationStrategy === 'UnderscoreEscapingWithSuffixes' ||
     config.translationStrategy === 'NoUTF8EscapingWithSuffixes';
-  const unit = strategyAddsSuffixes ? translateUnit(metric.unit, config) : '';
-  const familyName = appendSuffix(base, unit);
-  let fullMetricName = familyName;
-  if (type === 'counter' && strategyAddsSuffixes) {
-    fullMetricName = appendSuffix(familyName, 'total', true);
-  } else if (type === 'gauge' && metric.unit === '1' && strategyAddsSuffixes) {
-    fullMetricName = appendSuffix(familyName, 'ratio', true);
+  const escapeName =
+    config.translationStrategy === 'UnderscoreEscapingWithSuffixes';
+  let typeSuffix = '';
+  if (strategyAddsSuffixes && type === 'counter') {
+    typeSuffix = 'total';
+  } else if (strategyAddsSuffixes && type === 'gauge' && metric.unit === '1') {
+    typeSuffix = 'ratio';
   }
+  if (typeSuffix) {
+    if (escapeName) {
+      base = base.split('_').filter((token) => token !== typeSuffix).join('_');
+    } else if (
+      base.endsWith(typeSuffix) && base.length > typeSuffix.length + 1
+    ) {
+      base = base.slice(0, -typeSuffix.length - 1);
+    }
+  }
+  const unit = strategyAddsSuffixes ? translateUnit(metric.unit, config) : '';
+  const familyName = appendMetricUnit(base, unit, escapeName);
+  const fullMetricName = appendSuffix(familyName, typeSuffix);
   return Object.freeze({
-    familyName,
+    familyName: typeSuffix === 'ratio' ? fullMetricName : familyName,
     metricName: fullMetricName,
     metricType: type,
   });

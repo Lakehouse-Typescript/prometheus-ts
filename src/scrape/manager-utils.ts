@@ -40,10 +40,7 @@ export async function readScrapeResponse(
   if (encoding === undefined || encoding === '' || encoding === 'identity') {
     decoder = undefined;
   } else if (encoding === 'gzip' || encoding === 'x-gzip') {
-    decoder = createGunzip({
-      flush: zlibConstants.Z_SYNC_FLUSH,
-      finishFlush: zlibConstants.Z_SYNC_FLUSH,
-    });
+    decoder = createGunzip();
   } else if (encoding === 'zstd') {
     if (!enableZstdScrape) {
       response.body.destroy();

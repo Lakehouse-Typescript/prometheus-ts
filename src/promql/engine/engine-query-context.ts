@@ -7,6 +7,7 @@ import type { PromQLQueryLogContext, PromQLQueryLogger } from '../query-log.js';
 import type { PrometheusTracingManager } from '../../tracing/manager.js';
 import type { QueryCostEstimate } from '../../storage/interfaces.js';
 import { getHeapStatistics } from 'node:v8';
+import { RE2JSSyntaxException } from 're2js';
 import { compareUtf8Strings as compareUtf8 } from '../../util/utf8.js';
 import {
   sampleReadUnits,
@@ -325,7 +326,8 @@ export function promQLExecutionError(error: unknown): unknown {
   ) {
     return error;
   }
-  return error instanceof TypeError || error instanceof RangeError
+  return error instanceof TypeError || error instanceof RangeError ||
+    error instanceof RE2JSSyntaxException
     ? new PromQLQueryExecutionError(error)
     : error;
 }

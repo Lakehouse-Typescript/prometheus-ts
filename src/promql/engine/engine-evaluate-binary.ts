@@ -9,6 +9,7 @@ import { withDropMetricNameMarker, hasDropMetricNameMarker } from './engine-quer
 import { divideNativeHistogramByScalar, scaleNativeHistogram } from './engine-histogram-operations.js';
 import { sampleWithLabels } from './engine-function-helpers.js';
 import { validateVectorMatchGroups } from './engine-vector-match-validation.js';
+import { appendUniqueBinaryResult } from './engine-binary-results.js';
 
 export class PromQLBinaryEvaluationService {
   constructor(private readonly runtime: PromQLBinaryEvaluationContext) {}
@@ -59,9 +60,10 @@ evaluateVectorScalarBinary(
     context: PromQLQueryContext,
   ): PromQLValue {
     const results: PromQLVectorSample[] = [];
+    const keys = new Set<string>();
     for (const sample of samples) {
       const result = this.evaluateVectorScalarSample(sample, operator, useBool, value, context);
-      if (result) {results.push(result);}
+      appendUniqueBinaryResult(results, keys, result);
     }
     return vector(results);
   }
@@ -74,9 +76,10 @@ evaluateScalarVectorBinary(
     context: PromQLQueryContext,
   ): PromQLValue {
     const results: PromQLVectorSample[] = [];
+    const keys = new Set<string>();
     for (const sample of samples) {
       const result = this.evaluateScalarVectorSample(sample, operator, useBool, value, context);
-      if (result) {results.push(result);}
+      appendUniqueBinaryResult(results, keys, result);
     }
     return vector(results);
   }

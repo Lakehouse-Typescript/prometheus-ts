@@ -1892,13 +1892,13 @@ describe('Prometheus configuration schema', () => {
                 {
                   role: 'pod',
                   api_server: 'http://k8s',
-                  selectors: [{ role: 'node' }],
+                  selectors: [{ role: 'service' }],
                 },
               ],
             },
           ],
         },
-        'require attach_metadata.node: true',
+        'role is not supported for Kubernetes pod discovery',
       ],
       [
         {
@@ -2518,13 +2518,13 @@ describe('Prometheus configuration schema', () => {
       },
       {
         field: 'kubernetes_sd_configs',
-        value: { role: 'service', attach_metadata: { node: true } },
-        message: 'supported for pod, endpoints, and endpointslice',
+        value: { role: 'service', attach_metadata: { node: 'invalid' } },
+        message: 'attach_metadata.node must be a boolean',
       },
       {
         field: 'kubernetes_sd_configs',
-        value: { role: 'pod', selectors: [{ role: 'node' }] },
-        message: 'require attach_metadata.node: true',
+        value: { role: 'pod', selectors: [{ role: 'service' }] },
+        message: 'role is not supported for Kubernetes pod discovery',
       },
       {
         field: 'oci_sd_configs',
@@ -2886,7 +2886,7 @@ describe('Prometheus configuration schema', () => {
           {
             job_name: 'kube-attach',
             kubernetes_sd_configs: [
-              { role: 'service', attach_metadata: { deployment: true } },
+              { role: 'service', attach_metadata: { deployment: 'invalid' } },
             ],
           },
         ],

@@ -50,10 +50,18 @@ export abstract class KubernetesDiscoveryBase {
       kinds.add('pod');
       kinds.add('service');
     }
-    if (this.config.attachMetadata.node || this.config.selectors.some(({ role }) => role === 'node')) {kinds.add('node');}
-    if (this.config.attachMetadata.namespace) {kinds.add('namespace');}
-    if (this.config.attachMetadata.deployment) {kinds.add('replicaset');}
-    if (this.config.attachMetadata.job || this.config.attachMetadata.cronjob) {kinds.add('job');}
+    const role = this.config.role;
+    const hasPods = role === 'pod' || role === 'endpoints'
+      || role === 'endpointslice';
+    if (hasPods && this.config.attachMetadata.node) {kinds.add('node');}
+    if (role !== 'node' && this.config.attachMetadata.namespace) {
+      kinds.add('namespace');
+    }
+    if (hasPods && this.config.attachMetadata.deployment) {
+      kinds.add('replicaset');
+    }
+    if (hasPods && (this.config.attachMetadata.job
+      || this.config.attachMetadata.cronjob)) {kinds.add('job');}
 
     const descriptors: ResourceDescriptor[] = [];
     for (const kind of kinds) {
@@ -87,12 +95,15 @@ export abstract class KubernetesDiscoveryBase {
       descriptor.selector.field,
     );
     let initialSyncComplete = false;
+    let backoffMs = 1_000;
     const update = (object: KubernetesObject): void => {
+      backoffMs = 1_000;
       const table = this.objects.get(descriptor.kind) as ResourceTable;
       table.set(objectKey(object), object as KubernetesRecord);
       this.scheduleTargetUpdate(onTargets);
     };
     const remove = (object: KubernetesObject): void => {
+      backoffMs = 1_000;
       const table = this.objects.get(descriptor.kind) as ResourceTable;
       table.delete(objectKey(object));
       this.scheduleTargetUpdate(onTargets);
@@ -110,9 +121,9 @@ export abstract class KubernetesDiscoveryBase {
     };
     informer.on(this.sdk.ERROR, onError);
     const stopped = abortPromise(signal);
-    let backoffMs = 1_000;
     try {
       while (!signal.aborted) {
+        const watchStartedAt = Date.now();
         failure = undefined;
         failurePromise = new Promise<void>((resolvePromise) => {
           signalFailure = resolvePromise;
@@ -132,6 +143,7 @@ export abstract class KubernetesDiscoveryBase {
           if (result === 'stop') {break;}
         }
         if (signal.aborted) {break;}
+        if (Date.now() - watchStartedAt >= 30_000) {backoffMs = 1_000;}
         await informer.stop();
         const detail = failure instanceof Error ? `: ${failure.message}` : '';
         log('warn', `Kubernetes SD ${this.config.role} ${descriptor.kind} watch will retry${detail}`);

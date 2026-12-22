@@ -322,9 +322,10 @@ export abstract class KubernetesDiscoveryBasicTargets extends KubernetesDiscover
       if (!address) {
         continue;
       }
-      const port = asRecord(
+      const endpoint = asRecord(
         asRecord(status.daemonEndpoints).kubeletEndpoint,
-      ).port;
+      );
+      const port = endpoint.Port ?? endpoint.port;
       const numericPort =
         typeof port === 'number' && Number.isSafeInteger(port) ? port : 10250;
       const labels: Record<string, string> = {};

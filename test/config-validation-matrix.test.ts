@@ -4,6 +4,18 @@ import { parsePrometheusConfig } from '../src/config/index.js';
 const scrape = (config: Record<string, unknown>) => ({ scrape_configs: [{ job_name: 'coverage', ...config }] });
 
 describe('configuration validation matrix', () => {
+  test('accepts Kubernetes metadata settings across discovery roles', () => {
+    const config = parsePrometheusConfig(scrape({
+      kubernetes_sd_configs: [
+        { role: 'service', attach_metadata: { deployment: true, node: true } },
+        { role: 'node', attach_metadata: { namespace: true } },
+        { role: 'pod', selectors: [{ role: 'node' }] },
+        { role: 'endpoints', attach_metadata: { cronjob: true } },
+      ],
+    }));
+    expect(config.scrapeConfigs[0]?.kubernetesSdConfigs).toHaveLength(4);
+  });
+
   test('rejects conflicting client settings at each configuration level', () => {
     const client = { http_config: {}, follow_redirects: false };
     const inputs = [
@@ -292,7 +304,9 @@ describe('configuration validation matrix', () => {
       { input: scrape({ consul_sd_configs: [{ services: 'api' }] }), message: 'services must be a sequence' },
       { input: scrape({ consul_sd_configs: [{ scheme: 'https', http_config: { basic_auth: { username: 'other', password: 'secret' } }, username: 'u', password: 'p' }] }), message: 'cannot be combined with authentication in http_config' },
       { input: scrape({ kubernetes_sd_configs: [{ role: 'pod', api_server: 'https://kube.example', kubeconfig_file: '/tmp/kubeconfig' }] }), message: 'kubeconfig_file are mutually exclusive' },
-      { input: scrape({ kubernetes_sd_configs: [{ role: 'node', attach_metadata: { namespace: true } }] }), message: 'attach_metadata.namespace is not supported' },
+      { input: scrape({ kubernetes_sd_configs: [{
+        role: 'node', attach_metadata: { namespace: 'invalid' },
+      }] }), message: 'attach_metadata.namespace must be a boolean' },
       { input: { remote_write: [{ url: 'https://write.example', headers: { 'Content-Type': 'custom' } }] }, message: 'is set by the remote write protocol' },
       { input: { remote_read: [{ url: 'https://read.example', headers: { 'Bad Header': 'value' } }] }, message: 'contains an invalid header name' },
       { input: { remote_read: [{ url: 'https://read.example', headers: { 'X-Test': 'one', 'x-test': 'two' } }] }, message: 'contains duplicate header' },

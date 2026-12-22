@@ -117,9 +117,6 @@ export const histogramFieldHandlers: Readonly<Record<number, HistogramFieldHandl
   16: (state, bytes, cursor, field) => {
     requireWireType(field, 2);
     const exemplar = readExemplar(readLengthDelimited(bytes, cursor, 'Prometheus protobuf native histogram exemplar'));
-    if (exemplar.timestamp === undefined) {
-      throw new TypeError('Prometheus protobuf native histogram exemplar is missing its timestamp');
-    }
     state.exemplars.push(exemplar);
     if (state.exemplars.length > maxBucketsPerSide) {throw new RangeError('Prometheus protobuf histogram has too many exemplars');}
     state.native = true;

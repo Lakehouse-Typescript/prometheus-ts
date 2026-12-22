@@ -219,7 +219,9 @@ function parseHistogramPoint(value: unknown): OtlpHistogramPoint {
     startTimeUnixNano: bigint(source.startTimeUnixNano, 'OTLP HistogramDataPoint startTimeUnixNano'),
     timeUnixNano: bigint(source.timeUnixNano, 'OTLP HistogramDataPoint timeUnixNano'),
     count: bigint(source.count, 'OTLP HistogramDataPoint count'),
-    sum: number(source.sum, 'OTLP HistogramDataPoint sum'),
+    ...(source.sum === undefined
+      ? {}
+      : { sum: number(source.sum, 'OTLP HistogramDataPoint sum') }),
     bucketCounts: Object.freeze(array(source.bucketCounts, 'OTLP HistogramDataPoint bucketCounts')
       .map((entry) => bigint(entry, 'OTLP HistogramDataPoint bucket count'))),
     explicitBounds: Object.freeze(array(source.explicitBounds, 'OTLP HistogramDataPoint explicitBounds')

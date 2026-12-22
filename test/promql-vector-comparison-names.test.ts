@@ -89,3 +89,24 @@ test('reports duplicate matches on the many side without grouping', async () => 
   expect(() => engine.evaluate(query, 1_000)).toThrow(message);
   await expect(engine.evaluateAsync(query, 1_000)).rejects.toThrow(message);
 });
+
+test('detects duplicate labels before an outer aggregation', async () => {
+  const input = [
+    sample('d_first', 1, {}),
+    sample('d_second', 2, {}),
+  ];
+  const engine = new PromQLQueryEngine({
+    ...storageFor(input),
+    selectRange: (matchers) => input
+      .filter((item) => matchesLabels(item.labels, matchers))
+      .map((item) => ({ labels: item.labels, samples: [item] })),
+  });
+  const query = 'sum({__name__=~"d_.*"} * 1)';
+  expect(() => engine.evaluate(query, 1_000)).toThrow('same labelset');
+  await expect(engine.evaluateAsync(query, 1_000))
+    .rejects.toThrow('same labelset');
+  expect(() => engine.evaluateRange(query, 1_000, 1_000, 1_000))
+    .toThrow('same labelset');
+  await expect(engine.evaluateRangeAsync(query, 1_000, 1_000, 1_000))
+    .rejects.toThrow('same labelset');
+});

@@ -567,6 +567,43 @@ describe('TSDB head, selectors and metadata', () => {
     await reopened.close();
   });
 
+  test('restores deleted ranges from full and blocks-only snapshots', async () => {
+    const { directory, db } = await database({ blockDurationMs: 2_000 });
+    const matcher = [{
+      name: '__name__', operator: '=' as const, value: 'snapshot_delete',
+    }];
+    await db.append([
+      sample('snapshot_delete', 1_000, 1),
+      sample('snapshot_delete', 1_500, 2),
+      sample('snapshot_delete', 3_000, 3),
+    ]);
+    await db.compact();
+    expect(db.blockMetadata().length).toBeGreaterThan(0);
+    await db.deleteSeries({ matchers: [matcher], start: 1_000, end: 1_000 });
+    const full = await db.snapshot();
+    const blocks = await db.snapshot({ skipHead: true });
+    await db.close();
+
+    for (const [snapshot, expected] of [
+      [full, [1_500, 3_000]],
+      [blocks, [1_500]],
+    ] as const) {
+      const restored = await TimeSeriesDatabase.open({
+        directory: join(directory, 'snapshots', snapshot.name),
+        blockDurationMs: 2_000,
+      });
+      try {
+        const samples = restored.selectRange(matcher, { start: 0, end: 3_000 });
+        const timestamps = samples.flatMap(
+          (series) => series.samples.map(({ timestamp }) => timestamp),
+        );
+        expect(timestamps).toEqual(expected);
+      } finally {
+        await restored.close();
+      }
+    }
+  });
+
   test('handles snapshot filesystem failures and aggregates shutdown errors', async () => {
     const empty = await database();
     const snapshot = await empty.db.snapshot();

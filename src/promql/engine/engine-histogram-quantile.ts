@@ -9,7 +9,9 @@ import {
   isNativeHistogramSample,
   type FloatSample,
 } from '../../model/sample.js';
-import { replacePrometheusRegex } from '../../util/prometheus-regex.js';
+import {
+  compilePrometheusRegex, replacePrometheusRegex,
+} from '../../util/prometheus-regex.js';
 import {
   PromQLQueryExecutionError,
   PromQLQuerySampleLimitError,
@@ -299,6 +301,7 @@ export class PromQLHistogramQuantileService {
     const replacement = asString(args[2]!, 'label_replace');
     const source = asString(args[3]!, 'label_replace');
     const pattern = asString(args[4]!, 'label_replace');
+    compilePrometheusRegex(pattern);
     const copiesWholeSource =
       pattern === '(.*)' && (replacement === '$1' || replacement === '${1}');
     const cacheKey = JSON.stringify([

@@ -96,13 +96,13 @@ export class RuleManager extends RuleManagerStatus {
       state.lastError = error instanceof Error ? error.message : String(error);
     } finally {
       if (this.forStateRestorePending.has(groupKey) &&
-        [...this.alerts.values()].some((alert) => alert.group === groupKey)) {
+        this.groupAlerts(groupKey).size > 0) {
         this.forStateRestorePending.delete(groupKey);
         this.restoreForState(group, timestamp);
       }
       state.evaluationDurationSeconds = (performance.now() - startedAt) / 1_000;
       try {
-        await this.notifyAlertsChanged(timestamp);
+        await this.notifyAlertsChanged(timestamp, groupKey);
       } catch (error) {
         log(
           'warn',
@@ -134,8 +134,8 @@ export class RuleManager extends RuleManagerStatus {
       state.lastError = message;
     }
     const groupKey = ruleGroupKey(group);
-    for (const [key, alert] of this.alerts) {
-      if (alert.group === groupKey && alert.ruleIndex === ruleIndex) {
+    for (const [key, alert] of this.groupAlerts(groupKey)) {
+      if (alert.ruleIndex === ruleIndex) {
         seenAlerts.add(key);
       }
     }
@@ -416,9 +416,8 @@ export class RuleManager extends RuleManagerStatus {
     const groupKey = ruleGroupKey(group);
     const previousAlerts =
       group.limit > 0
-        ? [...this.alerts.values()].filter(
-            (alert) => alert.group === groupKey
-              && alert.ruleIndex === ruleIndex,
+        ? [...this.groupAlerts(groupKey).values()].filter(
+            (alert) => alert.ruleIndex === ruleIndex,
           )
         : [];
     const ruleSeen = new Set<string>();
@@ -435,9 +434,9 @@ export class RuleManager extends RuleManagerStatus {
     // Like Prometheus, the limit applies to each alerting rule on its own. A rule over
     // the limit drops all of its alerts and reports an error.
     if (group.limit > 0 && ruleSeen.size > group.limit) {
-      for (const [key, alert] of this.alerts) {
-        if (alert.group === groupKey && alert.ruleIndex === ruleIndex) {
-          this.alerts.delete(key);
+      for (const [key, alert] of this.groupAlerts(groupKey)) {
+        if (alert.ruleIndex === ruleIndex) {
+          this.deleteAlert(key, groupKey);
         }
       }
       await this.writeAlertSamples(
@@ -529,11 +528,8 @@ export class RuleManager extends RuleManagerStatus {
           last,
         );
       }
-      for (const [key, alert] of this.alerts) {
-        if (
-          alert.group !== groupKey ||
-          alert.ruleIndex !== ruleIndex
-        ) {
+      for (const alert of this.groupAlerts(groupKey).values()) {
+        if (alert.ruleIndex !== ruleIndex) {
           continue;
         }
         const last = lastByLabels.get(
@@ -558,7 +554,7 @@ export class RuleManager extends RuleManagerStatus {
               ? timestamp + this.forGracePeriodMs - rule.forMs
               : activeAt + (timestamp - downAt);
         }
-        this.alerts.set(key, { ...alert, activeAt });
+        this.setAlert({ ...alert, activeAt });
       }
     }
   }
@@ -751,7 +747,7 @@ export class RuleManager extends RuleManagerStatus {
         lastActiveAt: timestamp,
         keepFiringSince: undefined,
       };
-      this.alerts.set(key, current);
+      this.setAlert(current);
       if (!this.forStateRestorePending.has(groupKey)) {
         output.push(...alertSeries(current, timestamp - group.queryOffsetMs));
       }
@@ -765,15 +761,15 @@ export class RuleManager extends RuleManagerStatus {
     output: Sample[],
   ): void {
     const groupKey = ruleGroupKey(group);
-    for (const [key, alert] of this.alerts) {
-      if (alert.group !== groupKey || seen.has(key)) {
+    for (const [key, alert] of this.groupAlerts(groupKey)) {
+      if (seen.has(key)) {
         continue;
       }
       if (alert.state === 'firing' && alert.keepFiringForMs > 0) {
         const keepFiringSince = alert.keepFiringSince ?? timestamp;
         if (timestamp - keepFiringSince < alert.keepFiringForMs) {
           const updated = { ...alert, keepFiringSince };
-          this.alerts.set(key, updated);
+          this.setAlert(updated);
           output.push(...alertSeries(updated, timestamp - group.queryOffsetMs));
           continue;
         }
@@ -787,7 +783,7 @@ export class RuleManager extends RuleManagerStatus {
       );
       output.push(staleMetric('ALERTS_FOR_STATE', alert.labels,
         timestamp - group.queryOffsetMs));
-      this.alerts.delete(key);
+      this.deleteAlert(key, groupKey);
     }
   }
 }

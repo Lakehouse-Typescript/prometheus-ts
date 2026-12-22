@@ -1,6 +1,8 @@
 import type { Expression } from '../ast.js';
 import type { Queryable } from '../../storage/interfaces.js';
 import type { Sample, TimeSeries } from '../../model/sample.js';
+import { compareLabelSets } from '../../model/labels.js';
+import { sortCooperatively } from '../../util/sort.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   promQLExecutionError,
@@ -50,6 +52,8 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
       context.checkTimeout();
       outputSeries.push({ labels: item.labels, samples: item.samples });
     }
+    outputSeries.sort((left, right) =>
+      compareLabelSets(left.labels, right.labels));
     return outputSeries;
   }
 
@@ -67,6 +71,9 @@ export class PromQLRangeEvaluationService extends PromQLRangeOutputService {
       context.checkTimeout();
       outputSeries.push({ labels: item.labels, samples: item.samples });
     }
+    await sortCooperatively(outputSeries,
+      (left, right) => compareLabelSets(left.labels, right.labels),
+      () => context.checkTimeout(true));
     return outputSeries;
   }
 

@@ -2010,13 +2010,20 @@ describe('scrape manager', () => {
       if (request.url === '/gzip') {
         response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4', 'content-encoding': 'gzip' });
         response.end(gzipSync('kept_metric{job="exporter"} 1\ndrop_me 2\n'));
+      } else if (request.url === '/truncated-gzip') {
+        response.writeHead(200, {
+          'content-type': 'text/plain; version=0.0.4',
+          'content-encoding': 'gzip',
+        });
+        response.end(gzipSync('partial_metric 1\n').subarray(0, -4));
       } else if (request.url === '/openmetrics') {
         response.writeHead(200, { 'content-type': 'application/openmetrics-text; version=1.0.0; escaping=allow-utf-8; charset=utf-8' });
         response.end('# HELP open_metric OpenMetrics sample\n# TYPE open_metric gauge\nopen_metric 3\n# EOF\n');
       } else if (request.url === '/fallback') {
         response.writeHead(200, { 'content-type': 'application/x-unknown' });
         response.end('fallback_metric 4\n');
-      } else if (request.url === '/identity') {
+      } else if (request.url === '/identity' ||
+        request.url === '/missing-name') {
         response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
         response.end('identity_metric 1\n');
       } else if (request.url === '/bad-encoding') {
@@ -2064,6 +2071,15 @@ describe('scrape manager', () => {
       { job_name: 'native-openmetrics2', metrics_path: '/native-limit', scrape_interval: '1s', scrape_protocols: ['PrometheusText0.0.4'], scrape_native_histograms: true, static_configs: [target] },
       { job_name: 'converted-limit', metrics_path: '/converted-limit', scrape_interval: '1s', scrape_protocols: ['PrometheusText0.0.4'], convert_classic_histograms_to_nhcb: true, native_histogram_bucket_limit: 1, static_configs: [target] },
     ];
+    jobs.push(
+      { job_name: 'truncated-gzip', metrics_path: '/truncated-gzip',
+        scrape_interval: '1s', scrape_protocols: ['PrometheusText0.0.4'],
+        static_configs: [target] },
+      { job_name: 'missing-name', metrics_path: '/missing-name',
+        scrape_interval: '1s', scrape_protocols: ['PrometheusText0.0.4'],
+        metric_relabel_configs: [{ regex: '__name__', action: 'labeldrop' }],
+        static_configs: [target] },
+    );
     const config = parsePrometheusConfig({ global: { scrape_timeout: '500ms' }, scrape_configs: jobs });
     const manager = new ScrapeManager(config, database, process.cwd(), {
       parseStartTimestamps: true,
@@ -2081,6 +2097,13 @@ describe('scrape manager', () => {
 
       const statuses = Object.fromEntries(manager.getTargets().map((entry) => [entry.job, entry]));
       expect(statuses.gzip).toMatchObject({ health: 'up', lastError: undefined });
+      expect(statuses['truncated-gzip']).toMatchObject({
+        health: 'down', lastError: expect.stringContaining('unexpected end'),
+      });
+      expect(statuses['missing-name']).toMatchObject({
+        health: 'down',
+        lastError: expect.stringContaining('missing its metric name'),
+      });
       expect(statuses.openmetrics).toMatchObject({ health: 'up', lastError: undefined });
       expect(statuses.fallback).toMatchObject({ health: 'up', lastError: undefined });
       expect(statuses.identity).toMatchObject({ health: 'up', lastError: undefined });

@@ -399,7 +399,8 @@ describe('Kubernetes discovery target construction', () => {
     insert(selectorOnly, 'pod', { metadata: { name: 'unscheduled' }, spec: { containers: [{ name: 'app' }] }, status: { podIP: '10.4.0.1' } });
     expect(selectorOnly.targetGroups()).toMatchObject([{ targets: ['10.4.0.1'] }]);
     const selectedNodes = makeDiscovery('pod', { selectors: [{ role: 'node', field: 'spec.unschedulable=false' }] }).discovery;
-    expect((selectedNodes as any).descriptors.map((descriptor: any) => descriptor.kind)).toEqual(['pod', 'node']);
+    expect((selectedNodes as any).descriptors.map((descriptor: any) =>
+      descriptor.kind)).toEqual(['pod']);
   });
 
   test('publishes add, update, and delete watch events and closes informers on abort', async () => {
@@ -525,7 +526,7 @@ describe('Kubernetes discovery target construction', () => {
           { type: 'HostName', address: 'worker.internal' },
           { address: '10.0.0.9' },
         ],
-        daemonEndpoints: { kubeletEndpoint: { port: 10255 } },
+        daemonEndpoints: { kubeletEndpoint: { Port: 10255 } },
         conditions: [{ type: 'Ready', status: 'True' }, { type: 'DiskPressure', status: 'False' }, {}],
       },
     });

@@ -176,7 +176,7 @@ function explicitHistogramSample(
       representation: 'integer',
       schema: CUSTOM_BUCKET_SCHEMA,
       count: point.count,
-      sum: point.sum,
+      sum: point.sum ?? 0,
       zeroCount: 0n,
       zeroThreshold: 0,
       positiveSpans: structure.spans,
@@ -209,7 +209,7 @@ function validateHistogramPoint(point: OtlpHistogramPoint, stale: boolean): void
   if (!stale && point.bucketCounts.length > 0 && bucketTotal !== point.count) {
     throw new RangeError('OTLP HistogramDataPoint bucket counts must equal count');
   }
-  if (!stale && point.count === 0n && point.sum !== 0) {
+  if (!stale && point.count === 0n && (point.sum ?? 0) !== 0) {
     throw new RangeError('OTLP HistogramDataPoint sum must be zero when count is zero');
   }
 }
@@ -225,12 +225,28 @@ function appendClassicHistogramSamples(
   const stale = isStale(point.flags);
   const timestamp = timestampMilliseconds(point.timeUnixNano, 'OTLP HistogramDataPoint timeUnixNano');
   const startTimestamp = stale ? undefined : startTimestampMilliseconds(point.startTimeUnixNano);
-  const sumName = `${names.familyName}_sum`;
   const countName = `${names.familyName}_count`;
-  const sumLabels = pointLabels(sumName, resourceLabels, scopeLabels, point.attributes, config);
   const countLabels = pointLabels(countName, resourceLabels, scopeLabels, point.attributes, config);
-  output.push(createSample({ labels: sumLabels, timestamp, ...(startTimestamp === undefined ? {} : { startTimestamp }), value: stale ? Number.NaN : point.sum, ...(stale ? { stale: true } : {}) }));
-  output.push(createSample({ labels: countLabels, timestamp, ...(startTimestamp === undefined ? {} : { startTimestamp }), value: stale ? Number.NaN : toNumber(point.count, 'OTLP HistogramDataPoint count'), ...(stale ? { stale: true } : {}) }));
+  if (point.sum !== undefined) {
+    const sumLabels = pointLabels(
+      `${names.familyName}_sum`, resourceLabels, scopeLabels,
+      point.attributes, config,
+    );
+    output.push(createSample({
+      labels: sumLabels, timestamp,
+      ...(startTimestamp === undefined ? {} : { startTimestamp }),
+      value: stale ? Number.NaN : point.sum,
+      ...(stale ? { stale: true } : {}),
+    }));
+  }
+  output.push(createSample({
+    labels: countLabels, timestamp,
+    ...(startTimestamp === undefined ? {} : { startTimestamp }),
+    value: stale
+      ? Number.NaN
+      : toNumber(point.count, 'OTLP HistogramDataPoint count'),
+    ...(stale ? { stale: true } : {}),
+  }));
   appendClassicBuckets(output, names.familyName, point, timestamp, startTimestamp, resourceLabels, scopeLabels, config);
 }
 
@@ -244,23 +260,39 @@ function appendClassicBuckets(
   scopeLabels: ReadonlyMap<string, string>,
   config: OtlpConfig,
 ): void {
-  if (isStale(point.flags)) {return;}
+  const stale = isStale(point.flags);
   let cumulative = 0n;
-  for (let index = 0; index < point.explicitBounds.length; index += 1) {
+  const bucketCount = Math.min(
+    point.explicitBounds.length, point.bucketCounts.length,
+  );
+  for (let index = 0; index < bucketCount; index += 1) {
     cumulative += point.bucketCounts[index] ?? 0n;
     const bound = point.explicitBounds[index];
     if (bound === undefined) {continue;}
     const labels = pointLabels(`${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes, config, [
       { name: 'le', value: formatPrometheusFloat(bound) },
     ]);
-    output.push(createSample({ labels, timestamp, ...(startTimestamp === undefined ? {} : { startTimestamp }), value: toNumber(cumulative, 'OTLP HistogramDataPoint bucket count') }));
+    output.push(createSample({
+      labels, timestamp,
+      ...(startTimestamp === undefined ? {} : { startTimestamp }),
+      value: stale
+        ? Number.NaN
+        : toNumber(cumulative, 'OTLP HistogramDataPoint bucket count'),
+      ...(stale ? { stale: true } : {}),
+    }));
   }
-  if (point.bucketCounts.length > 0) {
-    const labels = pointLabels(`${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes, config, [
-      { name: 'le', value: '+Inf' },
-    ]);
-    output.push(createSample({ labels, timestamp, ...(startTimestamp === undefined ? {} : { startTimestamp }), value: toNumber(point.count, 'OTLP HistogramDataPoint +Inf bucket count') }));
-  }
+  const labels = pointLabels(
+    `${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes,
+    config, [{ name: 'le', value: '+Inf' }],
+  );
+  output.push(createSample({
+    labels, timestamp,
+    ...(startTimestamp === undefined ? {} : { startTimestamp }),
+    value: stale
+      ? Number.NaN
+      : toNumber(point.count, 'OTLP HistogramDataPoint +Inf bucket count'),
+    ...(stale ? { stale: true } : {}),
+  }));
 }
 
 function appendClassicHistogramExemplars(

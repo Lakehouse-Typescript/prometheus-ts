@@ -474,8 +474,11 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       originalFingerprint,
     );
     const { cache, cached, metricRelabeling, relabeledLabels } = resolution;
-    if (!relabeledLabels || !getLabel(relabeledLabels, '__name__')) {
-      return undefined;
+    if (!relabeledLabels || relabeledLabels.length === 0) {return undefined;}
+    if (!getLabel(relabeledLabels, '__name__')) {
+      if (!getLabel(sample.labels, '__name__')) {return undefined;}
+      throw new TypeError('Scraped sample is missing its metric name ' +
+        'after metric relabeling');
     }
 
     let relabeled = relabeledLabels;

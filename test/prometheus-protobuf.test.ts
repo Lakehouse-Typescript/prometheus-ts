@@ -118,6 +118,15 @@ function scrape(...families: readonly Buffer[]): Buffer {
 const options = { timestamp: 10_000 } as const;
 
 describe('Prometheus protobuf exposition', () => {
+  test('preserves an explicit zero timestamp', () => {
+    const gauge = metric([bytes(2, fixed(1, 1)), integer(6, 0)]);
+    const parsed = parsePrometheusProto(
+      scrape(metricFamily('gauge', 1, [gauge])), options,
+    );
+    expect(parsed.samples[0]?.timestamp).toBe(0);
+    expect(parsed.explicitTimestampSeries).toHaveLength(1);
+  });
+
   test('decodes counters, gauges, untyped samples, summaries, metadata and timestamps', () => {
     const counterExemplar = exemplar([['trace_id', 'abc']], 2.5, timestamp(8, 500_000_000));
     const counter = metric([
@@ -487,11 +496,17 @@ describe('Prometheus protobuf exposition', () => {
     expect(() => parsePrometheusProto(scrape(metricFamily('x', 4, [mixedHistogram])), { ...options, scrapeNativeHistograms: true }))
       .toThrow('mixes integer and floating point');
     const missingExemplarTimestamp = metric([bytes(7, Buffer.concat([
-      integer(5, 0), bytes(12, Buffer.concat([integer(2, 1)])), packedIntegers(13, [2]),
+      integer(1, 1), integer(5, 0), bytes(12, integer(2, 1)),
+      packedIntegers(13, [2]),
       bytes(16, exemplar([['trace_id', 'x']], 1)),
     ]))]);
-    expect(() => parsePrometheusProto(scrape(metricFamily('x', 4, [missingExemplarTimestamp])), { ...options, scrapeNativeHistograms: true }))
-      .toThrow('missing its timestamp');
+    const nativeExemplar = parsePrometheusProto(
+      scrape(metricFamily('x', 4, [missingExemplarTimestamp])),
+      { ...options, scrapeNativeHistograms: true },
+    );
+    expect(nativeExemplar.exemplars[0]).toMatchObject({
+      timestamp: options.timestamp, value: 1,
+    });
     expect(() => parsePrometheusProto(Buffer.from([0x05, 0x0a]), options)).toThrow('Truncated Prometheus protobuf metric family field');
   });
 });

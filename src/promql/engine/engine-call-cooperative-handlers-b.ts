@@ -83,7 +83,8 @@ if (name === 'label_replace' || name === 'label_join') {
       const input = asVector(args[0]!, name);
       const output: PromQLVectorSample[] = [];
       const batchSize = 1_024;
-      for (let start = 0; start < input.samples.length; start += batchSize) {
+      for (let start = 0; start < Math.max(1, input.samples.length);
+        start += batchSize) {
         if (start > 0) {
           context.checkTimeout();
           await yieldToEventLoop();

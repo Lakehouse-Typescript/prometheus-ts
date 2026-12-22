@@ -275,7 +275,9 @@ function parseHistogramPoint(bytes: Buffer): OtlpHistogramPoint {
     startTimeUnixNano: fixed64Field(fields, 2, 'OTLP HistogramDataPoint start_time_unix_nano'),
     timeUnixNano: fixed64Field(fields, 3, 'OTLP HistogramDataPoint time_unix_nano'),
     count: fixed64Field(fields, 4, 'OTLP HistogramDataPoint count'),
-    sum: doubleField(fields, 5, 'OTLP HistogramDataPoint sum'),
+    ...(first(fields, 5) === undefined
+      ? {}
+      : { sum: doubleField(fields, 5, 'OTLP HistogramDataPoint sum') }),
     bucketCounts: packedFixed64(fields, 6, 'OTLP HistogramDataPoint bucket_counts'),
     explicitBounds: packedDoubles(fields, 7, 'OTLP HistogramDataPoint explicit_bounds'),
     flags: uint32Field(fields, 10, 'OTLP HistogramDataPoint flags'),

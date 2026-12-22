@@ -9,6 +9,7 @@ import type { AlertStatus } from '../rules/manager.js';
 import type { DiscoveredGroup } from '../scrape/targets.js';
 import { HttpClient, readHttpResponseText } from '../util/http-client.js';
 import { log } from '../util/logger.js';
+import { AlertGroups } from './alert-groups.js';
 
 export type AlertmanagerStatus = Readonly<{
   url: string;
@@ -208,6 +209,9 @@ export class AlertmanagerNotifier {
   private readonly requestSettings = new Map<string, RequestSettings>();
   private active = new Map<string, ActiveAlert>();
   private resolved = new Map<string, ResolvedAlert>();
+  private readonly alertGroups = new AlertGroups<ActiveAlert>();
+  private groupUpdates = false;
+  private lastResolvedCleanup = 0;
   private readonly sentByEndpoint = new Map<string, Map<string, SentAlert>>();
   private controller: AbortController | undefined;
   private resendTimer: NodeJS.Timeout | undefined;
@@ -362,6 +366,26 @@ export class AlertmanagerNotifier {
     return operation;
   }
 
+  updateGroupAsync(
+    groupKey: string, alerts: readonly AlertStatus[], timestamp: number,
+  ): Promise<void> {
+    const generation = this.updateGeneration;
+    const operation = this.updateQueue.then(async () => {
+      if (generation !== this.updateGeneration) {return;}
+      const next = new Map<string, ActiveAlert>();
+      for (let index = 0; index < alerts.length; index += 1) {
+        this.addActiveAlert(next, alerts[index]!);
+        if ((index + 1) % 4_096 === 0) {
+          await yieldToEventLoop();
+          if (generation !== this.updateGeneration) {return;}
+        }
+      }
+      this.applyAlertGroupUpdate(groupKey, next, timestamp);
+    });
+    this.updateQueue = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+
   private addActiveAlert(
     next: Map<string, ActiveAlert>, alert: AlertStatus,
   ): void {
@@ -399,8 +423,52 @@ export class AlertmanagerNotifier {
     }
     this.active = new Map(next);
     this.resolved = resolved;
+    this.alertGroups.clear();
+    this.groupUpdates = false;
 
     this.scheduleAlertDelivery();
+  }
+
+  private applyAlertGroupUpdate(
+    groupKey: string, next: ReadonlyMap<string, ActiveAlert>, timestamp: number,
+  ): void {
+    if (!this.groupUpdates) {
+      if (this.active.size) {this.applyAlertUpdate(new Map(), timestamp);}
+      else {
+        this.active = new Map(this.active);
+        this.resolved = new Map(this.resolved);
+      }
+      this.groupUpdates = true;
+    }
+    const now = Date.now();
+    let changed = false;
+    for (const [key, value] of this.alertGroups.replace(groupKey, next)) {
+      const previous = this.active.get(key);
+      if (value) {
+        this.resolved.delete(key);
+        this.active.set(key, value);
+        if (!previous || previous.startsAt !== value.startsAt) {changed = true;}
+      } else if (previous) {
+        this.active.delete(key);
+        this.resolved.set(key, {
+          payload: resolvedPayload(previous, timestamp),
+          expiresAt: now + resolvedRetentionMs,
+        });
+        changed = true;
+      }
+    }
+    this.cleanupResolved(now);
+    if (changed) {
+      this.scheduleAlertDelivery();
+    }
+  }
+
+  private cleanupResolved(now: number): void {
+    if (now - this.lastResolvedCleanup < 60_000) {return;}
+    this.lastResolvedCleanup = now;
+    for (const [key, alert] of this.resolved) {
+      if (alert.expiresAt <= now) {this.resolved.delete(key);}
+    }
   }
 
   private async applyAlertUpdateAsync(
@@ -437,6 +505,8 @@ export class AlertmanagerNotifier {
     if (generation !== this.updateGeneration) {return;}
     this.active = next;
     this.resolved = resolved;
+    this.alertGroups.clear();
+    this.groupUpdates = false;
     this.scheduleAlertDelivery();
   }
 
@@ -599,8 +669,11 @@ export class AlertmanagerNotifier {
     destinations: readonly AlertmanagerTarget[] = this.endpoints,
   ): Promise<void> {
     const now = Date.now();
-    const activeSnapshot = this.active;
-    const resolvedSnapshot = this.resolved;
+    if (this.groupUpdates) {this.cleanupResolved(now);}
+    const activeSnapshot = this.groupUpdates
+      ? new Map(this.active) : this.active;
+    const resolvedSnapshot = this.groupUpdates
+      ? new Map(this.resolved) : this.resolved;
     const checkCurrentSnapshot = (): boolean => !signal.aborted;
     const deliveries = await collectAlertDeliveries(
       activeSnapshot, resolvedSnapshot, now, signal,

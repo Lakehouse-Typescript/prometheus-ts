@@ -342,8 +342,13 @@ async function initializeManagers(runtime: CliRuntimeContext): Promise<void> {
     runtime.queryEngine,
     runtime.database,
     config.externalLabels,
-    async (alerts, timestamp) =>
-      runtime.alertmanagerNotifier?.updateAsync(alerts, timestamp),
+    async (alerts, timestamp, groupKey) => {
+      if (groupKey !== undefined) {
+        await runtime.alertmanagerNotifier?.updateGroupAsync(
+          groupKey, alerts, timestamp,
+        );
+      }
+    },
     runtime.serverOptions.externalUrl,
     {
       enableConcurrentRuleEval: options.enableConcurrentRuleEval,
@@ -351,6 +356,7 @@ async function initializeManagers(runtime: CliRuntimeContext): Promise<void> {
       allowUnquotedUTF8Names: options.enableUnquotedUTF8Names,
       enableTypeAndUnitLabels: options.enableTypeAndUnitLabels,
       autoRecordingMetadata: options.enableAutoRecordingMetadata,
+      notifyByGroup: true,
       restoreForState: true,
     },
   );

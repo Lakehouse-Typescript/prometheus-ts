@@ -25,7 +25,7 @@ export type OtlpHistogramPoint = Readonly<{
   startTimeUnixNano: bigint;
   timeUnixNano: bigint;
   count: bigint;
-  sum: number;
+  sum?: number;
   bucketCounts: readonly bigint[];
   explicitBounds: readonly number[];
   flags: number;

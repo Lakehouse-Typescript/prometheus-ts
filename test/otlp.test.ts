@@ -1223,7 +1223,7 @@ describe('OTLP translation', () => {
     );
 
     expect(translated.rejectedDataPoints).toBe(0);
-    expect(translated.samples.filter(({ stale }) => stale)).toHaveLength(3);
+    expect(translated.samples.filter(({ stale }) => stale)).toHaveLength(4);
 
     const staleNative = translateOtlpMetrics(
       request([
@@ -2023,6 +2023,150 @@ describe('OTLP translation', () => {
       ),
     ).toBe(false);
     expect(translated.exemplars[0]?.seriesLabels).toEqual(deltaSample?.labels);
+  });
+});
+
+test('avoids repeating OTLP units and places type suffixes last', () => {
+  const metric = (
+    name: string, unit: string, counter = false,
+  ): OtlpMetric => ({
+    name, unit, description: '',
+    data: counter
+      ? {
+          kind: 'sum', aggregationTemporality: 2, isMonotonic: true,
+          dataPoints: [numberPoint(1)],
+        }
+      : { kind: 'gauge', dataPoints: [numberPoint(1)] },
+  });
+  const result = translateOtlpMetrics(request([
+    metric('seconds_remaining', 's'),
+    metric('cpu_seconds_total', 's', true),
+    metric('cpu_ratio_usage', '1'),
+    metric('ratio', '1'),
+    metric('throughput_bytes_count', 'By/s'),
+  ], []), config);
+  expect(result.samples.map((sample) => names(sample).__name__)).toEqual([
+    'seconds_remaining', 'cpu_seconds_total', 'cpu_usage_ratio', 'ratio',
+    'throughput_bytes_count_per_second',
+  ]);
+  const utf8 = translateOtlpMetrics(request([
+    metric('cpu.ratio', '1'),
+    metric('cpu_seconds_total', 's', true),
+  ], []), { ...config, translationStrategy: 'NoUTF8EscapingWithSuffixes' });
+  expect(utf8.samples.map((sample) => names(sample).__name__)).toEqual([
+    'cpu_ratio', 'cpu_seconds_total',
+  ]);
+});
+
+describe('OTLP histogram field presence', () => {
+  test('keeps an omitted sum distinct from zero in JSON and protobuf', () => {
+    const json = decodeOtlpMetricsRequestJson(Buffer.from(JSON.stringify({
+      resourceMetrics: [{
+        scopeMetrics: [{
+          metrics: [{
+            name: 'latency',
+            histogram: {
+              aggregationTemporality: 2,
+              dataPoints: [
+                { timeUnixNano: '1000000000', count: '2' },
+                { timeUnixNano: '2000000000', count: '0', sum: 0 },
+              ],
+            },
+          }],
+        }],
+      }],
+    })));
+    const jsonData = json.resourceMetrics[0]!.scopeMetrics[0]!.metrics[0]!.data;
+    expect(jsonData).toMatchObject({
+      dataPoints: [{ count: 2n }, { count: 0n, sum: 0 }],
+    });
+    if (jsonData.kind !== 'histogram') {throw new Error('Expected histogram');}
+    expect(jsonData.dataPoints[0]).not.toHaveProperty('sum');
+    const translated = translateOtlpMetrics(json, config).samples;
+    expect(translated.map(names)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ __name__: 'latency_count' }),
+      expect.objectContaining({ __name__: 'latency_bucket', le: '+Inf' }),
+      expect.objectContaining({ __name__: 'latency_sum' }),
+    ]));
+    const sums = translated.filter(
+      (sample) => names(sample).__name__ === 'latency_sum',
+    );
+    expect(sums).toHaveLength(1);
+    expect(translated.filter((sample) => names(sample).le === '+Inf')
+      .map((sample) => sample.value)).toEqual([2, 0]);
+
+    const field = (tag: number, bytes: Buffer) =>
+      Buffer.concat([Buffer.from([tag * 8 + 2, bytes.length]), bytes]);
+    const fixed = (tag: number, value: bigint) => {
+      const bytes = Buffer.alloc(9);
+      bytes[0] = tag * 8 + 1;
+      bytes.writeBigUInt64LE(value, 1);
+      return bytes;
+    };
+    const point = Buffer.concat([fixed(3, 1_000_000_000n), fixed(4, 2n)]);
+    const histogram = Buffer.concat([
+      field(1, point), Buffer.from([0x10, 0x02]),
+    ]);
+    const metric = Buffer.concat([
+      field(1, Buffer.from('latency')), field(9, histogram),
+    ]);
+    const proto = decodeOtlpMetricsRequestProtobuf(
+      field(1, field(2, field(2, metric))),
+    );
+    const protoData =
+      proto.resourceMetrics[0]!.scopeMetrics[0]!.metrics[0]!.data;
+    if (protoData.kind !== 'histogram') {throw new Error('Expected histogram');}
+    expect(protoData.dataPoints[0]).not.toHaveProperty('sum');
+    expect(translateOtlpMetrics(proto, config).samples.map(names))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ __name__: 'latency_bucket', le: '+Inf' }),
+      ]));
+  });
+
+  test('marks histogram buckets stale and keeps unknown delta sums unknown', () => {
+    const point: OtlpHistogramPoint = {
+      attributes: [],
+      startTimeUnixNano: 10n,
+      timeUnixNano: 20n,
+      count: 2n,
+      bucketCounts: [1n, 1n],
+      explicitBounds: [1],
+      flags: 0,
+      exemplars: [],
+    };
+    const metric = (
+      value: OtlpHistogramPoint, temporality: number,
+    ): OtlpMetric => ({
+      name: 'latency',
+      description: '',
+      unit: '',
+      data: {
+        kind: 'histogram',
+        aggregationTemporality: temporality,
+        dataPoints: [value],
+      },
+    });
+    const stale = translateOtlpMetrics(request([
+      metric({ ...point, flags: 1 }, 2),
+    ]), config).samples.filter((sample) => sample.stale);
+    expect(stale).toHaveLength(3);
+    expect(stale.every((sample) => sample.stale)).toBe(true);
+    expect(stale.filter((sample) => names(sample).le !== undefined))
+      .toHaveLength(2);
+
+    const processor = new OtlpDeltaToCumulativeProcessor();
+    processor.transform(request([metric(point, 1)]));
+    const next = processor.transform(request([metric({
+      ...point, startTimeUnixNano: 20n, timeUnixNano: 30n, sum: 3,
+    }, 1)]));
+    const nextData = next.resourceMetrics[0]!.scopeMetrics[0]!.metrics[0]!.data;
+    if (nextData.kind !== 'histogram') {throw new Error('Expected histogram');}
+    expect(nextData.dataPoints[0]).not.toHaveProperty('sum');
+    const reset = processor.transform(request([metric({
+      ...point, startTimeUnixNano: 40n, timeUnixNano: 50n, sum: 3,
+    }, 1)]));
+    expect(reset.resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.data)
+      .toMatchObject({ dataPoints: [{ sum: 3 }] });
   });
 });
 

@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { PromQLQueryEngine } from '../src/promql/engine.js';
+import {
+  PromQLQueryEngine, PromQLQueryExecutionError,
+} from '../src/promql/engine.js';
+import { getLabel } from '../src/model/labels.js';
 import { parsePromQL } from '../src/promql/parser.js';
 import type { Queryable } from '../src/storage/interfaces.js';
 
@@ -14,6 +17,26 @@ const warning = 'PromQL warning: sort is ineffective for range queries '
   + 'since results are always ordered by labels';
 
 describe('range sort annotations', () => {
+  test('orders range results by labels in both evaluation modes', async () => {
+    const query = 'label_replace(vector(1), "job", "z", "x", ".*") or '
+      + 'label_replace(vector(2), "job", "a", "x", ".*")';
+    const sync = engine.evaluateRange(query, 0, 1_000, 1_000);
+    const asyncResult = await engine.evaluateRangeAsync(query, 0, 1_000, 1_000);
+    for (const result of [sync, asyncResult]) {
+      expect(result.series.map(({ labels }) => getLabel(labels, 'job')))
+        .toEqual(['a', 'z']);
+    }
+  });
+
+  test('reports invalid replacement patterns even for empty vectors',
+    async () => {
+      const query = 'label_replace(missing, "dst", "$1", "src", "[")';
+      expect(() => engine.evaluate(query, 0))
+        .toThrow(PromQLQueryExecutionError);
+      await expect(engine.evaluateAsync(query, 0))
+        .rejects.toBeInstanceOf(PromQLQueryExecutionError);
+    });
+
   test('reports each sort position for synchronous range queries', () => {
     const messages: string[] = [];
     engine.evaluateRange('sum(sort(vector(1))) +\n sort_desc(vector(2))',

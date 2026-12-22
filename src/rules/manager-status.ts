@@ -242,9 +242,24 @@ export abstract class RuleManagerStatus extends RuleManagerState {
     };
   }
 
-  protected notifyAlertsChanged(timestamp: number): Promise<void> {
+  protected notifyAlertsChanged(
+    timestamp: number,
+    groupKey?: string,
+    previousGroupKeys: readonly string[] = [],
+  ): Promise<void> {
     if (!this.onAlertsChanged) {return Promise.resolve();}
     const operation = this.alertNotificationQueue.then(async () => {
+      if (this.notifyByGroup) {
+        const keys = groupKey === undefined
+          ? new Set([...previousGroupKeys, ...this.groups.map(ruleGroupKey)])
+          : [groupKey];
+        for (const key of keys) {
+          const alerts = [...this.groupAlerts(key).values()]
+            .map((alert) => this.alertStatus(alert));
+          await this.onAlertsChanged?.(alerts, timestamp, key);
+        }
+        return;
+      }
       const alerts = await this.getAlertsAsync();
       await this.onAlertsChanged?.(alerts, timestamp);
     });
