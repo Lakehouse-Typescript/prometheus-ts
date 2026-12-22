@@ -1,11 +1,11 @@
 # Command line
 
-Run the examples from the repository root after building the project.
+Examples use the installed commands. From a built checkout, use the paths below.
 [Development instructions](../README.md#development)
 
 | Entry point | From a checkout | Installed binary |
 | --- | --- | --- |
-| Server | `node dist/cli.js --help` | `prometheus-ts --help` |
+| Server | `node dist/main.js --help` | `prometheus-ts --help` |
 | Tools | `node dist/promtool.js --help` | `promtool --help` |
 
 On this page
@@ -23,8 +23,8 @@ Use the quickstart configuration to check the file and inspect the
 `prometheus` job. [Quickstart](../README.md#quick-start)
 
 ```sh
-node dist/promtool.js check config prometheus.yml
-node dist/promtool.js check service-discovery prometheus.yml prometheus --timeout 10s
+promtool check config prometheus.yml
+promtool check service-discovery prometheus.yml prometheus --timeout 10s
 ```
 
 The config check reports the number of loaded scrape jobs. The discovery
@@ -32,15 +32,15 @@ check prints JSON with the discovered labels, the labels after relabeling,
 and any target errors. It observes one job for `30s` by default. Set
 `--timeout` to change the observation window. [Service discovery](discovery.md)
 
-To validate a web config, run `node dist/promtool.js check web-config web.yml`.
+To validate a web config, run `promtool check web-config web.yml`.
 
 ### Validate metric text
 
 Pass a path to an exposition file, or pass `-` to read from standard input.
 
 ```sh
-node dist/promtool.js check metrics metrics.txt
-printf 'http_requests_total 12\n' | node dist/promtool.js check metrics -
+promtool check metrics metrics.txt
+printf 'http_requests_total 12\n' | promtool check metrics -
 ```
 
 For OpenMetrics 2.0, pass `--enable-feature=openmetrics2` to `check config`
@@ -52,8 +52,8 @@ validate a 2.0 exposition. [OpenMetrics 2.0](practices/openmetrics2.md)
 Use the sample rule and fixture to try both commands. [Rule group and fixture](rules.md#test-the-rule-group)
 
 ```sh
-node dist/promtool.js check rules self-rules.yml
-node dist/promtool.js test rules self-rules.test.yml --run self-monitoring --debug
+promtool check rules self-rules.yml
+promtool test rules self-rules.test.yml --run self-monitoring --debug
 ```
 
 Tests use the Prometheus `promtool test rules` format. A test loads rule files
@@ -78,10 +78,10 @@ holding its block IDs. The default path is `data`. Use `tsdb dump` to see
 samples in the write-ahead log (WAL) as well as samples in persisted blocks.
 
 ```sh
-node dist/promtool.js tsdb list ./data --human-readable
-node dist/promtool.js tsdb list ./data --json
-node dist/promtool.js tsdb analyze ./data --extended --limit 25
-node dist/promtool.js tsdb dump ./data --match 'up{job="prometheus"}'
+promtool tsdb list ./data --human-readable
+promtool tsdb list ./data --json
+promtool tsdb analyze ./data --extended --limit 25
+promtool tsdb dump ./data --match 'up{job="prometheus"}'
 ```
 
 - **List.** See each block's time range, counts, and on-disk size. Use
@@ -97,8 +97,8 @@ node dist/promtool.js tsdb dump ./data --match 'up{job="prometheus"}'
 ### Import and export OpenMetrics
 
 ```sh
-node dist/promtool.js tsdb dump-openmetrics ./data --match 'up' > metrics.om
-node dist/promtool.js tsdb create-blocks-from openmetrics metrics.om ./imported-data \
+promtool tsdb dump-openmetrics ./data --match 'up' > metrics.om
+promtool tsdb create-blocks-from openmetrics metrics.om ./imported-data \
   --label cluster=eu-west --human-readable
 ```
 
@@ -121,9 +121,9 @@ Pass `--enable-feature=openmetrics2` for 2.0 import or export.
 ## Query a running server
 
 ```sh
-node dist/promtool.js query instant 'sum by (job) (up)'
+promtool query instant 'sum by (job) (up)'
 end=$(date +%s)
-node dist/promtool.js query range 'up' "$((end - 300))" "$end" 15s
+promtool query range 'up' "$((end - 300))" "$end" 15s
 ```
 
 Both commands print JSON from the Prometheus HTTP API. They use

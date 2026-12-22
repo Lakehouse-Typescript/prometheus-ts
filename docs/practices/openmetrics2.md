@@ -26,8 +26,8 @@ Check the config and start the server with the same feature flag.
 [Development instructions](../../README.md#development)
 
 ```sh
-node dist/promtool.js check config prometheus.yml --enable-feature=openmetrics2
-node dist/cli.js --config.file=prometheus.yml --enable-feature=openmetrics2
+promtool check config prometheus.yml --enable-feature=openmetrics2
+prometheus-ts --config.file=prometheus.yml --enable-feature=openmetrics2
 ```
 
 ## Federate or export samples
@@ -39,7 +39,7 @@ Prometheus text remains the default federation format.
 To export stored samples as OpenMetrics 2.0, run:
 
 ```sh
-node dist/promtool.js tsdb dump-openmetrics ./data --enable-feature=openmetrics2
+promtool tsdb dump-openmetrics ./data --enable-feature=openmetrics2
 ```
 
 Matching summary and classic histogram series are recombined into composite
@@ -56,14 +56,14 @@ OpenMetrics 2.0 uses the `# EOF` end marker. Scalar, summary, and histogram samp
 Check the exposition file with the feature enabled.
 
 ```sh
-node dist/promtool.js check metrics exposition.txt --enable-feature=openmetrics2
+promtool check metrics exposition.txt --enable-feature=openmetrics2
 ```
 
 To import timestamped samples and native histograms from that file into
 TSDB blocks, choose an output directory.
 
 ```sh
-node dist/promtool.js tsdb create-blocks-from openmetrics exposition.txt ./imported-data \
+promtool tsdb create-blocks-from openmetrics exposition.txt ./imported-data \
   --enable-feature=openmetrics2
 ```
 

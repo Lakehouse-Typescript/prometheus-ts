@@ -15,7 +15,7 @@ The repository includes an overview console and a shared layout library. Console
 Use these options to select the directories:
 
 ```sh
-node dist/cli.js \
+prometheus-ts \
   --config.file=prometheus.yml \
   --web.console.templates=consoles \
   --web.console.libraries=console_libraries \

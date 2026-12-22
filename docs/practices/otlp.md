@@ -9,7 +9,7 @@ metrics, so you can query them with PromQL.
 Start the server with the receiver enabled:
 
 ```sh
-node dist/cli.js --config.file=prometheus.yml --web.enable-otlp-receiver
+prometheus-ts --config.file=prometheus.yml --web.enable-otlp-receiver
 ```
 
 Set your exporter's metrics endpoint to
@@ -80,7 +80,7 @@ Native delta ingestion stores each delta directly and marks its metric metadata
 type as `unknown`.
 
 ```sh
-node dist/cli.js --config.file=prometheus.yml \
+prometheus-ts --config.file=prometheus.yml \
   --web.enable-otlp-receiver \
   --enable-feature=otlp-native-delta-ingestion
 ```
@@ -92,7 +92,7 @@ Enable stateful delta conversion when you want delta temporality converted into
 cumulative series:
 
 ```sh
-node dist/cli.js --config.file=prometheus.yml \
+prometheus-ts --config.file=prometheus.yml \
   --web.enable-otlp-receiver \
   --enable-feature=otlp-deltatocumulative
 ```

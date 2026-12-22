@@ -54,14 +54,14 @@ with local samples by labels and timestamp. Local samples take precedence
 for duplicate timestamps. The PromQL deadline also cancels outstanding
 remote requests.
 
-A query uses every selected endpoint and returns after those requests succeed.
-If an endpoint fails, the query reports that failure and stops sibling requests.
+A query combines the results from each selected endpoint. An endpoint failure
+adds a warning to the query response while available results remain usable.
 
 Check `/metrics` for remote endpoint and query counts, returned series and
-samples, request duration, and failures.
-Remote Read responses support up to 100,000 time series and 1,000,000 samples,
-with up to 10,000 labels per series and 2,000,000 series labels in a response.
-The encoded response payload supports up to 128 MiB, with streamed frames up to
-16 MiB each.
+samples, request duration, and failures. Raw sample responses support up to
+100,000 time series, 1,000,000 samples, 10,000 labels per series, and
+2,000,000 series labels. Their encoded payload limit is 128 MiB. Streamed
+responses use frames targeted at 1 MiB, with a maximum of 16 MiB per frame.
+The client applies its response limits when decoding incoming data.
 
 For the protocol and configuration fields, see the [Remote Read API](https://prometheus.io/docs/prometheus/latest/querying/remote_read_api/) and [Prometheus configuration reference](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_read).

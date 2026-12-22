@@ -124,12 +124,20 @@ windows.
 | `--query.timeout` | `2m` | Wait time for a query slot plus storage preparation and evaluation. |
 | `--query.max-samples` | `50000000` | Sample budget for one query, including range-selector inputs and returned samples. |
 | `--query.max-concurrency` | `20` | Active queries across HTTP requests and rule evaluations. |
-| `--query.max-in-flight-samples` | `auto` | Shared in-flight query resource-unit budget. Auto uses the smaller of `query.max-samples` and one unit per 2 KiB of the V8 heap limit; `0` selects auto. A scalar or instant/range result sample uses one unit; a native histogram uses one plus one per populated bucket; each 1 KiB of remote-read response buffering uses one. HTTP instant and range results stay reserved through response streaming, and rule or template consumers can retain instant result units through processing. |
+| `--query.max-in-flight-samples` | `auto` | Shared query resource budget. |
+
+The automatic budget uses the smaller of `query.max-samples` and one unit
+per 512 bytes of the V8 heap limit. Set `0` to select automatic sizing. A scalar
+or result sample uses one unit, and a native histogram uses one plus one per
+populated bucket. Each 1 KiB of label or remote-read buffering uses one unit.
+HTTP results remain reserved during streaming. Rule and template consumers can
+retain instant result units through processing.
 
 The shared query resource budget is visible through the query-preparation
 self-metrics, including current units, the configured limit, and rejected
-reservation attempts. Preparing a series reserves eight units for its labels
-and indexing. When active query work reaches the configured budget,
+reservation attempts. Preparing a series reserves units for its labels and
+indexing according to their estimated size. The default prepared-series limit
+is 100,000 per query. When active query work reaches the configured budget,
 the server returns HTTP 503 with `errorType: "resource_limit"`; set a higher
 explicit value to support larger concurrent query working sets.
 

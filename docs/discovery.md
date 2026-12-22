@@ -55,7 +55,7 @@ Use the discovery check before starting or reloading the server. Replace
 `JOB` with a `job_name` in `prometheus.yml` and run this from a built checkout.
 
 ```sh
-node dist/promtool.js check service-discovery prometheus.yml JOB --timeout 10s
+promtool check service-discovery prometheus.yml JOB --timeout 10s
 ```
 
 Compare the discovered labels with the labels after relabeling. If no

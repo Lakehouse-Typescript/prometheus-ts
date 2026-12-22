@@ -40,7 +40,7 @@ rule_files:
 Check the rules before reloading the server.
 
 ```sh
-node dist/promtool.js check rules self-rules.yml
+promtool check rules self-rules.yml
 ```
 
 After reloading, open **Rules** to see the group. Query
@@ -90,7 +90,7 @@ tests:
               summary: 'Scrape failed for 127.0.0.1:9090'
 ```
 
-Run the fixture with `node dist/promtool.js test rules self-rules.test.yml`.
+Run the fixture with `promtool test rules self-rules.test.yml`.
 The test runs against the samples in the fixture, so you can run it with
 the server stopped. [Rule test options](tools.md#test-rules)
 

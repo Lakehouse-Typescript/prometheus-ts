@@ -201,7 +201,7 @@ appends, keeping metric types available across stateless request batches.
 Start a receiving server with the Remote Write endpoint enabled:
 
 ```sh
-node dist/cli.js --config.file=prometheus.yml --web.enable-remote-write-receiver
+prometheus-ts --config.file=prometheus.yml --web.enable-remote-write-receiver
 ```
 
 Set the sender's `remote_write` URL to the receiver's base URL followed by
@@ -211,6 +211,8 @@ same TSDB as scraped samples. Enable `exemplar-storage` to query received
 exemplars and `st-storage` to persist received start timestamps.
 The receiver supports up to 10,000 labels per time series and 2,000,000 labels
 per request, including exemplar labels.
+Concurrent requests share a 256 MiB decompression budget. When the budget is
+full, the receiver returns HTTP 503 with a one-second retry delay.
 [Storage and ingestion](../feature-status.md#storage-and-ingestion)
 
 See the [Remote Write 1.0 specification](https://prometheus.io/docs/specs/prw/remote_write_spec/) and [Remote Write 2.0 specification](https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/) for protocol details.

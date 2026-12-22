@@ -178,14 +178,16 @@ limit is optional. When either policy reaches its limit, storage removes the
 oldest eligible blocks. The size budget includes persisted blocks and the
 write-ahead log (WAL). The active head remains available as the WAL grows.
 
-Run one server process per TSDB path. Clean shutdown removes the path's `LOCK`
-file. New lock records include the process ID and host name. On Linux, they also
-record the boot and PID namespace identity so startup can confirm the local
-runtime before reclaiming a stopped process's lock. If startup reports an
-interrupted `.recovery` marker, confirm its owner has stopped, remove the
-reported marker, and reopen the path. For lock records that include only a
-process ID and host name, confirm ownership across the systems that can access
-the path before clearing `LOCK`.
+Run one server process per TSDB path. The server holds an operating system
+lock while the path is open and removes its `LOCK` record on clean shutdown.
+Linux also shares the directory lock used by Prometheus. Startup can recover
+the current lock format after a crashed process. If startup reports an older
+lock or an interrupted `.recovery` marker, confirm its owner has stopped before
+removing the reported marker.
+
+The server reads blocks in the data directory or its `blocks/` subdirectory.
+For a directory containing both layouts, set `blockDirectory` explicitly when
+opening `TimeSeriesDatabase` through the library API.
 
 The flags `--storage.tsdb.retention.time` and `--storage.tsdb.retention.size`
 override their YAML equivalents. `storage.tsdb.out_of_order_time_window` sets
@@ -200,7 +202,8 @@ Configure a
 `prometheus.yml`, then start the Agent:
 
 ```sh
-node dist/cli.js --agent --config.file=prometheus.yml --storage.agent.path=./data-agent
+prometheus-ts --agent --config.file=prometheus.yml \
+  --storage.agent.path=./data-agent
 ```
 
 The Agent UI shows targets, configuration, and runtime status. Run PromQL and
@@ -225,7 +228,7 @@ Shutdown allows active connections up to five seconds to finish.
 ### Serve behind a reverse proxy
 
 ```sh
-node dist/cli.js \
+prometheus-ts \
   --config.file=prometheus.yml \
   --web.external-url=https://metrics.example.net/prometheus
 ```
@@ -252,8 +255,8 @@ Certificate paths resolve from `web.yml`. Validate it before starting the
 server:
 
 ```sh
-node dist/promtool.js check web-config web.yml
-node dist/cli.js --config.file=prometheus.yml --web.config.file=web.yml
+promtool check web-config web.yml
+prometheus-ts --config.file=prometheus.yml --web.config.file=web.yml
 ```
 
 The server reloads TLS material, client authentication policies, credentials,
@@ -280,7 +283,7 @@ payload:
 Check the configuration from a built checkout before reloading.
 
 ```sh
-node dist/promtool.js check config prometheus.yml
+promtool check config prometheus.yml
 ```
 
 Send `SIGHUP` to the running server process to reload the configuration and

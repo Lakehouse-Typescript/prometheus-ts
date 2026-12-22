@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## Unreleased
+
+- Improves storage lock recovery, alert delivery, query resource accounting,
+  and Prometheus configuration compatibility.
+- Preserves valid remote writes and local query results when individual
+  samples or remote-read endpoints fail.
+
+## 0.3.0 — 2026-12-20
 
 - Adds benchmark suites for PromQL compatibility and TSDB ingestion.
 - Improves query evaluation and block storage with cooperative processing and

@@ -5,7 +5,7 @@ For a running instance, check `/api/v1/features` for its active capabilities.
 To enable optional features, pass their names as a comma-separated list:
 
 ```sh
-node dist/cli.js --config.file=prometheus.yml \
+prometheus-ts --config.file=prometheus.yml \
   --enable-feature=exemplar-storage,promql-per-step-stats
 ```
 
