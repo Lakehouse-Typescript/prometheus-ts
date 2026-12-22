@@ -10,6 +10,7 @@ import {
   type FloatSample,
 } from '../../model/sample.js';
 import { replacePrometheusRegex } from '../../util/prometheus-regex.js';
+import { PromQLQueryExecutionError } from '../../error-definitions.js';
 import {
   type LabelTransformationCache,
   type PromQLQueryContext,
@@ -46,6 +47,27 @@ const sharedLabelTransformations = new WeakMap<
   Map<string, readonly Label[] | null>
 >();
 const maxSharedLabelTransformationsPerLabelSet = 8;
+const maxTransformedLabelCharacters = 1_048_576;
+const maxQueryLabelCharacters = 33_554_432;
+
+function reserveTransformedLabel(
+  length: number, context?: PromQLQueryContext,
+): void {
+  if (length > maxTransformedLabelCharacters) {
+    throw new PromQLQueryExecutionError(
+      new RangeError('PromQL label value exceeds the size limit'),
+    );
+  }
+  if (context) {
+    const total = (context.budget.labelCharacters ?? 0) + length;
+    if (total > maxQueryLabelCharacters) {
+      throw new PromQLQueryExecutionError(new RangeError(
+        'PromQL label transformations exceed the query size limit',
+      ));
+    }
+    context.budget.labelCharacters = total;
+  }
+}
 
 function hasImmutableTransformLabels(labels: readonly Label[]): boolean {
   if (immutableTransformLabels.has(labels)) {
@@ -253,6 +275,7 @@ export class PromQLHistogramQuantileService {
     timestamp: number,
     delayedNameRemoval = false,
     cache?: LabelTransformationCache,
+    context?: PromQLQueryContext,
   ): PromQLVector {
     const input = asVector(args[0]!, 'label_replace');
     const destination = asString(args[1]!, 'label_replace');
@@ -275,7 +298,12 @@ export class PromQLHistogramQuantileService {
           const sourceValue = getLabel(sample.labels, source) ?? '';
           const replaced = copiesWholeSource
             ? sourceValue
-            : replacePrometheusRegex(sourceValue, pattern, replacement);
+          : replacePrometheusRegex(
+              sourceValue, pattern, replacement, maxTransformedLabelCharacters,
+            );
+          if (replaced !== undefined) {
+            reserveTransformedLabel(replaced.length, context);
+          }
           return replaced === undefined
             ? null
             : replaceLabel(sample.labels, destination, replaced);
@@ -299,6 +327,7 @@ export class PromQLHistogramQuantileService {
     timestamp: number,
     delayedNameRemoval = false,
     cache?: LabelTransformationCache,
+    context?: PromQLQueryContext,
   ): PromQLVector {
     const input = asVector(args[0]!, 'label_join');
     const destination = asString(args[1]!, 'label_join');
@@ -312,6 +341,7 @@ export class PromQLHistogramQuantileService {
       separator,
       sourceLabels,
       cache,
+      context,
     );
     return vector(
       input.samples.map((sample) => {
@@ -332,6 +362,7 @@ export class PromQLHistogramQuantileService {
     separator: string,
     sourceLabels: readonly string[],
     cache?: LabelTransformationCache,
+    context?: PromQLQueryContext,
   ): (labels: readonly Label[]) => readonly Label[] {
     validateLabelName(destination);
     const cacheKey = JSON.stringify([
@@ -342,9 +373,11 @@ export class PromQLHistogramQuantileService {
     ]);
     return (labels) =>
       transformedLabels(cache, labels, cacheKey, () => {
-        const value = sourceLabels
-          .map((name) => getLabel(labels, name) ?? '')
-          .join(separator);
+        const parts = sourceLabels.map((name) => getLabel(labels, name) ?? '');
+        let length = Math.max(0, parts.length - 1) * separator.length;
+        for (const part of parts) {length += part.length;}
+        reserveTransformedLabel(length, context);
+        const value = parts.join(separator);
         return replaceLabel(labels, destination, value);
       })!;
   }

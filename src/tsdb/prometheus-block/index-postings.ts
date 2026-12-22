@@ -7,8 +7,10 @@ import { compareUtf8Strings as compareUtf8 } from '../../util/utf8.js';
 import { type IndexedSeries, type BlockToc, decodeIndexSeriesBody, readIndexSection } from './index-reading.js';
 import { type PrometheusBlockIndexSeries, chunkMetadataAt, chunkCount, getPublicChunks, chunksByIndexSeries, type BlockIndexSymbols, type PrometheusBlockIndex, cachedMaterializedIndexSeries, rememberMaterializedIndexSeries, maxMaterializedIndexSeriesCacheBytes, sourceByIndex, postingsByIndex, maxPostingListReadBytes, cachedDecodedSeries, rememberDecodedSeries, type PrometheusBlockIndexPostings, type PrometheusBlockIndexPostingAnchor, postingTableAnchorInterval } from './index-cache.js';
 import { FileRangeReader, indexReadBufferBytes } from './chunk-io.js';
-import { readAt, readAtSync } from './chunk-decoding.js';
-import { verifyChecksumValue, safeNumber, BinaryReader, verifyChecksum, crc32cUpdate } from './binary-format.js';
+import { readAtSync } from './chunk-decoding.js';
+import {
+  verifyChecksumValue, safeNumber, BinaryReader, verifyChecksum,
+} from './binary-format.js';
 import { type PostingRecordMetadata, findPostingRecordMetadata, readPostingList, findIndexedSeriesByRef } from './series-reading.js';
 
 export function createPublicIndexSeries(entry: IndexedSeries): PrometheusBlockIndexSeries {
@@ -91,11 +93,8 @@ export async function* readIndexSeries(
     reader.resetChecksum();
     const bodyBytes = await reader.readBytes(bodyLength);
     const bodyChecksum = reader.checksum;
-    const checksum = Buffer.allocUnsafe(4);
-    await readAt(file, checksum, checksum.length, bodyEnd, 'Index series');
-    verifyChecksumValue(bodyChecksum, checksum.readUInt32BE(0), 'Index series');
+    verifyChecksumValue(bodyChecksum, await reader.readBE32(), 'Index series');
     const entry = decodeIndexSeriesBody(recordStart / 16, bodyBytes, symbols, cacheId);
-    reader.seek(bodyEnd + 4);
     yield entry;
     workUnits += 1;
     if (workUnits % 4_096 === 0) {await yieldToEventLoop();}
@@ -415,41 +414,38 @@ export async function readPrometheusBlockIndexSeriesByRefFromFile(
   }
 }
 
-export async function verifyIndexPostings(file: FileHandle, toc: BlockToc): Promise<PrometheusBlockIndexPostings> {
-  let position = toc.postings;
+async function verifyIndexPostingRecords(
+  file: FileHandle, toc: BlockToc,
+): Promise<void> {
+  const postings = new FileRangeReader(
+    file, toc.postings, toc.postingsTable, 'Index postings',
+  );
   let workUnits = 0;
-  while (position < toc.postingsTable) {
-    const aligned = Math.ceil(position / 4) * 4;
-    if (aligned > position) {
-      const padding = Buffer.allocUnsafe(aligned - position);
-      await readAt(file, padding, padding.length, position, 'Index postings');
-      if (padding.some((byte) => byte !== 0)) {throw new TypeError('Nonzero padding in index postings');}
-      position = aligned;
+  while (postings.position < toc.postingsTable) {
+    while (postings.position < toc.postingsTable &&
+      postings.position % 4 !== 0) {
+      if (await postings.readByte() !== 0) {
+        throw new TypeError('Nonzero padding in index postings');
+      }
     }
-    if (position >= toc.postingsTable) {break;}
-    const header = Buffer.allocUnsafe(4);
-    await readAt(file, header, header.length, position, 'Index postings');
-    const bodyLength = header.readUInt32BE(0);
-    const bodyStart = position + header.length;
+    if (postings.position >= toc.postingsTable) {break;}
+    const bodyLength = await postings.readBE32();
+    const bodyStart = postings.position;
     const bodyEnd = bodyStart + bodyLength;
     if (!Number.isSafeInteger(bodyEnd) || bodyEnd + 4 > toc.postingsTable) {
       throw new TypeError('Unexpected end of binary data');
     }
     if (bodyLength < 4) {throw new TypeError('Index posting list is too short');}
-    const bodyHeader = Buffer.allocUnsafe(4);
-    await readAt(file, bodyHeader, bodyHeader.length, bodyStart, 'Index postings');
-    const count = bodyHeader.readUInt32BE(0);
-    if (bodyLength !== 4 + count * 4) {throw new TypeError('Invalid raw index posting list length');}
-    const checksum = Buffer.allocUnsafe(4);
-    await readAt(file, checksum, checksum.length, bodyEnd, 'Index postings');
-    let checksumState = crc32cUpdate(0xffffffff, bodyHeader);
+    postings.resetChecksum();
+    const count = await postings.readBE32();
+    if (bodyLength !== 4 + count * 4) {
+      throw new TypeError('Invalid raw index posting list length');
+    }
     let previousRef = -1;
     const refsPerBatch = 16_384;
     for (let start = 0; start < count; start += refsPerBatch) {
       const batchCount = Math.min(refsPerBatch, count - start);
-      const refs = Buffer.allocUnsafe(batchCount * 4);
-      await readAt(file, refs, refs.length, bodyStart + 4 + start * 4, 'Index postings');
-      checksumState = crc32cUpdate(checksumState, refs);
+      const refs = await postings.readBytes(batchCount * 4);
       for (let index = 0; index < batchCount; index += 1) {
         const ref = refs.readUInt32BE(index * 4);
         if (ref <= previousRef) {throw new TypeError('Index posting references are not increasing');}
@@ -458,16 +454,18 @@ export async function verifyIndexPostings(file: FileHandle, toc: BlockToc): Prom
         if (workUnits % 4_096 === 0) {await yieldToEventLoop();}
       }
     }
-    verifyChecksumValue(
-      (checksumState ^ 0xffffffff) >>> 0,
-      checksum.readUInt32BE(0),
-      'Index postings',
-    );
-    position = bodyEnd + 4;
+    const checksum = postings.checksum;
+    verifyChecksumValue(checksum, await postings.readBE32(), 'Index postings');
     workUnits += 1;
     if (workUnits % 4_096 === 0) {await yieldToEventLoop();}
   }
+}
 
+export async function verifyIndexPostings(
+  file: FileHandle, toc: BlockToc,
+): Promise<PrometheusBlockIndexPostings> {
+  await verifyIndexPostingRecords(file, toc);
+  let workUnits = 0;
   const tableSection = await readIndexSection(file, toc.postingsTable, toc.offset, 'Index postings table');
   if (tableSection.bodyEnd + 4 !== toc.offset) {
     throw new TypeError('Unexpected bytes after the index postings table');

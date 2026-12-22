@@ -57,6 +57,7 @@ export abstract class ScrapeManagerState {
   protected refreshQueue: Promise<void> = Promise.resolve();
   protected exceededTargetLimitTotal = 0;
   protected exceededNativeHistogramBucketLimitTotal = 0;
+  protected scrapeIterationsMissedTotal = 0;
   protected startTimestampSynthesisOutOfOrderTotal = 0;
   protected readonly scrapeFailureLog = new PrometheusScrapeFailureLog();
   protected readonly discoveryOnly: boolean;

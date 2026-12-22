@@ -287,6 +287,7 @@ export abstract class ScrapeManagerLifecycle extends ScrapeManagerReconcileTarge
       }))),
       exceededTargetLimitTotal: this.exceededTargetLimitTotal,
       exceededNativeHistogramBucketLimitTotal: this.exceededNativeHistogramBucketLimitTotal,
+      scrapeIterationsMissedTotal: this.scrapeIterationsMissedTotal,
       startTimestampSynthesisOutOfOrderTotal: this.startTimestampSynthesisOutOfOrderTotal,
       scrapeFailureLogEnabled: scrapeFailureLogMetrics.enabled,
       scrapeFailureLogFailuresTotal: scrapeFailureLogMetrics.failures,

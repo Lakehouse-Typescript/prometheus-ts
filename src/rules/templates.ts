@@ -9,6 +9,11 @@ import { isNativeHistogramSample } from '../model/sample.js';
 import { isIP } from 'node:net';
 import { compilePrometheusRegex } from '../util/prometheus-regex.js';
 import { parseDuration } from '../util/duration.js';
+import {
+  formatTemplatePrintf,
+  formatTemplateValue,
+  formatValueActions,
+} from './template-number-format.js';
 
 export type AlertTemplateData = Readonly<{
   Labels: Readonly<Record<string, string>>;
@@ -360,6 +365,15 @@ export function createPrometheusTemplateFunctions(
   externalUrl: string,
 ): Readonly<Record<string, TemplateFunc>> {
   return {
+    printf: templateFunc(
+      ['string', 'value'], 'variadic', (format, ...values) => {
+        if (typeof format !== 'string') {
+          throw new TypeError('printf expects a format string');
+        }
+        return formatTemplatePrintf(format, ...values);
+      },
+    ),
+    formatAlertValue: templateFunc(['value'], 'exact', formatTemplateValue),
     query: templateFunc(['string'], 'exact', (query) => {
       if (typeof query !== 'string') {throw new TypeError('query expects a PromQL string');}
       if (!queryCache.has(query)) {throw new MissingTemplateQuery(query);}
@@ -503,7 +517,7 @@ export async function expandAlertTemplate(
     funcs: createPrometheusTemplateFunctions(queryCache, timestamp, data.ExternalURL),
   });
   const body = '{{$labels := .Labels}}{{$externalLabels := .ExternalLabels}}{{$externalURL := .ExternalURL}}{{$value := .Value}}' + source;
-  const template = engine.parse(body);
+  const template = engine.parse(formatValueActions(body));
   try {
     while (true) {
       try {

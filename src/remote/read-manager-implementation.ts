@@ -183,7 +183,7 @@ export class RemoteReadManager implements Queryable {
     if (selectors.length === 0) {
       return this;
     }
-    const localStartTime = this.database.stats().startTime;
+    const localStartTime = this.database.startTime();
     const requestController = new AbortController();
     const requestSignal = context.signal
       ? AbortSignal.any([context.signal, requestController.signal])
@@ -197,6 +197,9 @@ export class RemoteReadManager implements Queryable {
         ...(context.onPreparedSampleUnits === undefined
           ? {}
           : { onPreparedSampleUnits: context.onPreparedSampleUnits }),
+        ...(context.onPreparedSeries === undefined
+          ? {}
+          : { onPreparedSeries: context.onPreparedSeries }),
         ...(context.reservePreparedQueryBytes === undefined
           ? {}
           : { reservePreparedQueryBytes: context.reservePreparedQueryBytes }),

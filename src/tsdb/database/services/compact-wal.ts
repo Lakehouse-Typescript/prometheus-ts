@@ -24,6 +24,12 @@ export class DatabaseCompactWalService {
       if (state.shouldYield()) {await yieldToEventLoop();}
       const range = blockTimeRange(timestamp, this.runtime.state.blockDurationMs);
       if (this.isBeforeRetentionCutoff(state, range)) {continue;}
+      const createdHeadBlock = range
+        && state.createdHeadSamples?.[sampleIndex] === 1
+        ? state.createdHeadBlocksByMinTime.get(range.minTime)
+        : undefined;
+      if (createdHeadBlock && (state.retainedBlockUlids.has(createdHeadBlock)
+        || state.sizeExpiredBlockUlids.has(createdHeadBlock))) {continue;}
       const key = seriesTimestampKey(seriesId, timestamp);
       if (state.sizeExpiredBlockUlids.size > 0 && this.isInSizeExpiredBlock(state, key)) {continue;}
       if (this.isInRetainedBlock(state, key)) {continue;}

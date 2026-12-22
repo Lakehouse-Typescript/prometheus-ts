@@ -247,7 +247,9 @@ export async function readDeletionJournal(
     throw new TypeError('The TSDB deletion journal must contain an object');
   }
   const record = parsed as Record<string, unknown>;
-  if (record.version !== 1 || !Array.isArray(record.deletions)) {
+  if ((record.version !== 1 && record.version !== 2)
+    || !Array.isArray(record.deletions)
+    || (record.version === 2 && record.deletions.length === 0)) {
     throw new TypeError('The TSDB deletion journal has an unsupported format');
   }
   return record.deletions.map((value) => {
@@ -257,6 +259,12 @@ export async function readDeletionJournal(
       );
     }
     const deletion = value as Record<string, unknown>;
+    if (record.version === 2 && (typeof deletion.seriesKey !== 'string'
+      || deletion.seriesKey.length === 0)) {
+      throw new TypeError(
+        'The TSDB deletion journal contains an invalid series key',
+      );
+    }
     if (
       !Number.isSafeInteger(deletion.start) ||
       !Number.isSafeInteger(deletion.end) ||
@@ -310,6 +318,8 @@ export async function readDeletionJournal(
       start: deletion.start as number,
       end: deletion.end as number,
       matchers: Object.freeze(matchers),
+      ...(record.version === 2
+        ? { seriesKey: deletion.seriesKey as string } : {}),
     });
   });
 }
@@ -327,7 +337,10 @@ export async function writeDeletionJournal(
   const temporaryPath = `${path}.tmp-${randomBytes(8).toString('hex')}`;
   const handle = await open(temporaryPath, 'wx');
   try {
-    await handle.writeFile(`${JSON.stringify({ version: 1, deletions })}\n`);
+    const version = deletions.some(
+      (deletion) => deletion.seriesKey !== undefined,
+    ) ? 2 : 1;
+    await handle.writeFile(`${JSON.stringify({ version, deletions })}\n`);
     await handle.sync();
   } catch (error) {
     await handle.close();

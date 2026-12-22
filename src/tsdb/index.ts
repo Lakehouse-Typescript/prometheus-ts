@@ -1,5 +1,6 @@
 export {
   DuplicateSampleError,
+  FutureSampleError,
   OutOfOrderSampleError,
   TimeSeriesDatabase,
   DEFAULT_BLOCK_DURATION_MS,

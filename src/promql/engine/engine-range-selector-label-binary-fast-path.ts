@@ -104,6 +104,7 @@ function transformSelectorLabels(
         stringArguments[1]!,
         stringArguments.slice(2),
         labelCache,
+        context,
       );
     return preparedSeries.map((item) => transformLabels(item.labels));
   }
@@ -123,6 +124,7 @@ function transformSelectorLabels(
     start,
     runtime.state.enableDelayedNameRemoval,
     labelCache,
+    context,
   );
   return transformed.samples.length === preparedSeries.length
     ? transformed.samples.map((sample) => sample.labels)

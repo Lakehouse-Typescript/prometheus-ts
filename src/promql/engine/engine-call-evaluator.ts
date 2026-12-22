@@ -595,6 +595,7 @@ export class PromQLCallEvaluationService {
         timestamp,
         this.runtime.state.enableDelayedNameRemoval,
         labelTransformationCache(context),
+        context,
       );
     }
     if (name === 'label_join') {
@@ -603,6 +604,7 @@ export class PromQLCallEvaluationService {
         timestamp,
         this.runtime.state.enableDelayedNameRemoval,
         labelTransformationCache(context),
+        context,
       );
     }
     if (name === 'histogram_quantile') {

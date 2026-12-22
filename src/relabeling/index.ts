@@ -269,6 +269,7 @@ export function applyRelabelConfigs(
   source: readonly Label[],
   configs: readonly RelabelConfig[],
 ): readonly Label[] | undefined {
+  if (configs.length === 0) {return normalizeLabels(source);}
   const labels = applyRelabelConfigsToMap(source, configs);
   if (!labels) {return undefined;}
   if (source.length === labels.size && source.every(({ name, value }) => labels.get(name) === value)) {

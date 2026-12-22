@@ -13,9 +13,11 @@ import {
   consumeCooperativeStepsAsync,
   consumeCooperativeStepsSync,
   decodeUtf8Cooperatively,
+  scanTextLinesAsync,
   scanTextLines,
   type CooperativeTextInput,
 } from '../util/cooperative.js';
+import type { ExpositionStreamSink } from './streaming.js';
 
 import { attachCreatedTimestampsSteps } from './prometheus-text-created.js';
 import { floatLabelForSeries, normalizeFloatLabel } from './float-label-values.js';
@@ -435,35 +437,100 @@ function* parsePrometheusTextLines(
       yield true;
       continue;
     }
-    state.lineNumber += 1;
-    const line = sourceLine.endsWith('\r') ? sourceLine.slice(0, -1) : sourceLine;
-    const trimmed = line.trimStart();
-    if (!trimmed) {continue;}
-    if (state.endMarkerSeen) {throw new ExpositionParseError('No exposition data may follow # EOF', state.lineNumber);}
-    if (options.requireEndMarker && trimmed.trimEnd() === '# EOF') {
-      state.endMarkerSeen = true;
-      continue;
-    }
-    if (trimmed.startsWith('#')) {
-      applyMetadataDirective(line, state.lineNumber, escapingScheme, validationScheme, state.metadata);
-      continue;
-    }
-    const parsed = parseSampleLine(
-      line,
-      state.lineNumber,
-      options.timestamp,
-      options.timestampUnit ?? 'milliseconds',
-      escapingScheme,
-      options.honorTimestamps ?? true,
-      options.requireSampleTimestamps ?? false,
-      validationScheme,
-      state.metadata,
+    processPrometheusTextLine(
+      sourceLine, options, state, escapingScheme, validationScheme,
     );
-    state.samples.push(parsed.sample);
-    if (parsed.timestampWasExplicit) {state.explicitTimestampSeries.add(labelsFingerprint(parsed.sample.labels));}
-    state.sampleLines.push(state.lineNumber);
-    if (parsed.exemplar) {state.exemplars.push(parsed.exemplar);}
   }
+}
+
+function processPrometheusTextLine(
+  sourceLine: string,
+  options: PrometheusTextOptions,
+  state: PrometheusTextParseState,
+  escapingScheme: MetricNameEscapingScheme,
+  validationScheme: MetricNameValidationScheme,
+): void {
+  state.lineNumber += 1;
+  const line = sourceLine.endsWith('\r') ? sourceLine.slice(0, -1) : sourceLine;
+  const trimmed = line.trimStart();
+  if (!trimmed) {return;}
+  if (state.endMarkerSeen) {
+    throw new ExpositionParseError(
+      'No exposition data may follow # EOF', state.lineNumber,
+    );
+  }
+  if (options.requireEndMarker && trimmed.trimEnd() === '# EOF') {
+    state.endMarkerSeen = true;
+    return;
+  }
+  if (trimmed.startsWith('#')) {
+    applyMetadataDirective(
+      line, state.lineNumber, escapingScheme, validationScheme, state.metadata,
+    );
+    return;
+  }
+  const parsed = parseSampleLine(
+    line, state.lineNumber, options.timestamp,
+    options.timestampUnit ?? 'milliseconds', escapingScheme,
+    options.honorTimestamps ?? true, options.requireSampleTimestamps ?? false,
+    validationScheme, state.metadata,
+  );
+  state.samples.push(parsed.sample);
+  if (parsed.timestampWasExplicit) {
+    state.explicitTimestampSeries.add(labelsFingerprint(parsed.sample.labels));
+  }
+  state.sampleLines.push(state.lineNumber);
+  if (parsed.exemplar) {state.exemplars.push(parsed.exemplar);}
+}
+
+function initialTextState(): PrometheusTextParseState {
+  return {
+    samples: [], sampleLines: [], exemplars: [],
+    explicitTimestampSeries: new Set(),
+    metadata: new Map(), endMarkerSeen: false, lineNumber: 0,
+  };
+}
+
+function textMetadata(
+  state: PrometheusTextParseState,
+): readonly MetricMetadata[] {
+  return Object.freeze([...state.metadata].map(([metricFamilyName, fields]) =>
+    createMetricMetadata({
+      metricFamilyName, type: fields.type ?? 'unknown',
+      help: fields.help ?? '', unit: fields.unit ?? '',
+    })));
+}
+
+export async function parsePrometheusTextStream(
+  input: AsyncIterable<string | Uint8Array>,
+  options: PrometheusTextOptions,
+  sink: ExpositionStreamSink,
+  signal?: AbortSignal,
+): Promise<readonly MetricMetadata[]> {
+  if (!Number.isSafeInteger(options.timestamp)) {
+    throw new TypeError('Default timestamp must be safe integer milliseconds');
+  }
+  const state = initialTextState();
+  for await (const line of scanTextLinesAsync(input, signal)) {
+    processPrometheusTextLine(
+      line, options, state, options.metricNameEscapingScheme ?? 'allow-utf-8',
+      options.metricNameValidationScheme ?? 'utf8',
+    );
+    for (const sample of state.samples) {sink.sample(sample, state.lineNumber);}
+    for (const exemplar of state.exemplars) {
+      sink.exemplar(exemplar, state.lineNumber);
+    }
+    state.samples.length = 0;
+    state.sampleLines.length = 0;
+    state.exemplars.length = 0;
+    state.explicitTimestampSeries.clear();
+  }
+  if (options.requireEndMarker && !state.endMarkerSeen) {
+    throw new ExpositionParseError(
+      'OpenMetrics exposition must end with # EOF', state.lineNumber,
+    );
+  }
+  return textMetadata(state);
 }
 
 
@@ -472,15 +539,7 @@ function* parsePrometheusTextWithMetadataSteps(
   options: PrometheusTextOptions,
 ): Generator<boolean, ParsedPrometheusText, void> {
   if (!Number.isSafeInteger(options.timestamp)) {throw new TypeError('Default timestamp must be safe integer milliseconds');}
-  const state: PrometheusTextParseState = {
-    samples: [],
-    sampleLines: [],
-    exemplars: [],
-    explicitTimestampSeries: new Set(),
-    metadata: new Map(),
-    endMarkerSeen: false,
-    lineNumber: 0,
-  };
+  const state = initialTextState();
   const validationScheme = options.metricNameValidationScheme ?? 'utf8';
   const escapingScheme = options.metricNameEscapingScheme ?? 'allow-utf-8';
   yield* parsePrometheusTextLines(text, options, state, escapingScheme, validationScheme);

@@ -23,8 +23,11 @@ import {
 } from '../../../model/sample.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import { compareUtf8Strings } from '../../../util/utf8.js';
+import { log } from '../../../util/logger.js';
+import { latestAllowedTimestamp } from '../future-time.js';
 import {
   zeroSampleAtStart,
+  FutureSampleError,
   withoutStartTimestamp,
   type DatabaseAppendEvent,
   type DatabaseAppendListener,
@@ -269,11 +272,20 @@ export class DatabaseAppendService {
     metadataSource: MetricMetadataSource,
   ): Promise<{ sample: Sample; bestEffort: boolean }[]> {
     const validated: { sample: Sample; bestEffort: boolean }[] = [];
+    const latest = latestAllowedTimestamp(this.runtime.state.maxFutureTimeMs);
+    let droppedFuture = 0;
     for (let index = 0; index < samples.length; index += 1) {
       if (index > 0 && index % 1_024 === 0) {
         await yieldToEventLoop();
       }
       const input = samples[index]!;
+      if (input.timestamp > latest) {
+        if (metadataSource !== 'scrape') {
+          throw new FutureSampleError(input, latest);
+        }
+        droppedFuture += 1;
+        continue;
+      }
       // Like the Prometheus head appender, never store empty-valued labels.
       const labels = withoutEmptyLabels(input.labels);
       const storedSample = createStoredSample(
@@ -302,6 +314,10 @@ export class DatabaseAppendService {
           : withoutStartTimestamp(sample),
         bestEffort: metadataSource === 'scrape',
       });
+    }
+    if (droppedFuture > 0) {
+      log('warn', `Dropped ${droppedFuture} scraped samples ` +
+        'with timestamps too far in the future');
     }
     return validated;
   }
@@ -402,6 +418,7 @@ export class DatabaseAppendService {
       );
     await this.runtime.state.wal.append(acceptedSamples, exemplars, metadata);
     this.runtime.state.latestTimestamp = timestampUpdate.latestTimestamp;
+    this.runtime.state.earliestTimestamp = timestampUpdate.earliestTimestamp;
     this.runtime.state.nextCompactionBoundary =
       timestampUpdate.nextCompactionBoundary;
     this.runtime.state.maintenanceNeeded = timestampUpdate.maintenanceNeeded;

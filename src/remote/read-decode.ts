@@ -21,6 +21,7 @@ import {
   type RemoteReadQueryResults,
 } from './read-types.js';
 import { crc32c } from './read-wire.js';
+import { RemoteReadSeriesMerger } from './read-series-merge.js';
 
 export function readLabel(bytes: Buffer): Label {
   const cursor: RemoteWriteCursor = { offset: 0 };
@@ -126,7 +127,8 @@ export function readQueryResult(
   budget: RemoteReadResponseBudget = createRemoteReadResponseBudget(),
 ): readonly TimeSeries[] {
   const cursor: RemoteWriteCursor = { offset: 0 };
-  const series: TimeSeries[] = [];
+  const series = new RemoteReadSeriesMerger();
+  let seriesCount = 0;
   let sampleCount = 0;
   while (cursor.offset < bytes.length) {
     const field = readField(bytes, cursor);
@@ -144,16 +146,18 @@ export function readQueryResult(
       budget.remainingSeries -= 1;
       budget.remainingLabels -= item.labels.length;
       budget.remainingSamples -= item.samples.length;
-      series.push(item);
+      series.add(item);
+      seriesCount += 1;
       sampleCount += item.samples.length;
-      if (series.length > maxRemoteReadSeries || sampleCount > maxRemoteReadSamples) {
+      if (seriesCount > maxRemoteReadSeries
+        || sampleCount > maxRemoteReadSamples) {
         throw new RangeError('Remote read response exceeds its series or sample limit');
       }
     } else {
       skipField(bytes, cursor, field.wireType);
     }
   }
-  return Object.freeze(series);
+  return series.finish();
 }
 
 export function decodeSamplesResponse(

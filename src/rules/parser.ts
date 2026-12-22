@@ -78,8 +78,11 @@ function labels(value: unknown, context: string): Readonly<Record<string, string
   const record = asRecord(value, context);
   const result: Record<string, string> = {};
   for (const [name, labelValue] of Object.entries(record)) {
-    if (typeof labelValue !== 'string') {throw new TypeError(`${context}.${name} must be a string`);}
-    result[name] = labelValue;
+    if (labelValue !== null && typeof labelValue !== 'string'
+      && typeof labelValue !== 'number' && typeof labelValue !== 'boolean') {
+      throw new TypeError(`${context}.${name} must be a scalar`);
+    }
+    result[name] = labelValue === null ? '' : String(labelValue);
   }
   return Object.freeze(result);
 }
@@ -204,8 +207,10 @@ function parseRule(
   if (record.metadata !== undefined) {throw new TypeError(`${context}.metadata is only valid for recording rules`);}
   knownFields(record, ['alert', 'expr', 'for', 'keep_firing_for', 'labels', 'annotations'], context, ignoreUnknown);
   const name = stringValue(alertName, `${context}.alert`);
-  const forMs = record.for === undefined ? 0 : parseDuration(stringValue(record.for, `${context}.for`));
+  const forMs = record.for === undefined || record.for === 0
+    ? 0 : parseDuration(stringValue(record.for, `${context}.for`));
   const keepFiringForMs = record.keep_firing_for === undefined
+    || record.keep_firing_for === 0
     ? 0
     : parseDuration(stringValue(record.keep_firing_for, `${context}.keep_firing_for`));
   return Object.freeze({

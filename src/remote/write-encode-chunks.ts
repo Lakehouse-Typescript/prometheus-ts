@@ -170,7 +170,9 @@ function encodeChunk(
   const chunk: RemoteWriteAppend = Object.freeze({
     samples: request.samples,
     exemplars: request.exemplars,
-    metadata: chunkIndex === 0 || config.mode !== 'none' ? transformed.metadata : Object.freeze([]),
+    metadata: config.protobufMessage === 'io.prometheus.write.v2.Request'
+      || chunkIndex === 0 || config.mode !== 'none'
+        ? transformed.metadata : Object.freeze([]),
   });
   const encoded = config.protobufMessage === 'prometheus.WriteRequest'
     ? encodeV1(chunk)

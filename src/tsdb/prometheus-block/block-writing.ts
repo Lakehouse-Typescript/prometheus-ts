@@ -74,9 +74,28 @@ async function appendEncodedChunk(
   }
 }
 
+function addSeriesMetas(
+  metas: ChunkMeta[][],
+  current: ChunkMeta[],
+  previousLabels: NormalizedSeries['indexLabels'] | undefined,
+  labels: NormalizedSeries['indexLabels'],
+  mergeAdjacent: boolean,
+): void {
+  if (mergeAdjacent && previousLabels &&
+      compareLabelSets(previousLabels, labels) === 0) {
+    const previous = metas.at(-1)!;
+    for (const meta of current) {
+      previous.push(meta);
+    }
+  } else {
+    metas.push(current);
+  }
+}
+
 export async function writeChunks(
   series: Iterable<NormalizedSeries> | AsyncIterable<NormalizedSeries>,
   directory: string,
+  mergeAdjacentSeries = false,
 ): Promise<
   Readonly<{
     metas: readonly (readonly ChunkMeta[])[];
@@ -157,6 +176,7 @@ export async function writeChunks(
   };
   try {
     let seriesIndex = 0;
+    let previousLabels: NormalizedSeries['indexLabels'] | undefined;
     for await (const item of series) {
       const seriesMetas: ChunkMeta[] = [];
       const appendChunk = async (
@@ -212,7 +232,9 @@ export async function writeChunks(
           await yieldToEventLoop();
         }
       }
-      metas.push(seriesMetas);
+      addSeriesMetas(metas, seriesMetas, previousLabels, item.indexLabels,
+        mergeAdjacentSeries);
+      previousLabels = item.indexLabels;
       if (seriesIndex > 0 && seriesIndex % 512 === 0) {
         await yieldToEventLoop();
       }
@@ -319,6 +341,16 @@ export function writeStoredPrometheusBlockFromSeries(
     options,
     includeSeries,
     blockUlid,
+  );
+}
+
+export function writeStoredPrometheusBlockFromChunks(
+  parentDirectory: string,
+  inputChunks: () => AsyncIterable<TimeSeries>,
+  options: PrometheusBlockWriteOptions = {},
+): Promise<PrometheusBlock | undefined> {
+  return writeStoredPrometheusBlockFromSeriesInternal(
+    parentDirectory, inputChunks, options, false, undefined, true,
   );
 }
 
@@ -462,27 +494,35 @@ async function* normalizeStreamedSeries(
   indexSeries: PrometheusBlockIndexSeriesInput[],
   returnedSeries: TimeSeries[],
   includeSeries: boolean,
+  allowAdjacentSeries = false,
 ): AsyncGenerator<NormalizedSeries> {
+  let previousTimestamp: number | undefined;
   for await (const input of inputSeries()) {
     const normalized = (await normalizeSeries([input], false))[0];
     if (!normalized) {
       continue;
     }
     const previous = indexSeries.at(-1);
-    if (
-      previous &&
-      compareLabelSets(previous.indexLabels, normalized.indexLabels) >= 0
-    ) {
+    const order = previous
+      ? compareLabelSets(previous.indexLabels, normalized.indexLabels)
+      : -1;
+    if (order > 0 || (order === 0 && !allowAdjacentSeries)) {
       throw new TypeError(
         'Streamed block series must be strictly ordered by labels',
       );
     }
-    indexSeries.push(
-      Object.freeze({
-        labels: normalized.labels,
-        indexLabels: normalized.indexLabels,
-      }),
-    );
+    if (order === 0 && previousTimestamp !== undefined &&
+        normalized.samples[0]!.timestamp <= previousTimestamp) {
+      throw new RangeError(
+        'Block samples must have strictly increasing timestamps',
+      );
+    }
+    if (order !== 0) {
+      indexSeries.push(Object.freeze({
+        labels: normalized.labels, indexLabels: normalized.indexLabels,
+      }));
+    }
+    previousTimestamp = normalized.samples.at(-1)!.timestamp;
     if (includeSeries) {
       returnedSeries.push(
         Object.freeze({
@@ -501,6 +541,7 @@ async function writeStoredPrometheusBlockFromSeriesInternal(
   options: PrometheusBlockWriteOptions,
   includeSeries: boolean,
   blockUlid?: string,
+  allowAdjacentSeries = false,
 ): Promise<PrometheusBlock | undefined> {
   const ulid = blockUlid ?? makeUlid(Date.now());
   const { compactionLevel, sources } = blockCompactionOptions(ulid, options);
@@ -520,8 +561,10 @@ async function writeStoredPrometheusBlockFromSeriesInternal(
         indexSeries,
         returnedSeries,
         includeSeries,
+        allowAdjacentSeries,
       ),
       chunksDirectory,
+      allowAdjacentSeries,
     );
     if (indexSeries.length === 0) {
       await rm(temporaryDirectory, { recursive: true, force: true });

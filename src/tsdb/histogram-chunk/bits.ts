@@ -336,7 +336,6 @@ export function writeCustomValues(
   for (const value of values) {
     const scaled = value * 1_000;
     if (scaled >= 0 && scaled <= 33_554_430 && Number.isInteger(scaled)) {
-      writer.writeBit(1);
       writeVarbitUint(writer, BigInt(scaled) + 1n);
     } else {
       writer.writeBit(0);
@@ -348,6 +347,7 @@ export function writeCustomValues(
 export function readCustomValues(
   reader: BitReader,
   schema: number,
+  legacy = false,
 ): readonly number[] {
   if (schema !== -53) {
     return Object.freeze([]);
@@ -360,14 +360,17 @@ export function readCustomValues(
   }
   const values: number[] = [];
   for (let index = 0; index < Number(count); index += 1) {
-    if (reader.readBit() === 0) {
-      values.push(readFloat64(reader));
-    } else {
+    if (legacy) {
+      if (reader.readBit() === 0) {values.push(readFloat64(reader)); continue;}
       const value = readVarbitUint(reader);
       if (value === 0n) {
         throw new TypeError('Invalid compact custom boundary');
       }
       values.push(Number(value - 1n) / 1_000);
+    } else {
+      const value = readVarbitUint(reader);
+      values.push(value === 0n
+        ? readFloat64(reader) : Number(value - 1n) / 1_000);
     }
   }
   return Object.freeze(values);

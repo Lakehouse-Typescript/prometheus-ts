@@ -10,6 +10,7 @@ import { type TimeSeriesDatabaseRuntimeOptions, type DeleteSeriesOptions, direct
 import { maxBlockDurationForRetention, agentBucketStart } from '../compaction-helpers.js';
 import { syncTree, syncDirectory } from '../locking.js';
 import { compactionDurationBoundsSeconds } from '../early.js';
+import { scopeDeletionRecords } from '../deletion-scope.js';
 
 export class DatabaseMutationsService {
   constructor(private readonly runtime: DatabaseMutationsContext) {}
@@ -67,7 +68,12 @@ deleteSeries(options: DeleteSeriesOptions): Promise<void> {
       matchers: Object.freeze(options.matchers.map((matchers) => Object.freeze(matchers.map((matcher) => Object.freeze({ ...matcher }))))),
     });
     return this.runtime.headState.enqueueBlockOperationWithAppendGate(async () => {
-      const nextDeletions = [...this.runtime.state.deletions, deletion];
+      const scoped = await scopeDeletionRecords(
+        [deletion], this.runtime.state.walSamples,
+        this.runtime.state.blocks, this.runtime.state.blockIndexes,
+      );
+      if (scoped.length === 0) {return;}
+      const nextDeletions = [...this.runtime.state.deletions, ...scoped];
       try {
         await this.runtime.storageState.writeDeletionJournal(nextDeletions);
       } catch (error) {

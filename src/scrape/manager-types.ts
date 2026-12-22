@@ -30,6 +30,7 @@ export type ScrapeManagerMetrics = Readonly<{
   }>[];
   exceededTargetLimitTotal: number;
   exceededNativeHistogramBucketLimitTotal: number;
+  scrapeIterationsMissedTotal: number;
   startTimestampSynthesisOutOfOrderTotal: number;
   scrapeFailureLogEnabled: boolean;
   scrapeFailureLogFailuresTotal: number;

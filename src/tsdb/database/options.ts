@@ -18,6 +18,7 @@ export type TimeSeriesDatabaseOptions = Readonly<{
   retentionDurationMs?: number;
   retentionSizeBytes?: number;
   outOfOrderTimeWindowMs?: number;
+  maxFutureTimeMs?: number;
   maxExemplars?: number;
   storeStartTimestamps?: boolean;
   enableCreatedTimestampZeroIngestion?: boolean;
@@ -40,12 +41,14 @@ export type DeleteSeriesOptions = Readonly<{
   end: number;
 }>;
 
-export type DeletionRecord = DeleteSeriesOptions;
+export type DeletionRecord = DeleteSeriesOptions &
+  Readonly<{ seriesKey?: string }>;
 
 export type DeletionMatcherRange = Readonly<{ start: number; end: number }>;
 
 export type DeletionMatcherGroup = {
   matchers: readonly LabelMatcher[];
+  seriesKey?: string;
   ranges: DeletionMatcherRange[];
 };
 
@@ -218,6 +221,16 @@ export class OutOfOrderSampleError extends Error {
   constructor(readonly sample: Sample, readonly newestTimestamp: number) {
     super(`Out-of-order sample at ${sample.timestamp}; newest timestamp is ${newestTimestamp}`);
     this.name = 'OutOfOrderSampleError';
+  }
+}
+
+export class FutureSampleError extends Error {
+  constructor(
+    readonly sample: Sample, readonly latestAllowedTimestamp: number,
+  ) {
+    super(`Sample timestamp ${sample.timestamp} exceeds the allowed future ` +
+      `timestamp ${latestAllowedTimestamp}`);
+    this.name = 'FutureSampleError';
   }
 }
 

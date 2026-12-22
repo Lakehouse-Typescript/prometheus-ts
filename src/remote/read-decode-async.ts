@@ -23,6 +23,7 @@ import {
   type RemoteReadQueryResults,
 } from './read-types.js';
 import { crc32cAsync } from './read-wire.js';
+import { RemoteReadSeriesMerger } from './read-series-merge.js';
 import {
   readLabel,
   readSample,
@@ -109,7 +110,7 @@ export async function readQueryResultAsync(
   budget: RemoteReadResponseBudget = createRemoteReadResponseBudget(),
 ): Promise<readonly TimeSeries[]> {
   const cursor: RemoteWriteCursor = { offset: 0 };
-  const series: TimeSeries[] = [];
+  const series = new RemoteReadSeriesMerger();
   let sampleCount = 0;
   let processedSeries = 0;
   let processedFields = 0;
@@ -130,9 +131,10 @@ export async function readQueryResultAsync(
       budget.remainingSeries -= 1;
       budget.remainingLabels -= item.labels.length;
       budget.remainingSamples -= item.samples.length;
-      series.push(item);
+      series.add(item);
       sampleCount += item.samples.length;
-      if (series.length > maxRemoteReadSeries || sampleCount > maxRemoteReadSamples) {
+      if (processedSeries >= maxRemoteReadSeries
+        || sampleCount > maxRemoteReadSamples) {
         throw new RangeError('Remote read response exceeds its series or sample limit');
       }
       processedSeries += 1;
@@ -143,7 +145,7 @@ export async function readQueryResultAsync(
     processedFields += 1;
     if (processedFields % 4_096 === 0) {await checkpointRemoteReadDecode(context);}
   }
-  return Object.freeze(series);
+  return series.finishAsync(context?.checkTimeout);
 }
 
 export async function decodeSamplesResponseAsync(

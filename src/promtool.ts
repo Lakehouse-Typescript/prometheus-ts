@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { createReadStream, realpathSync } from 'node:fs';
 import {
   openMetrics2FeatureArguments,
   openMetricsImportArguments,
@@ -31,7 +31,9 @@ import {
   readTsdbDumpData,
   readTsdbDumpSeries,
 } from './promtool/tsdb-dump.js';
-import { createBlocksFromOpenMetrics } from './promtool/openmetrics-import.js';
+import {
+  createBlocksFromOpenMetricsStream,
+} from './promtool/openmetrics-import.js';
 import { formatTsdbBlockList, listTsdbBlocks } from './promtool/tsdb.js';
 import { PROMETHEUS_TS_VERSION } from './version.js';
 import { pathToFileURL } from 'node:url';
@@ -348,8 +350,10 @@ async function runTsdbCreateBlocks(rest: readonly string[]): Promise<void> {
     'OpenMetrics import',
   );
   const options = openMetricsImportArguments(featureOptions.arguments);
-  const source = await readInput(options.input);
-  const result = await createBlocksFromOpenMetrics(
+  const source = options.input === '-' ? process.stdin : (async function* () {
+    yield* createReadStream(options.input);
+  })();
+  const result = await createBlocksFromOpenMetricsStream(
     source,
     options.outputDirectory,
     options.labels,

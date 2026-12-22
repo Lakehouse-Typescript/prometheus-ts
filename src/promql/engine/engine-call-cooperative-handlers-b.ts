@@ -97,12 +97,14 @@ if (name === 'label_replace' || name === 'label_join') {
                 timestamp,
                 this.runtime.state.enableDelayedNameRemoval,
                 labelTransformationCache(context),
+                context,
               )
             : this.runtime.histogramQuantile.labelJoin(
                 batchArgs,
                 timestamp,
                 this.runtime.state.enableDelayedNameRemoval,
                 labelTransformationCache(context),
+                context,
               );
         output.push(...transformed.samples);
       }

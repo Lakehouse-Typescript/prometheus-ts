@@ -23,11 +23,15 @@ type RollingRegressionMoments = {
   timeVariance: number;
   covariance: number;
   windowUpdates: number;
+  constantSinceIndex: number;
+  lastValue: number;
 };
 
 const rollingRegressionMomentsBySeries = new WeakMap<CachedRangeSelectorSeries, RollingRegressionMoments | null>();
 
-function addRegressionMoment(state: RollingRegressionMoments, sample: FloatSample): boolean {
+function addRegressionMoment(
+  state: RollingRegressionMoments, sample: FloatSample, index: number,
+): boolean {
   if (!Number.isFinite(sample.value)) {return false;}
   const time = (sample.timestamp - state.anchorTimestamp) / 1_000;
   if (!Number.isFinite(time)) {return false;}
@@ -39,6 +43,10 @@ function addRegressionMoment(state: RollingRegressionMoments, sample: FloatSampl
   const nextTimeVariance = state.timeVariance + timeDelta * (time - nextAverageTime);
   const nextCovariance = state.covariance + timeDelta * (sample.value - nextAverageValue);
   if (![nextAverageTime, nextAverageValue, nextTimeVariance, nextCovariance].every(Number.isFinite)) {return false;}
+  if (state.count === 0 || sample.value !== state.lastValue) {
+    state.constantSinceIndex = index;
+  }
+  state.lastValue = sample.value;
   state.count = nextCount;
   state.averageTime = nextAverageTime;
   state.averageValue = nextAverageValue;
@@ -90,10 +98,18 @@ function createRollingRegressionMoments(
     timeVariance: 0,
     covariance: 0,
     windowUpdates: 0,
+    constantSinceIndex: startIndex,
+    lastValue: 0,
   };
   for (let index = startIndex; index < endIndex; index += 1) {
-    if ((index - startIndex) > 0 && (index - startIndex) % 4_096 === 0) {context.checkTimeout();}
-    if (!addRegressionMoment(state, series.samples[index] as FloatSample)) {return undefined;}
+    if ((index - startIndex) > 0 && (index - startIndex) % 4_096 === 0) {
+      context.checkTimeout();
+    }
+    if (!addRegressionMoment(
+      state, series.samples[index] as FloatSample, index,
+    )) {
+      return undefined;
+    }
   }
   return state;
 }
@@ -117,7 +133,7 @@ function cachedRollingLinearRegression(
       }
     }
     for (let index = state.endIndex; index < endIndex; index += 1) {
-      if (!addRegressionMoment(state, samples[index] as FloatSample)) {
+      if (!addRegressionMoment(state, samples[index] as FloatSample, index)) {
         rollingRegressionMomentsBySeries.set(series, null);
         return undefined;
       }
@@ -133,6 +149,12 @@ function cachedRollingLinearRegression(
   }
   const first = samples[startIndex];
   if (!first || state.count !== endIndex - startIndex || !(state.timeVariance > 0)) {return undefined;}
+  if (startIndex >= state.constantSinceIndex) {
+    return {
+      firstTimestamp: first.timestamp, averageTime: 0,
+      averageValue: state.lastValue, slope: 0,
+    };
+  }
   const slope = state.covariance / state.timeVariance;
   const averageTime = state.averageTime - (first.timestamp - state.anchorTimestamp) / 1_000;
   if (!Number.isFinite(slope) || !Number.isFinite(averageTime) || !Number.isFinite(state.averageValue)) {return undefined;}
@@ -151,11 +173,19 @@ function linearRegressionForAlignedValues(
   if (!first || sampleCount < 2) {return undefined;}
   const averageTimeState: CompensatedMean = { value: 0, correction: 0, incrementalMean: false };
   const averageValueState = createCompensatedMean(values[startIndex]!);
+  let constant = true;
   for (let index = startIndex + 1; index < endIndex; index += 1) {
     if ((index - startIndex) % 4_096 === 0) {context.checkTimeout();}
     const count = index - startIndex + 1;
     incrementCompensatedMean(averageTimeState, (referenceSamples[index]!.timestamp - first.timestamp) / 1_000, count);
     incrementCompensatedMean(averageValueState, values[index]!, count);
+    if (values[index] !== values[startIndex]) {constant = false;}
+  }
+  if (constant && Number.isFinite(values[startIndex])) {
+    return {
+      firstTimestamp: first.timestamp, averageTime: 0,
+      averageValue: values[startIndex]!, slope: 0,
+    };
   }
   const averageTime = compensatedMeanValue(averageTimeState, sampleCount);
   const averageValue = compensatedMeanValue(averageValueState, sampleCount);

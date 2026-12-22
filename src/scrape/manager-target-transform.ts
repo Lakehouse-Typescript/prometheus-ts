@@ -54,6 +54,12 @@ type TargetScrapeResponse = Readonly<{
   bodySizeBytes: number;
 }>;
 
+type TargetResponseBody = Readonly<{
+  protocol: ReturnType<typeof resolveScrapeProtocol>;
+  contentType: string | null;
+  body: Uint8Array;
+}>;
+
 type TransformedSamples = Readonly<{
   labelsByOriginalSeries: Map<string, readonly Label[]>;
   sourceSampleByTransformedSeries: Map<string, Sample>;
@@ -67,6 +73,8 @@ type TransformedSamples = Readonly<{
 type SampleTransformContext = {
   target: Target;
   parsed: ParsedScrape;
+  labelCache: Map<string, readonly Label[] | null> | undefined;
+  hasExemplars: boolean;
   labelsByOriginalSeries: Map<string, readonly Label[]>;
   sourceSampleByTransformedSeries: Map<string, Sample>;
   sourceMetadataByTransformedSeries: Map<string, MetricMetadata>;
@@ -101,10 +109,10 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     key: string,
     labels: readonly Label[] | null,
   ): void {
-    if (cache.size >= 16_384) {
+    if (cache.size >= 131_072) {
       return;
     }
-    while (this.cachedScrapeLabels >= 65_536) {
+    while (this.cachedScrapeLabels >= 262_144) {
       const oldest = this.scrapeLabelCache.entries().next().value;
       if (!oldest || oldest[0] === target) {
         return;
@@ -120,6 +128,48 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     target: Target,
     controller: AbortController,
   ): Promise<TargetScrapeResponse> {
+    const { protocol, contentType, body } =
+      await this.fetchTargetResponse(target, controller);
+    const parsed = await this.parseScrapeBody(
+      target,
+      protocol,
+      contentType,
+      body,
+      controller.signal,
+    );
+    const scrapeResult = target.job.convertClassicHistogramsToNHCB
+      ? await convertClassicHistogramsToNHCBAsync(
+          parsed,
+          {
+            keepClassicHistograms: target.job.alwaysScrapeClassicHistograms,
+            bucketLimit: target.job.nativeHistogramBucketLimit,
+            minBucketFactor: target.job.nativeHistogramMinBucketFactor,
+          },
+          controller.signal,
+        )
+      : parsed;
+    return { parsed, scrapeResult, bodySizeBytes: body.byteLength };
+  }
+
+  private async fetchTargetResponse(
+    target: Target,
+    controller: AbortController,
+  ): Promise<TargetResponseBody> {
+    const timeout = setTimeout(
+      () => controller.abort(new Error('Scrape timed out')),
+      target.job.scrapeTimeoutMs,
+    );
+    try {
+      return await this.fetchTargetResponseBody(target, controller);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async fetchTargetResponseBody(
+    target: Target,
+    controller: AbortController,
+  ): Promise<TargetResponseBody> {
     let acceptEncoding = 'identity';
     if (target.job.enableCompression) {
       acceptEncoding = this.enableZstdScrape ? 'zstd,gzip' : 'gzip';
@@ -163,25 +213,7 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       response.body.destroy();
       throw error;
     }
-    const parsed = await this.parseScrapeBody(
-      target,
-      protocol,
-      contentType,
-      body,
-      controller.signal,
-    );
-    const scrapeResult = target.job.convertClassicHistogramsToNHCB
-      ? await convertClassicHistogramsToNHCBAsync(
-          parsed,
-          {
-            keepClassicHistograms: target.job.alwaysScrapeClassicHistograms,
-            bucketLimit: target.job.nativeHistogramBucketLimit,
-            minBucketFactor: target.job.nativeHistogramMinBucketFactor,
-          },
-          controller.signal,
-        )
-      : parsed;
-    return { parsed, scrapeResult, bodySizeBytes: body.byteLength };
+    return { protocol, contentType, body };
   }
 
   protected async parseScrapeBody(
@@ -335,6 +367,10 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     const context: SampleTransformContext = {
       target,
       parsed,
+      labelCache: !this.enableMetadataRelabeling &&
+        !this.enableTypeAndUnitLabels
+        ? this.targetLabelCache(target) : undefined,
+      hasExemplars: scrapeResult.exemplars.length > 0,
       labelsByOriginalSeries,
       sourceSampleByTransformedSeries,
       sourceMetadataByTransformedSeries,
@@ -386,10 +422,7 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       sourceLabels = addMetricTypeAndUnitLabels(sample.labels, sourceMetadata);
     }
 
-    let cache: Map<string, readonly Label[] | null> | undefined;
-    if (!this.enableMetadataRelabeling && !this.enableTypeAndUnitLabels) {
-      cache = this.targetLabelCache(target);
-    }
+    const cache = context.labelCache;
     const cached = cache?.get(originalFingerprint);
 
     let mergedLabels: readonly Label[] | undefined;
@@ -459,7 +492,9 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       }
     }
 
-    context.labelsByOriginalSeries.set(originalFingerprint, relabeled);
+    if (context.hasExemplars) {
+      context.labelsByOriginalSeries.set(originalFingerprint, relabeled);
+    }
     if (
       target.job.honorTimestamps &&
       context.parsedExplicitTimestampSeries.has(originalFingerprint)
@@ -469,10 +504,26 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       );
     }
 
+    const previous = this.previousSamples.get(target.id);
+    if (previous) {
+      const existing = previous.get(labelsFingerprint(relabeled));
+      if (existing) {
+        relabeled = existing.labels;
+      }
+    }
     const transformed = createStoredSample({ ...sample, labels: relabeled });
-    const transformedFingerprint = labelsFingerprint(transformed.labels);
-    context.sourceSampleByTransformedSeries.set(transformedFingerprint, sample);
-    this.recordTransformedMetadata(context, resolution, transformedFingerprint);
+    if (this.synthesizeStartTimestamps || metricRelabeling?.sourceMetadata ||
+        metricRelabeling?.metadata) {
+      const transformedFingerprint = labelsFingerprint(transformed.labels);
+      if (this.synthesizeStartTimestamps) {
+        context.sourceSampleByTransformedSeries.set(
+          transformedFingerprint, sample,
+        );
+      }
+      this.recordTransformedMetadata(
+        context, resolution, transformedFingerprint,
+      );
+    }
     return transformed;
   }
 
@@ -593,6 +644,10 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     exemplars: readonly Exemplar[],
     signal: AbortSignal,
   ): Promise<Exemplar[]> {
+    signal.throwIfAborted();
+    if (exemplars.length === 0) {
+      return [];
+    }
     const ingestedSeries = new Set<string>();
     for (let index = 0; index < samples.length; index += 1) {
       if ((index + 1) % 1_024 === 0 || signal.aborted) {

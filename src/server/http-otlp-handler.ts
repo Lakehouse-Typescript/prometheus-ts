@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import type { PrometheusConfig } from '../config/index.js';
 import {
   DuplicateSampleError,
+  FutureSampleError,
   OutOfOrderSampleError,
 } from '../tsdb/database.js';
 import {
@@ -322,6 +323,7 @@ export async function handleOtlpMetrics(
     } else if (
       error instanceof OtlpRequestError ||
       error instanceof DuplicateSampleError ||
+      error instanceof FutureSampleError ||
       error instanceof OutOfOrderSampleError
     ) {
       statusCode = 400;

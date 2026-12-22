@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   DuplicateSampleError,
+  FutureSampleError,
   OutOfOrderSampleError,
   type TimeSeriesDatabase,
 } from '../tsdb/database.js';
@@ -454,6 +455,7 @@ export async function handleRemoteWrite(
       statusCode = 413;
     } else if (
       error instanceof DuplicateSampleError ||
+      error instanceof FutureSampleError ||
       error instanceof OutOfOrderSampleError
     ) {
       statusCode = 400;

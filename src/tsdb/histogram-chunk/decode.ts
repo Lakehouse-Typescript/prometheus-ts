@@ -100,7 +100,7 @@ function decodeHistogramLayout(
   const schema = Number(schemaValue);
   const positiveSpans = readSpans(reader, 'Positive histogram');
   const negativeSpans = readSpans(reader, 'Negative histogram');
-  const customValues = readCustomValues(reader, schema);
+  const customValues = readCustomValues(reader, schema, legacy);
   if (legacy && schema !== -53 && readVarbitUint(reader) !== 0n) {
     throw new TypeError('Invalid legacy histogram layout');
   }

@@ -366,7 +366,9 @@ export function* iterateRemoteWriteRequests(
       ...transformed,
       samples: Object.freeze(group.samples),
       exemplars: Object.freeze(group.exemplars),
-      metadata: shard === metadataShard ? transformed.metadata : Object.freeze([]),
+      metadata: shard === metadataShard
+        || config.protobufMessage === 'io.prometheus.write.v2.Request'
+        ? transformed.metadata : Object.freeze([]),
     });
     for (const request of iterateRemoteWriteChunks(
       shardAppend,

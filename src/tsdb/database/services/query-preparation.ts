@@ -145,6 +145,7 @@ export class DatabaseQueryPreparationService {
     await this.runtime.queryPreparationState.prepareHeadSamples(state);
     await this.runtime.queryPreparationState.prepareBlockSamples(state);
     this.runtime.queryPreparationState.flushPreparedSampleReservations(state);
+    this.runtime.queryPreparationState.flushPreparedSeries(state);
     await this.runtime.queryPreparationState.normalizePreparedSeries(state);
     await this.runtime.queryPreparationState.indexPreparedSeriesByMatcher(
       state,
@@ -174,6 +175,9 @@ export class DatabaseQueryPreparationService {
     state: PreparedQueryState,
   ): Promise<void> {
     const { context } = state;
+    if (state.preparedByFingerprint.size > 0) {
+      context.onPreparedSeries?.(state.preparedByFingerprint.size);
+    }
     if (!context.onSamplePrepared && !context.onPreparedSampleUnits) {
       return;
     }

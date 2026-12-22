@@ -1,7 +1,8 @@
 import type { DatabaseCompactPlanningContext } from '../runtime.js';
 import { mkdir } from 'node:fs/promises';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { matchesLabels } from '../../../model/labels.js';
+import { labelsFingerprint } from '../../../model/labels.js';
+import { matchingDeletions } from '../deletion-scope.js';
 import {
   iteratePrometheusBlockIndexSeries,
   visitPrometheusBlockSeriesByMatcherSets,
@@ -88,6 +89,8 @@ export class DatabaseCompactPlanningService {
       blockIntervalIndex: new PrometheusBlockIntervalIndex([]),
       deletionMatcherGroups: [],
       blockUlidsBySampleKey: new Map(),
+      createdHeadSamples: undefined,
+      createdHeadBlocksByMinTime: new Map(),
       blocksBeingRewritten: new Set(),
       candidates: new Map(),
       retentionCutoff: undefined,
@@ -165,9 +168,8 @@ export class DatabaseCompactPlanningService {
     series: Readonly<{ labels: PrometheusBlock['series'][number]['labels']; minTime: number; maxTime: number }>,
     deletions: BlockCompactionState['deletionsSnapshot'],
   ): boolean {
-    return deletions.some((deletion) => deletion.start <= series.minTime
-      && deletion.end >= series.maxTime
-      && deletion.matchers.some((matchers) => matchesLabels(series.labels, matchers)));
+    return matchingDeletions(deletions, series.labels).some((deletion) =>
+      deletion.start <= series.minTime && deletion.end >= series.maxTime);
   }
 
   async preserveFailedOverlappingRanges(state: BlockCompactionState): Promise<void> {
@@ -214,7 +216,9 @@ export class DatabaseCompactPlanningService {
     for (const deletion of state.deletionsSnapshot) {
       const groupsInDeletion = new Set<DeletionMatcherGroup>();
       for (const matchers of deletion.matchers) {
-        const group = this.getDeletionMatcherGroup(groupsByKey, matchers);
+        const group = this.getDeletionMatcherGroup(
+          groupsByKey, matchers, deletion.seriesKey,
+        );
         if (!groupsInDeletion.has(group)) {
           group.ranges.push({ start: deletion.start, end: deletion.end });
           groupsInDeletion.add(group);
@@ -230,11 +234,17 @@ export class DatabaseCompactPlanningService {
   getDeletionMatcherGroup(
     groupsByKey: Map<string, DeletionMatcherGroup>,
     matchers: DeletionMatcherGroup['matchers'],
+    seriesKey?: string,
   ): DeletionMatcherGroup {
-    const key = JSON.stringify(matchers.map(({ name, operator, value }) => [name, operator, value]));
+    const key = JSON.stringify([
+      seriesKey,
+      matchers.map(({ name, operator, value }) => [name, operator, value]),
+    ]);
     let group = groupsByKey.get(key);
     if (!group) {
-      group = { matchers, ranges: [] };
+      group = {
+        matchers, ranges: [], ...(seriesKey === undefined ? {} : { seriesKey }),
+      };
       groupsByKey.set(key, group);
     }
     return group;
@@ -277,12 +287,37 @@ export class DatabaseCompactPlanningService {
     const activeGroups = await this.activeDeletionGroupsForBlock(state, block);
     if (activeGroups.length === 0) {return;}
     let blockHasDeletion = false;
+    const scopedGroups = new Map<string, DeletionMatcherGroup[]>();
+    const unscopedGroups: DeletionMatcherGroup[] = [];
+    for (const group of activeGroups) {
+      if (group.seriesKey === undefined) {unscopedGroups.push(group); continue;}
+      const groups = scopedGroups.get(group.seriesKey) ?? [];
+      groups.push(group);
+      scopedGroups.set(group.seriesKey, groups);
+    }
+    if (scopedGroups.size > 0) {
+      for await (const series of iteratePrometheusBlockIndexSeries(index)) {
+        const groups = scopedGroups.get(
+          labelsFingerprint(series.labels),
+        ) ?? [];
+        for (const group of groups) {
+          const deleted = await this.markDeletedSeriesWindows(
+            state, block, group, series,
+          );
+          if (deleted) {
+            blockHasDeletion = true;
+          }
+        }
+        if (state.shouldYield()) {await yieldToEventLoop();}
+      }
+    }
     await visitPrometheusBlockSeriesByMatcherSets(
       block.directory,
       index,
-      activeGroups.map(({ matchers }) => matchers),
+      unscopedGroups.map(({ matchers }) => matchers),
       async (series, matcherSetIndex) => {
-        if (await this.markDeletedSeriesWindows(state, block, activeGroups[matcherSetIndex]!, series)) {
+        const group = unscopedGroups[matcherSetIndex]!;
+        if (await this.markDeletedSeriesWindows(state, block, group, series)) {
           blockHasDeletion = true;
         }
         return false;
@@ -306,7 +341,9 @@ export class DatabaseCompactPlanningService {
         end += 1;
         if (state.shouldYield()) {await yieldToEventLoop();}
       }
-      if (end > first) {active.push({ matchers: group.matchers, ranges: group.ranges.slice(first, end) });}
+      if (end > first) {
+        active.push({ ...group, ranges: group.ranges.slice(first, end) });
+      }
     }
     return active;
   }

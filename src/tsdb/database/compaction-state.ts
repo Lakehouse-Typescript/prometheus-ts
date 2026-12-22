@@ -29,6 +29,8 @@ export type BlockCompactionState = {
   blockIntervalIndex: PrometheusBlockIntervalIndex;
   deletionMatcherGroups: DeletionMatcherGroup[];
   blockUlidsBySampleKey: Map<CompactionSampleKey, BlockUlidReferences>;
+  createdHeadSamples: Uint8Array | undefined;
+  createdHeadBlocksByMinTime: Map<number, string>;
   blocksBeingRewritten: Set<string>;
   candidates: Map<number, Map<string, CompactionCandidateSeries>>;
   retentionCutoff: number | undefined;

@@ -5,6 +5,8 @@ import {
   type PromQLQueryPreparationLimiter,
 } from './engine-query-context.js';
 
+const preparedSeriesUnits = 8;
+
 export class QueryPreparationResourceManager {
   private preparedSampleUnits = 0;
 
@@ -127,6 +129,9 @@ export class QueryPreparationResourceManager {
       onSamplePrepared: (sample: Sample) =>
         this.recordPreparedSampleUnits(sampleReadUnits(sample)),
       onPreparedSampleUnits: this.recordPreparedSampleUnits,
+      onPreparedSeries: (count: number) => {
+        this.reserveQueryUnits(count * preparedSeriesUnits);
+      },
       reservePreparedQueryBytes: (byteLength: number) =>
         this.reservePreparedQueryBytes(byteLength),
       createPreparedQueryByteLease: () => this.createPreparedQueryByteLease(),

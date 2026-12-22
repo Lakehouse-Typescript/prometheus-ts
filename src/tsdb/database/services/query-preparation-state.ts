@@ -1,4 +1,5 @@
 import type { DatabaseQueryPreparationStateContext } from '../runtime.js';
+import { isDeletedAt } from '../deletion-scope.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   compareLabelSets,
@@ -42,6 +43,7 @@ export type PreparedQueryState = {
   >;
   checkHeadOrdering: boolean;
   pendingPreparationReservationUnits: number;
+  pendingPreparedSeries: number;
   processedSamples: number;
   processedSeries: number;
   hasNativeHistograms: boolean;
@@ -87,6 +89,7 @@ export class DatabaseQueryPreparationStateService {
       instantSampleCursors: new WeakMap(),
       checkHeadOrdering: preparedSelectors.length > 1,
       pendingPreparationReservationUnits: 0,
+      pendingPreparedSeries: 0,
       processedSamples: 0,
       processedSeries: 0,
       hasNativeHistograms: false,
@@ -152,7 +155,9 @@ export class DatabaseQueryPreparationStateService {
       if (sample.timestamp < minTime || this.isQueryDeleted(state, sample)) {
         return;
       }
-      const selected = state.preparedByFingerprint.get(key) ?? {
+      const existing = state.preparedByFingerprint.get(key);
+      if (!existing) {this.recordPreparedSeries(state);}
+      const selected = existing ?? {
         labels: series.labels,
         samples: [],
       };
@@ -165,6 +170,9 @@ export class DatabaseQueryPreparationStateService {
     }
     const finish = (selected: MutableSeries | undefined): void => {
       if (selected) {
+        if (!state.preparedByFingerprint.has(key)) {
+          this.recordPreparedSeries(state);
+        }
         state.preparedByFingerprint.set(key, selected);
       }
       state.processedSeries += 1;
@@ -267,13 +275,8 @@ export class DatabaseQueryPreparationStateService {
     if (state.deletionsSnapshot.length === 0) {
       return false;
     }
-    return state.deletionsSnapshot.some(
-      (deletion) =>
-        sample.timestamp >= deletion.start &&
-        sample.timestamp <= deletion.end &&
-        deletion.matchers.some((matchers) =>
-          matchesLabels(sample.labels, matchers),
-        ),
+    return isDeletedAt(
+      state.deletionsSnapshot, sample.timestamp, sample.labels,
     );
   }
 
@@ -294,6 +297,18 @@ export class DatabaseQueryPreparationStateService {
     if (state.pendingPreparationReservationUnits >= 64) {
       this.flushPreparedSampleReservations(state);
     }
+  }
+
+  recordPreparedSeries(state: PreparedQueryState): void {
+    if (!state.context.onPreparedSeries) {return;}
+    state.pendingPreparedSeries += 1;
+    if (state.pendingPreparedSeries >= 64) {this.flushPreparedSeries(state);}
+  }
+
+  flushPreparedSeries(state: PreparedQueryState): void {
+    const count = state.pendingPreparedSeries;
+    state.pendingPreparedSeries = 0;
+    if (count > 0) {state.context.onPreparedSeries?.(count);}
   }
 
   flushPreparedSampleReservations(state: PreparedQueryState): void {
@@ -408,6 +423,8 @@ export class DatabaseQueryPreparationStateService {
             }
           },
       batchSampleUnits,
+      state.context.onPreparedSeries
+        ? () => this.recordPreparedSeries(state) : undefined,
     );
     const selector =
       snapshot.selectors.length === 1 ? snapshot.selectors[0] : undefined;

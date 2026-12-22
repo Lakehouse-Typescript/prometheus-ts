@@ -96,9 +96,9 @@ function addCompensated(
     return;
   }
   if (Math.abs(previous) >= Math.abs(value)) {
-    errors[groupIndex] = errors[groupIndex]! + (previous - next) + value;
+    errors[groupIndex] = errors[groupIndex]! + ((previous - next) + value);
   } else {
-    errors[groupIndex] = errors[groupIndex]! + (value - next) + previous;
+    errors[groupIndex] = errors[groupIndex]! + ((value - next) + previous);
   }
   values[groupIndex] = next;
 }

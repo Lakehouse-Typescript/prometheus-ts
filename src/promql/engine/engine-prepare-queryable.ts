@@ -240,7 +240,7 @@ export class PromQLQueryPreparationService {
     timing: AsyncQueryEvaluationTiming,
   ): Promise<AbsentSelectorFastPathResult | undefined> {
     const storage = this.runtime.state.storage;
-    if (!absentSelector || storage.iterateInstant) {
+    if (!absentSelector || storage.iterateInstant || storage.prepareQuery) {
       return undefined;
     }
     const probeStartedAt = Date.now();

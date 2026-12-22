@@ -4,6 +4,43 @@ export type CooperativeSteps<Result> = Generator<boolean, Result, void>;
 
 export type CooperativeTextInput = string | readonly string[];
 
+export async function* scanTextLinesAsync(
+  input: AsyncIterable<string | Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<string> {
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let pending = '';
+  let lines = 0;
+  const checkCancelled = (): void => { signal?.throwIfAborted(); };
+  const processChunk = function* (chunk: string): Generator<string> {
+    let start = 0;
+    for (let index = chunk.indexOf('\n'); index !== -1;
+      index = chunk.indexOf('\n', start)) {
+      yield pending + chunk.slice(start, index);
+      pending = '';
+      start = index + 1;
+    }
+    pending += chunk.slice(start);
+  };
+  checkCancelled();
+  for await (const chunk of input) {
+    checkCancelled();
+    const decoded = typeof chunk === 'string'
+      ? decoder.decode() + chunk
+      : decoder.decode(chunk, { stream: true });
+    for (const line of processChunk(decoded)) {
+      yield line;
+      if (++lines % 1_024 === 0) { await yieldToEventLoop(); checkCancelled(); }
+    }
+  }
+  for (const line of processChunk(decoder.decode())) {
+    yield line;
+    if (++lines % 1_024 === 0) { await yieldToEventLoop(); checkCancelled(); }
+  }
+  checkCancelled();
+  yield pending;
+}
+
 export function* scanTextLines(text: CooperativeTextInput): Generator<string | undefined, number, void> {
   const chunks = typeof text === 'string' ? [text] : text;
   let pending = '';

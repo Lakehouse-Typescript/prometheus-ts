@@ -129,6 +129,12 @@ function renderScrapeAndNotificationMetrics(
         'prometheus_target_scrapes_exceeded_native_histogram_' +
         'bucket_limit_total ' +
           scrapeMetrics.exceededNativeHistogramBucketLimitTotal,
+        '# HELP prometheus_target_scrape_iterations_missed_total ' +
+          'Number of scheduled scrape iterations missed while processing ' +
+          'or waiting.',
+        '# TYPE prometheus_target_scrape_iterations_missed_total counter',
+        'prometheus_target_scrape_iterations_missed_total ' +
+          (scrapeMetrics.scrapeIterationsMissedTotal ?? 0),
         '# HELP ' +
         'prometheus_target_scrape_start_timestamp_synthesis_out' +
         '_of_order_total Number of cumulative scraped samples ' +

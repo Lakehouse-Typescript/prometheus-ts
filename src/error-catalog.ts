@@ -1,6 +1,7 @@
 export { OtlpPayloadTooLargeError } from './server/http-remote-errors.js';
 export {
   DuplicateSampleError,
+  FutureSampleError,
   OutOfOrderSampleError,
 } from './tsdb/database/options.js';
 export {

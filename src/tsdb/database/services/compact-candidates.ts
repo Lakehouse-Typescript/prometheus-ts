@@ -18,12 +18,18 @@ import type { BlockCompactionState } from '../compaction-state.js';
 export class DatabaseCompactCandidateService {
   constructor(private readonly runtime: DatabaseCompactCandidateContext) {}
   async collectHeadCompactionCandidates(state: BlockCompactionState): Promise<void> {
-    const persisted = await this.runtime.headRead.findPersistedHeadSamples(state.compactionSampleIndexes, state.walSamplesReference);
-    for (const { sample, blockUlids } of persisted.values()) {
-      state.blockUlidsBySampleKey.set(compactionSampleKey(sample, state.walSamplesReference), blockUlids);
-      if (state.shouldYield()) {await yieldToEventLoop();}
+    if (state.existingBlocks.length > 0) {
+      const persisted = await this.runtime.headRead.findPersistedHeadSamples(
+        state.compactionSampleIndexes, state.walSamplesReference,
+      );
+      for (const { sample, blockUlids } of persisted.values()) {
+        state.blockUlidsBySampleKey.set(
+          compactionSampleKey(sample, state.walSamplesReference), blockUlids,
+        );
+        if (state.shouldYield()) {await yieldToEventLoop();}
+      }
+      persisted.clear();
     }
-    persisted.clear();
     state.blocksBeingRewritten = new Set(state.existingBlocks
       .filter((block) => !isBlockAlignedToBase(block, this.runtime.state.blockDurationMs)
         || blockHasRewriteWindow(block, state.windowsToRewrite, this.runtime.state.blockDurationMs))
@@ -46,7 +52,9 @@ export class DatabaseCompactCandidateService {
       const range = blockTimeRange(timestamp, this.runtime.state.blockDurationMs);
       if (!range || range.maxTime > safeFrontier || state.blockedCompactionWindows.has(range.minTime)) {continue;}
       if (state.blockUlidsBySampleKey.has(seriesTimestampKey(seriesId, timestamp))) {continue;}
-      const coveringBlocks = await this.coveringBlocksForCandidate(state, cache, timestamp);
+      const coveringBlocks = state.existingBlocks.length === 0
+        ? []
+        : await this.coveringBlocksForCandidate(state, cache, timestamp);
       if (coveringBlocks.length > 0) {
         for (const block of coveringBlocks) {
           addBlockWindowsToRewrite(block, state.windowsToRewrite, this.runtime.state.blockDurationMs);
@@ -56,8 +64,11 @@ export class DatabaseCompactCandidateService {
       }
       const group = state.candidates.get(range.minTime) ?? new Map<string, CompactionCandidateSeries>();
       const key = labelsFingerprint(labels);
-      const series = group.get(key) ?? { labels, samplesByTimestamp: new Map() };
-      series.samplesByTimestamp.set(timestamp, { value: sampleIndex });
+      const series = group.get(key) ?? { labels, headSampleIndexes: [] };
+      if (!('headSampleIndexes' in series)) {
+        throw new Error('Unexpected rewritten TSDB candidate');
+      }
+      series.headSampleIndexes.push(sampleIndex);
       group.set(key, series);
       state.candidates.set(range.minTime, group);
     }

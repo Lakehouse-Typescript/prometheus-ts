@@ -16,9 +16,11 @@ import {
   consumeCooperativeStepsAsync,
   consumeCooperativeStepsSync,
   decodeUtf8Cooperatively,
+  scanTextLinesAsync,
   scanTextLines,
   type CooperativeTextInput,
 } from '../util/cooperative.js';
+import type { ExpositionStreamSink } from './streaming.js';
 import { ExpositionParseError } from './prometheus-text.js';
 import { formatFloatLabelValue, normalizeFloatLabelValue } from './float-label-values.js';
 import {
@@ -511,6 +513,37 @@ export function* parseOpenMetrics2Steps(
 
 export function parseOpenMetrics2(text: string, options: OpenMetrics2Options): ParsedOpenMetrics2 {
   return consumeCooperativeStepsSync(parseOpenMetrics2Steps(text, options));
+}
+
+export async function parseOpenMetrics2Stream(
+  input: AsyncIterable<string | Uint8Array>,
+  options: OpenMetrics2Options,
+  sink: ExpositionStreamSink,
+  signal?: AbortSignal,
+): Promise<readonly MetricMetadata[]> {
+  if (!Number.isSafeInteger(options.timestamp)) {
+    throw new TypeError('Default timestamp must be safe integer milliseconds');
+  }
+  const state = initialState(options);
+  for await (const line of scanTextLinesAsync(input, signal)) {
+    if (state.lineNumber === 0 && line.startsWith('\uFEFF')) {
+      throw new ExpositionParseError('Byte order marks are not allowed', 1);
+    }
+    processScannedLine(state, line);
+    for (const sample of state.samples) {sink.sample(sample, state.lineNumber);}
+    for (const exemplar of state.exemplars) {
+      sink.exemplar(exemplar, state.lineNumber);
+    }
+    state.samples.length = 0;
+    state.exemplars.length = 0;
+    state.explicitTimestampSeries.clear();
+  }
+  if (!state.endMarkerSeen) {
+    throw new ExpositionParseError(
+      'OpenMetrics 2.0 exposition must end with # EOF', state.lineNumber,
+    );
+  }
+  return consumeCooperativeStepsSync(finishMetadata(state)).metadata;
 }
 
 export async function parseOpenMetrics2Async(

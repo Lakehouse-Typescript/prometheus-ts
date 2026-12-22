@@ -82,8 +82,9 @@ export class DatabaseCompactWriteService {
     seriesByKey: Map<string, CompactionCandidateSeries>,
   ): PrometheusBlockParent[] {
     const parentUlids = new Set<string>();
-    for (const { samplesByTimestamp } of seriesByKey.values()) {
-      for (const candidate of samplesByTimestamp.values()) {
+    for (const series of seriesByKey.values()) {
+      if ('headSampleIndexes' in series) {continue;}
+      for (const candidate of series.samplesByTimestamp.values()) {
         this.addCandidateParent(state, candidate.sourceBlockUlids, parentUlids);
       }
     }
@@ -165,12 +166,19 @@ export class DatabaseCompactWriteService {
   ): AsyncGenerator<TimeSeries> {
     for (const candidate of candidates) {
       const samples: Sample[] = [];
-      for (const candidateSample of candidate.samplesByTimestamp.values()) {
-        const sample = typeof candidateSample.value === 'number'
-          ? state.walSamplesReference.sampleAt(candidateSample.value)!
-          : candidateSample.value;
-        samples.push(sample);
-        if (state.shouldYield()) {await yieldToEventLoop();}
+      if ('headSampleIndexes' in candidate) {
+        for (const index of candidate.headSampleIndexes) {
+          samples.push(state.walSamplesReference.sampleAt(index)!);
+          if (state.shouldYield()) {await yieldToEventLoop();}
+        }
+      } else {
+        for (const candidateSample of candidate.samplesByTimestamp.values()) {
+          const sample = typeof candidateSample.value === 'number'
+            ? state.walSamplesReference.sampleAt(candidateSample.value)!
+            : candidateSample.value;
+          samples.push(sample);
+          if (state.shouldYield()) {await yieldToEventLoop();}
+        }
       }
       await sortByTimestamp(samples);
       yield Object.freeze({ labels: candidate.labels, samples: Object.freeze(samples) });
@@ -179,6 +187,7 @@ export class DatabaseCompactWriteService {
 
   candidatesIncludeHeadSamples(candidates: Iterable<CompactionCandidateSeries>): boolean {
     for (const candidate of candidates) {
+      if ('headSampleIndexes' in candidate) {return true;}
       for (const candidateSample of candidate.samplesByTimestamp.values()) {
         if (typeof candidateSample.value === 'number') {return true;}
       }
@@ -214,6 +223,19 @@ export class DatabaseCompactWriteService {
     seriesByKey: ReadonlyMap<string, CompactionCandidateSeries>,
   ): Promise<void> {
     for (const item of seriesByKey.values()) {
+      if ('headSampleIndexes' in item) {
+        state.createdHeadSamples ??= new Uint8Array(
+          state.walSamplesSnapshotLength,
+        );
+        state.createdHeadBlocksByMinTime.set(
+          block.meta.minTime, block.meta.ulid,
+        );
+        for (const index of item.headSampleIndexes) {
+          state.createdHeadSamples[index] = 1;
+          if (state.shouldYield()) {await yieldToEventLoop();}
+        }
+        continue;
+      }
       for (const candidateSample of item.samplesByTimestamp.values()) {
         const sample = typeof candidateSample.value === 'number'
           ? state.walSamplesReference.sampleAt(candidateSample.value)!

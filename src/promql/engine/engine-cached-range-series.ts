@@ -97,8 +97,8 @@ function accumulateAlignedSimpleRangeSample(
     const next = previous + sample.value;
     if (!Number.isFinite(next)) {return false;}
     const correction = Math.abs(previous) >= Math.abs(sample.value)
-      ? corrections[sampleIndex]! + (previous - next) + sample.value
-      : corrections[sampleIndex]! + (sample.value - next) + previous;
+      ? corrections[sampleIndex]! + ((previous - next) + sample.value)
+      : corrections[sampleIndex]! + ((sample.value - next) + previous);
     if (!Number.isFinite(correction)) {return false;}
     sums[sampleIndex] = next;
     corrections[sampleIndex] = correction;

@@ -19,6 +19,7 @@ export type BlockSelectionContext = {
   latestSampleOnly: boolean;
   lastSelectedSeriesRef: number | undefined;
   onSamplePreparedUnits: ((units: number) => void) | undefined;
+  onSeriesSelected?: (() => void) | undefined;
   pendingPreparedSampleUnits: number;
 };
 

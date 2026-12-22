@@ -38,20 +38,31 @@ export function replacePrometheusRegex(
   value: string,
   pattern: string,
   replacement: string,
+  maxLength = Number.POSITIVE_INFINITY,
 ): string | undefined {
   const matcher = compilePrometheusRegex(pattern).matcher(value);
   if (!matcher.matches()) {return undefined;}
 
-  let result = '';
+  const parts: string[] = [];
+  let length = 0;
+  const append = (part: string): void => {
+    length += part.length;
+    if (length > maxLength) {
+      throw new RangeError('PromQL label value exceeds the size limit');
+    }
+    if (part.length > 0) {parts.push(part);}
+  };
   for (let index = 0; index < replacement.length;) {
     if (replacement[index] !== '$') {
-      result += replacement[index];
-      index += 1;
+      const next = replacement.indexOf('$', index);
+      const end = next < 0 ? replacement.length : next;
+      append(replacement.slice(index, end));
+      index = end;
       continue;
     }
 
     if (replacement[index + 1] === '$') {
-      result += '$';
+      append('$');
       index += 2;
       continue;
     }
@@ -73,12 +84,12 @@ export function replacePrometheusRegex(
     }
 
     if (name === undefined || name.length === 0) {
-      result += '$';
+      append('$');
       index += 1;
       continue;
     }
-    result += capture(matcher, name);
+    append(capture(matcher, name));
     index = nextIndex;
   }
-  return result;
+  return parts.join('');
 }

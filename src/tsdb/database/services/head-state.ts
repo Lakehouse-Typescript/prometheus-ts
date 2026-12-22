@@ -67,6 +67,7 @@ export class DatabaseHeadStateService {
   }
 
   installHeadState(state: MutableHeadState): void {
+    this.runtime.state.earliestTimestampValid = false;
     this.runtime.state.series = state.series;
     this.runtime.state.labelIndex = state.labelIndex;
     this.runtime.state.walSamples = state.walSamples;

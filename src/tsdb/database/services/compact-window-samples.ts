@@ -140,6 +140,9 @@ export class DatabaseCompactWindowSamplesService {
       labels,
       samplesByTimestamp: new Map<number, CompactionCandidateSample>(),
     };
+    if (!('samplesByTimestamp' in series)) {
+      throw new Error('Unexpected head-only TSDB candidate');
+    }
     const existing = series.samplesByTimestamp.get(timestamp);
     if (existing) {
       existing.value = candidate;

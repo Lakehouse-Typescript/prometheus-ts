@@ -81,8 +81,13 @@ export async function readScrapeResponse(
 export { ScrapeBodySizeLimitError } from '../error-definitions.js';
 
 export async function enforceScrapeLimits(samples: readonly Sample[], job: ScrapeConfig, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   if (job.sampleLimit > 0 && samples.length > job.sampleLimit) {
     throw new RangeError(`Scrape has ${samples.length} samples after metric relabeling; sample_limit is ${job.sampleLimit}`);
+  }
+  if (job.labelLimit === 0 && job.labelNameLengthLimit === 0 &&
+      job.labelValueLengthLimit === 0) {
+    return;
   }
   for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
     if ((sampleIndex + 1) % 1_024 === 0 || signal.aborted) {await scrapeProcessingCheckpoint(signal);}

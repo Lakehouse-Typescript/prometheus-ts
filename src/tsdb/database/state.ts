@@ -86,6 +86,10 @@ export class DatabaseState {
 
   latestTimestamp: number | undefined;
 
+  earliestTimestamp: number | undefined;
+
+  earliestTimestampValid = false;
+
   nextCompactionBoundary: number | undefined;
 
   deletions: DeletionRecord[] = [];
@@ -94,6 +98,7 @@ export class DatabaseState {
     readonly wal: WriteAheadLog,
     readonly storageDirectory: string,
     public outOfOrderTimeWindowMs: number,
+    readonly maxFutureTimeMs: number,
     readonly blockDirectory: string,
     readonly blockDurationMs: number,
     public maxBlockDurationMs: number,

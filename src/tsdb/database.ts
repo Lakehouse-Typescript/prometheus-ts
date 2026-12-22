@@ -5,6 +5,10 @@ import type { Storage } from '../storage/interfaces.js';
 import { WriteAheadLog } from './wal.js';
 import { HeadSampleStore } from './head-sample-store.js';
 import { type TimeSeriesDatabaseOptions, DuplicateSampleError } from './database/options.js';
+import {
+  DEFAULT_MAX_FUTURE_TIME_MS, latestAllowedTimestamp,
+} from './database/future-time.js';
+import { log } from '../util/logger.js';
 import { DEFAULT_BLOCK_DURATION_MS, DEFAULT_RETENTION_DURATION_MS, DEFAULT_MAX_EXEMPLARS, type StorageLock, AGENT_WAL_BUCKET_DURATION_MS, type PersistedSampleLocation } from './database/early.js';
 import { maxBlockDurationForRetention, type CompactionSampleKey, compactionSampleKey } from './database/compaction-helpers.js';
 import { acquireStorageLock, releaseStorageLocks } from './database/locking.js';
@@ -13,13 +17,17 @@ import { composeDatabaseRuntime } from './database/composition.js';
 import type { DatabaseRuntime } from './database/runtime.js';
 import { DatabaseState } from './database/state.js';
 import { recoverPendingCompactionWalReplacement } from './database/services/storage-state.js';
+import { scopeDeletionRecords } from './database/deletion-scope.js';
 
 export { DEFAULT_BLOCK_DURATION_MS, DEFAULT_RETENTION_DURATION_MS, DEFAULT_MAX_EXEMPLARS, AGENT_WAL_BUCKET_DURATION_MS } from './database/early.js';
-export { OutOfOrderSampleError, DuplicateSampleError } from './database/options.js';
+export {
+  OutOfOrderSampleError, DuplicateSampleError, FutureSampleError,
+} from './database/options.js';
 export type { TimeSeriesDatabaseOptions, TimeSeriesDatabaseRuntimeOptions, DeleteSeriesOptions, DatabaseStats, DatabaseCompactionMetrics, DatabaseTsdbStatistic, DatabaseTsdbStatus, MetricMetadataQuery, DatabaseAppendEvent, DatabaseAppendListener } from './database/options.js';
 
 type NormalizedOptions = Readonly<{
   outOfOrderTimeWindowMs: number;
+  maxFutureTimeMs: number;
   blockDurationMs: number;
   maxBlockDurationMs: number;
   automaticMaxBlockDuration: boolean;
@@ -33,10 +41,15 @@ type NormalizedOptions = Readonly<{
 type OpenedWal = Awaited<ReturnType<typeof WriteAheadLog.open>>;
 
 function normalizeOptions(options: TimeSeriesDatabaseOptions): NormalizedOptions {
+  const maxFutureTimeMs = options.maxFutureTimeMs ?? DEFAULT_MAX_FUTURE_TIME_MS;
+  if (!Number.isSafeInteger(maxFutureTimeMs) || maxFutureTimeMs < 0) {
+    throw new RangeError('maxFutureTimeMs must be a non-negative safe integer');
+  }
   return Object.freeze({
     ...normalizeDurations(options),
     ...normalizeAgentOptions(options),
     ...normalizeCapacityOptions(options),
+    maxFutureTimeMs,
   });
 }
 
@@ -114,12 +127,17 @@ function createWalOpenOptions(
   options: TimeSeriesDatabaseOptions,
   agentMode: boolean,
   replaySampleStore: HeadSampleStore | undefined,
+  latest: number,
+  rejected: { count: number },
 ): { bucketDurationMs?: number; memorySnapshotPath?: string; onReplaySample?: (sample: Sample) => void } {
   const result: { bucketDurationMs?: number; memorySnapshotPath?: string; onReplaySample?: (sample: Sample) => void } = {};
   if (agentMode) {result.bucketDurationMs = AGENT_WAL_BUCKET_DURATION_MS;}
   if (replaySampleStore) {
     if (options.enableMemorySnapshotOnShutdown) {result.memorySnapshotPath = join(options.directory, 'memory-snapshot.json');}
-    result.onReplaySample = (sample) => replaySampleStore.append(sample);
+    result.onReplaySample = (sample) => {
+      if (sample.timestamp > latest) {rejected.count += 1; return;}
+      replaySampleStore.append(sample);
+    };
   }
   return result;
 }
@@ -169,18 +187,24 @@ export class TimeSeriesDatabase implements Storage {
     const blockDirectory = options.blockDirectory ?? join(options.directory, 'blocks');
     const storageLocks = await lockStorageDirectories(options.directory, blockDirectory);
     const replaySampleStore = normalized.agentMode ? undefined : new HeadSampleStore();
+    const latest = latestAllowedTimestamp(normalized.maxFutureTimeMs);
+    const rejectedReplay = { count: 0 };
     const wal = await openWalWithLocks(
       join(options.directory, 'wal'),
       blockDirectory,
       options,
       storageLocks,
-      createWalOpenOptions(options, normalized.agentMode, replaySampleStore),
+      createWalOpenOptions(
+        options, normalized.agentMode, replaySampleStore,
+        latest, rejectedReplay,
+      ),
     );
     const { wal: openedWal, replay, replayExemplars, replayMetadata } = wal;
     const state = new DatabaseState(
       openedWal,
       options.directory,
       normalized.outOfOrderTimeWindowMs,
+      normalized.maxFutureTimeMs,
       blockDirectory,
       normalized.blockDurationMs,
       normalized.maxBlockDurationMs,
@@ -198,7 +222,29 @@ export class TimeSeriesDatabase implements Storage {
     if (replaySampleStore) {state.walSamples = replaySampleStore;}
     const database = new TimeSeriesDatabase(composeDatabaseRuntime(state));
     try {
-      await database.restoreOpenState(replay, replayExemplars, replayMetadata, replaySampleStore, normalized.agentMode);
+      const acceptedReplay = normalized.agentMode ? replay.filter((sample) => {
+        if (sample.timestamp <= latest) {return true;}
+        rejectedReplay.count += 1;
+        return false;
+      }) : replay;
+      await database.restoreOpenState(
+        acceptedReplay, replayExemplars, replayMetadata, replaySampleStore,
+        normalized.agentMode,
+      );
+      if (rejectedReplay.count > 0) {
+        log('warn', `Ignored ${rejectedReplay.count} WAL samples ` +
+          'with timestamps too far in the future');
+        if (replaySampleStore) {
+          const retained = await database.runtime.headState.snapshotWalSamples(
+            replaySampleStore, replaySampleStore.length,
+            (sample) => !database.runtime.storageState.isDeleted(sample),
+          );
+          await openedWal.replace(
+            retained, state.exemplars,
+            database.runtime.headRead.allMetricMetadataRecords(),
+          );
+        }
+      }
       return database;
     } catch (error) {
       return cleanupOpenedResources(openedWal, storageLocks, error);
@@ -215,11 +261,29 @@ export class TimeSeriesDatabase implements Storage {
     const state = this.runtime.state;
     state.deletions = await this.runtime.storageState.readDeletionJournal();
     if (!agentMode) {await this.runtime.storageState.loadBlocks();}
+    if (state.deletions.some((deletion) => deletion.seriesKey === undefined)) {
+      const legacy = state.deletions.filter(
+        (deletion) => deletion.seriesKey === undefined,
+      );
+      const scoped = await scopeDeletionRecords(
+        legacy, replaySampleStore ?? replay, state.blocks, state.blockIndexes,
+      );
+      state.deletions = [
+        ...state.deletions.filter(
+          (deletion) => deletion.seriesKey !== undefined,
+        ),
+        ...scoped,
+      ];
+      await this.runtime.storageState.writeDeletionJournal(state.deletions);
+    }
     const replayed = await this.persistedReplaySamples(replaySampleStore, agentMode);
     await this.restoreReplaySamples(replay, replaySampleStore, replayed);
     state.exemplarCheckpointNeeded = this.runtime.headRead.addExemplars(replayExemplars);
     this.runtime.headRead.storeMetricMetadata(replayMetadata);
-    state.latestTimestamp = this.runtime.stats.stats().endTime;
+    const stats = this.runtime.stats.stats();
+    state.latestTimestamp = stats.endTime;
+    state.earliestTimestamp = stats.startTime;
+    state.earliestTimestampValid = true;
     if (state.latestTimestamp !== undefined) {this.runtime.storageState.scheduleNextCompactionBoundary(state.latestTimestamp);}
   }
 
@@ -366,6 +430,15 @@ export class TimeSeriesDatabase implements Storage {
 
   stats(...args: Parameters<DatabaseRuntime['stats']['stats']>): ReturnType<DatabaseRuntime['stats']['stats']> {
     return this.runtime.stats.stats(...args);
+  }
+
+  startTime(): number | undefined {
+    const state = this.runtime.state;
+    if (!state.earliestTimestampValid) {
+      state.earliestTimestamp = this.runtime.stats.stats().startTime;
+      state.earliestTimestampValid = true;
+    }
+    return state.earliestTimestamp;
   }
 
   headStorageBackingBytes(...args: Parameters<DatabaseRuntime['stats']['headStorageBackingBytes']>): ReturnType<DatabaseRuntime['stats']['headStorageBackingBytes']> {

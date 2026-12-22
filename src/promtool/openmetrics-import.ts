@@ -9,6 +9,9 @@ import { parsePrometheusTextWithMetadata } from '../exposition/prometheus-text.j
 import { DEFAULT_BLOCK_DURATION_MS, writePrometheusBlock } from '../tsdb/index.js';
 import { WriteAheadLog } from '../tsdb/wal.js';
 import { listTsdbBlocks, type TsdbBlockSummary } from './tsdb.js';
+export {
+  createBlocksFromOpenMetricsStream,
+} from './openmetrics-stream-import.js';
 
 export type OpenMetricsImportResult = Readonly<{
   blocks: readonly TsdbBlockSummary[];

@@ -134,10 +134,12 @@ export type MutableSeries = {
   samples: Sample[];
 };
 
-export type CompactionCandidateSeries = {
-  labels: readonly Label[];
-  samplesByTimestamp: Map<number, CompactionCandidateSample>;
-};
+export type CompactionCandidateSeries =
+  | { labels: readonly Label[]; headSampleIndexes: number[] }
+  | {
+      labels: readonly Label[];
+      samplesByTimestamp: Map<number, CompactionCandidateSample>;
+    };
 
 export type CompactionCandidateSample = {
   value: Sample | number;

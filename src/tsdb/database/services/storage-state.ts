@@ -7,13 +7,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { basename, dirname, join } from 'node:path';
-import { matchesLabels, type Label } from '../../../model/labels.js';
+import { type Label } from '../../../model/labels.js';
 import { type Exemplar } from '../../../model/exemplar.js';
 import { type Sample } from '../../../model/sample.js';
 import type { TimeRange } from '../../../storage/interfaces.js';
 import type { PrometheusBlock } from '../../prometheus-block.js';
 import { releaseStorageLocks, syncDirectory } from '../locking.js';
 import type { DeletionRecord } from '../options.js';
+import { isDeletedAt } from '../deletion-scope.js';
 import { blockTimeRange } from '../compaction-helpers.js';
 import {
   isInterruptedBlockDirectory,
@@ -313,27 +314,20 @@ export class DatabaseStorageStateService {
   }
 
   isDeletedAt(timestamp: number, labels: readonly Label[]): boolean {
-    return this.runtime.state.deletions.some(
-      (deletion) =>
-        timestamp >= deletion.start &&
-        timestamp <= deletion.end &&
-        deletion.matchers.some((matchers) => matchesLabels(labels, matchers)),
-    );
+    return isDeletedAt(this.runtime.state.deletions, timestamp, labels);
   }
 
   isDeletedExemplar(exemplar: Exemplar): boolean {
-    return this.runtime.state.deletions.some(
-      (deletion) =>
-        exemplar.timestamp >= deletion.start &&
-        exemplar.timestamp <= deletion.end &&
-        deletion.matchers.some((matchers) =>
-          matchesLabels(exemplar.seriesLabels, matchers),
-        ),
+    return isDeletedAt(
+      this.runtime.state.deletions, exemplar.timestamp, exemplar.seriesLabels,
     );
   }
 
   refreshLatestTimestamp(): void {
-    this.runtime.state.latestTimestamp = this.runtime.stats.stats().endTime;
+    const stats = this.runtime.stats.stats();
+    this.runtime.state.latestTimestamp = stats.endTime;
+    this.runtime.state.earliestTimestamp = stats.startTime;
+    this.runtime.state.earliestTimestampValid = true;
     if (this.runtime.state.latestTimestamp === undefined) {
       this.runtime.state.nextCompactionBoundary = undefined;
     } else {
@@ -356,15 +350,21 @@ export class DatabaseStorageStateService {
   async prepareLatestTimestampObservation(samples: readonly Sample[]): Promise<
     Readonly<{
       latestTimestamp: number | undefined;
+      earliestTimestamp: number | undefined;
       nextCompactionBoundary: number | undefined;
       maintenanceNeeded: boolean;
     }>
   > {
     let latestTimestamp = this.runtime.state.latestTimestamp;
+    let earliestTimestamp = this.runtime.state.earliestTimestamp;
     for (let index = 0; index < samples.length; index += 1) {
       const sample = samples[index]!;
       if (latestTimestamp === undefined || sample.timestamp > latestTimestamp) {
         latestTimestamp = sample.timestamp;
+      }
+      if (earliestTimestamp === undefined ||
+        sample.timestamp < earliestTimestamp) {
+        earliestTimestamp = sample.timestamp;
       }
       if ((index + 1) % 1_024 === 0) {
         await yieldToEventLoop();
@@ -395,6 +395,7 @@ export class DatabaseStorageStateService {
     }
     return Object.freeze({
       latestTimestamp,
+      earliestTimestamp,
       nextCompactionBoundary,
       maintenanceNeeded,
     });
@@ -552,6 +553,7 @@ export class DatabaseStorageStateService {
   }
 
   installBlockState(state: PreparedBlockState): void {
+    this.runtime.state.earliestTimestampValid = false;
     this.runtime.state.blocks = state.blocks;
     this.runtime.state.blockIndexes = state.blockIndexes;
     this.runtime.state.blockSeriesFingerprints = state.blockSeriesFingerprints;

@@ -125,6 +125,7 @@ function addSelectedRanges(
 ): void | Promise<void> {
   if (ranges.length === 0) {return;}
   if (!context.selectedSeriesByRef.has(series.seriesRef)) {
+    context.onSeriesSelected?.();
     if (context.lastSelectedSeriesRef !== undefined && series.seriesRef < context.lastSelectedSeriesRef) {
       context.selectedSeriesAreOrdered = false;
     }
@@ -293,6 +294,7 @@ export async function readPrometheusBlockSelections(
   checkTimeout?: () => void,
   onSamplePrepared?: (sample: Sample) => void,
   onSamplePreparedUnits?: (units: number) => void,
+  onSeriesSelected?: () => void,
 ): Promise<readonly TimeSeries[]> {
   let processedWorkUnits = 0;
   const shouldYield = (): boolean => {
@@ -323,6 +325,7 @@ export async function readPrometheusBlockSelections(
     latestSampleOnly: selectors.length === 1 && selectors[0]!.latestSampleOnly === true,
     lastSelectedSeriesRef: undefined,
     onSamplePreparedUnits,
+    onSeriesSelected,
     pendingPreparedSampleUnits: 0,
   };
   const result: TimeSeries[] = [];
