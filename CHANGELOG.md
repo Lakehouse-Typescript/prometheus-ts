@@ -1,7 +1,6 @@
 # Changelog
 
-## Unreleased
-
+## 0.4.0 — 2026-12-22
 - Improves storage lock recovery, alert delivery, query resource accounting,
   and Prometheus configuration compatibility.
 - Preserves valid remote writes and local query results when individual

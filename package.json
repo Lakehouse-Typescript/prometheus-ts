@@ -1,6 +1,6 @@
 {
   "name": "prometheus-ts",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A TypeScript monitoring server for Node.js with PromQL, service discovery, alerting, and durable local time-series storage.",
   "repository": {
     "type": "git",
