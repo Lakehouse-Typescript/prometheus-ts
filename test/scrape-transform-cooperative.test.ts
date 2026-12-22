@@ -104,3 +104,53 @@ test('records and marks large scrape cycles stale cooperatively', async () => {
     controller.signal);
   expect(appendWithData).toHaveBeenCalledTimes(2);
 });
+
+test('shares label sets across scrapes when the label cache is disabled', async () => {
+  const config = parsePrometheusConfig({ scrape_configs: [{
+    job_name: 'services', static_configs: [{ targets: ['service:80'] }],
+  }] });
+  const target = createTargetLists(config).activeTargets[0]!;
+  const manager = new ScrapeManager(config, { append: async () => undefined },
+    process.cwd(), { enableMetadataRelabeling: true });
+  const runner = manager as unknown as {
+    transformParsedScrape(
+      target: Target, parsed: ParsedPrometheusText,
+      converted: ParsedPrometheusText, signal: AbortSignal,
+    ): Promise<{
+      samples: Sample[];
+      exemplars: unknown[];
+      metricMetadata: unknown[];
+      explicitTimestampSeries: Set<string>;
+      synthesisStateAfterScrape: unknown;
+      sampleCount: number;
+    }>;
+    recordScrapeCycle(
+      target: Target, cycle: unknown, start: number, end: number,
+      succeeded: boolean, signal: AbortSignal,
+    ): Promise<string | undefined>;
+  };
+  const signal = new AbortController().signal;
+  function parsed(timestamp: number): ParsedPrometheusText {
+    return {
+      samples: [createSample({
+        labels: normalizeLabels([{ name: '__name__', value: 'requests' }]),
+        timestamp, value: timestamp,
+      })],
+      exemplars: [], metadata: [], explicitTimestampSeries: [],
+    };
+  }
+  const firstInput = parsed(1_000);
+  const first = await runner.transformParsedScrape(
+    target, firstInput, firstInput, signal,
+  );
+  await runner.recordScrapeCycle(target, {
+    ...first, samplesScraped: 1, samplesPostMetricRelabeling: 1,
+    scrapeBodySizeBytes: 1, errorText: undefined,
+  }, 900, 1_000, true, signal);
+  const secondInput = parsed(2_000);
+  const second = await runner.transformParsedScrape(
+    target, secondInput, secondInput, signal,
+  );
+  expect(second.samples[0]!.labels).toBe(first.samples[0]!.labels);
+  expect(second.samples[0]!.timestamp).toBe(2_000);
+});

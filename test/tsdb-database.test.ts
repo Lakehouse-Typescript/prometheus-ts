@@ -514,7 +514,9 @@ describe('TSDB head, selectors and metadata', () => {
   });
 
   test('removes a deleted legacy block whose sample is near the safe integer limit', async () => {
-    const { db } = await database({ blockDurationMs: 2_000 });
+    const { db } = await database({
+      blockDurationMs: 2_000, maxFutureTimeMs: Number.MAX_SAFE_INTEGER,
+    });
     const timestamp = Number.MAX_SAFE_INTEGER - 1;
     const matcher = [{ name: '__name__', operator: '=', value: 'legacy_safe_limit' }];
     await db.append([sample('legacy_safe_limit', timestamp, 1)]);
@@ -1207,7 +1209,9 @@ describe('TSDB head, selectors and metadata', () => {
   });
 
   test('keeps timestamps near the safe integer boundary in the head', async () => {
-    const { db } = await database({ blockDurationMs: 2_000 });
+    const { db } = await database({
+      blockDurationMs: 2_000, maxFutureTimeMs: Number.MAX_SAFE_INTEGER,
+    });
     await db.append([sample('safe_boundary_metric', Number.MAX_SAFE_INTEGER, 1)]);
     await expect(db.compact()).resolves.toEqual([]);
     expect(db.blockMetadata()).toEqual([]);

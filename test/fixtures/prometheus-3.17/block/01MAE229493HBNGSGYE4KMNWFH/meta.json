@@ -1,0 +1,18 @@
+{
+	"ulid": "01MAE229493HBNGSGYE4KMNWFH",
+	"minTime": 1700000000000,
+	"maxTime": 1700000002001,
+	"stats": {
+		"numSamples": 6,
+		"numHistogramSamples": 6,
+		"numSeries": 2,
+		"numChunks": 2
+	},
+	"compaction": {
+		"level": 1,
+		"sources": [
+			"01MAE229493HBNGSGYE4KMNWFH"
+		]
+	},
+	"version": 1
+}

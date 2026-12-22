@@ -1253,6 +1253,54 @@ describe('scrape manager', () => {
     }
   });
 
+  test('processes a completed response after the request timeout', async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'prometheus-ts-scrape-processing-'),
+    );
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+      response.end('processed_metric 1\n');
+    });
+    const port = await listen(server);
+    const database = await TimeSeriesDatabase.open({ directory });
+    const config = parsePrometheusConfig({
+      global: { scrape_timeout: '500ms' }, scrape_configs: [{
+      job_name: 'processing',
+      scrape_interval: '1s',
+      static_configs: [{ targets: [`127.0.0.1:${port}`] }],
+      }],
+    });
+    const manager = new ScrapeManager(config, database, directory);
+    const internals = manager as unknown as {
+      parseScrapeBody: (...args: unknown[]) => Promise<unknown>;
+    };
+    const parse = internals.parseScrapeBody.bind(internals);
+    const parseBody = vi.spyOn(internals, 'parseScrapeBody')
+      .mockImplementation(async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        return parse(...args);
+      });
+    try {
+      await manager.start();
+      const deadline = Date.now() + 6_000;
+      while (manager.getTargets()[0]?.lastScrape === undefined &&
+          Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(manager.getTargets()[0]).toMatchObject({ health: 'up' });
+      const series = database.selectSeries([
+        { name: '__name__', operator: '=', value: 'processed_metric' },
+      ]);
+      expect(series).toHaveLength(1);
+    } finally {
+      await manager.stop();
+      parseBody.mockRestore();
+      await database.close();
+      await closeServer(server);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('aborts and reports a scrape when its request exceeds the scrape timeout', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-scrape-timeout-'));
     const server = createServer((_request, response) => {
@@ -2104,4 +2152,35 @@ describe('scrape manager', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+});
+
+test('reports scheduled scrapes missed while storage is busy', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    response.end('example_metric 1\n');
+  });
+  const port = await listen(server);
+  const config = parsePrometheusConfig({ scrape_configs: [{
+    job_name: 'slow-storage',
+    scrape_interval: '100ms',
+    scrape_timeout: '50ms',
+    static_configs: [{ targets: [`127.0.0.1:${port}`] }],
+  }] });
+  const storage = {
+    async appendWithData() {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    },
+  };
+  const manager = new ScrapeManager(config, storage as never);
+  try {
+    await manager.start();
+    await vi.waitFor(() => {
+      expect(manager.getMetrics().scrapeIterationsMissedTotal)
+        .toBeGreaterThanOrEqual(2);
+    }, { timeout: 4000, interval: 20 });
+    expect(manager.getTargets()[0]?.health).toBe('up');
+  } finally {
+    await manager.stop();
+    await closeServer(server);
+  }
 });

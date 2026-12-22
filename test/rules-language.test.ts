@@ -36,6 +36,26 @@ async function ruleFile(contents: string): Promise<string> {
 }
 
 describe('rule loading and dependency planning', () => {
+  test('loads Prometheus scalar labels and zero durations', async () => {
+    const file = await ruleFile([
+      'groups:',
+      '  - name: alerts',
+      '    labels: {team: 2}',
+      '    rules:',
+      '      - alert: High',
+      '        expr: up',
+      '        for: 0',
+      '        keep_firing_for: 0',
+      '        labels: {priority: 1}',
+      '        annotations: {details: true}',
+    ].join('\n'));
+    const [group] = await loadRuleGroups([file], 10_000);
+    expect(group).toMatchObject({
+      labels: { team: '2' },
+      rules: [{ forMs: 0, keepFiringForMs: 0,
+        labels: { priority: '1' }, annotations: { details: 'true' } }],
+    });
+  });
   test('loads recording and alerting rules with intervals, metadata and schema properties', async () => {
     const file = await ruleFile([
       'groups:',
@@ -150,7 +170,7 @@ describe('rule loading and dependency planning', () => {
       'groups: [{name: "", rules: []}]',
       'groups: [{name: x, rules: []}, {name: x, rules: []}]',
       'groups: [{name: x, rules: 1}]',
-      'groups: [{name: x, labels: {team: 1}, rules: []}]',
+      'groups: [{name: x, labels: {team: [1]}, rules: []}]',
       'groups: [{name: x, interval: 0s, rules: []}]',
       'groups: [{name: x, query_offset: -1s, rules: []}]',
       'groups: [{name: x, limit: -1, rules: []}]',
@@ -158,7 +178,8 @@ describe('rule loading and dependency planning', () => {
       'groups: [{name: x, rules: [{record: out, alert: A, expr: up}]}]',
       'groups: [{name: x, rules: [{record: out, expr: up, metadata: {type: invalid}}]}]',
       'groups: [{name: x, rules: [{alert: A, expr: up, metadata: {help: bad}}]}]',
-      'groups: [{name: x, rules: [{record: out, expr: up, labels: {team: 1}}]}]',
+      'groups: [{name: x, rules: [{record: out, expr: up, ' +
+        'labels: {team: [1]}}]}]',
       'groups: [{name: x, rules: [{record: out, expr: up, metadata: {help: 1}}]}]',
     ]) {
       const invalid = await ruleFile(source);

@@ -17,6 +17,7 @@ test('renders only metrics for services that are available', async () => {
       pools: [{ jobName: 'api', targetLimit: 2, targets: 1 }],
       exceededTargetLimitTotal: 3,
       exceededNativeHistogramBucketLimitTotal: 4,
+      scrapeIterationsMissedTotal: 7,
       startTimestampSynthesisOutOfOrderTotal: 5,
       scrapeFailureLogEnabled: true,
       scrapeFailureLogFailuresTotal: 6,
@@ -40,6 +41,9 @@ test('renders only metrics for services that are available', async () => {
         if (hasScrape) {
           expect(output).toContain(
             'prometheus_target_scrape_pool_targets{scrape_job="api"} 1',
+          );
+          expect(output).toContain(
+            'prometheus_target_scrape_iterations_missed_total 7',
           );
         }
       }
