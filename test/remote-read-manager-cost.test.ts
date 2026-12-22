@@ -9,6 +9,23 @@ import type { RemoteReadQueryResults } from '../src/remote/read-types.js';
 import type { QueryExecutionContext } from '../src/storage/interfaces.js';
 import type { TimeSeriesDatabase } from '../src/tsdb/database.js';
 
+test('prepares local queries without calculating remote read boundaries',
+  async () => {
+    const result = {};
+    const prepareQuery = vi.fn(async () => result);
+    const startTime = vi.fn();
+    const manager = new RemoteReadManager(
+      { prepareQuery, startTime } as unknown as TimeSeriesDatabase,
+    );
+    const context = {
+      checkTimeout: vi.fn(),
+    } as unknown as QueryExecutionContext;
+    const selectors = [{ start: 0, end: 1_000, matchers: [] }];
+    expect(await manager.prepareQuery(selectors, context)).toBe(result);
+    expect(prepareQuery).toHaveBeenCalledWith(selectors, context);
+    expect(startTime).not.toHaveBeenCalled();
+  });
+
 test('estimates costs with the best available prepared query capability',
   async () => {
     const selectors = [{ start: 0, end: 1_000, matchers: [] }];

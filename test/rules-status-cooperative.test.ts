@@ -35,7 +35,7 @@ test('writes all series when a rule produces many alerts', async () => {
     append: async (entries) => {writes.push(entries.length);},
   });
   await manager.evaluateAt(1_000);
-  expect(writes).toEqual([count * 2]);
+  expect(writes).toEqual([count * 2, 0]);
   expect(manager.getGroups()[0]?.lastError).toBeUndefined();
 }, 120_000);
 

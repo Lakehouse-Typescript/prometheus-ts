@@ -18,6 +18,7 @@ import {
   PromQLQueryEngine,
   PromQLQueryPreparationLimiter,
   PromQLQueryResourceLimitError,
+  PromQLQuerySampleLimitError,
 } from '../src/promql/engine.js';
 import {
   RemoteReadManager,
@@ -38,7 +39,9 @@ const labels = (name: string, instance = 'a') =>
     { name: 'instance', value: instance },
   ]);
 
-function engineFor(series: readonly TimeSeries[]): PromQLQueryEngine {
+function engineFor(
+  series: readonly TimeSeries[], maxSamplesPerQuery = 50_000_000,
+): PromQLQueryEngine {
   const storage: Queryable = {
     selectRange: (matchers, range) =>
       series
@@ -66,8 +69,26 @@ function engineFor(series: readonly TimeSeries[]): PromQLQueryEngine {
     labelNames: () => [],
     labelValues: () => [],
   };
-  return new PromQLQueryEngine(storage);
+  return new PromQLQueryEngine(storage, { maxSamplesPerQuery });
 }
+
+test('charges nested label transformations to the query budget', async () => {
+  const metricLabels = labels('metric');
+  const engine = engineFor([{
+    labels: metricLabels,
+    samples: [createSample({
+      labels: metricLabels, timestamp: 1_000, value: 1,
+    })],
+  }], 3);
+  const query = Array.from({ length: 4 }).reduce<string>(
+    (input) => `label_replace(${input}, "copy", "$1", "instance", "(.*)")`,
+    'metric',
+  );
+  expect(() => engine.evaluate(query, 1_000))
+    .toThrow(PromQLQuerySampleLimitError);
+  await expect(engine.evaluateAsync(query, 1_000))
+    .rejects.toBeInstanceOf(PromQLQuerySampleLimitError);
+});
 
 test.each([
   ['sum', 10],
@@ -145,7 +166,7 @@ test('limits prepared series through remote read and releases reservations on fa
         }),
       ),
     );
-    const limiter = new PromQLQueryPreparationLimiter(50, 1_000);
+    const limiter = new PromQLQueryPreparationLimiter(20, 1_000);
     for (const source of ['head', 'block']) {
       const engine = new PromQLQueryEngine(new RemoteReadManager(database), {
         queryPreparationLimiter: limiter,

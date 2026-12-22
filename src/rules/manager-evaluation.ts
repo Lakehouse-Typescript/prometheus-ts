@@ -13,6 +13,10 @@ import type { Queryable } from '../storage/interfaces.js';
 import type { AlertingRule, Rule, RuleGroup } from './parser.js';
 import { expandAlertTemplate, type AlertTemplateData } from './templates.js';
 import { log } from '../util/logger.js';
+import {
+  DuplicateSampleError,
+  OutOfOrderSampleError,
+} from '../tsdb/database/options.js';
 import { RuleManagerStatus } from './manager-status.js';
 import type {
   MutableAlert,
@@ -25,7 +29,8 @@ import {
   asVector,
   makeRecordingSamples,
   mergeRecord,
-  recordingRuleKey,
+  alertKey,
+  ruleKey,
   ruleGroupKey,
   ruleName,
   staleMetric,
@@ -83,7 +88,6 @@ export class RuleManager extends RuleManagerStatus {
           timestamp,
           state,
           seenAlerts,
-          alertSamples,
         );
       }
       this.resolveMissingAlerts(group, timestamp, seenAlerts, alertSamples);
@@ -91,7 +95,9 @@ export class RuleManager extends RuleManagerStatus {
     } catch (error) {
       state.lastError = error instanceof Error ? error.message : String(error);
     } finally {
-      if (this.forStateRestorePending.delete(groupKey)) {
+      if (this.forStateRestorePending.has(groupKey) &&
+        [...this.alerts.values()].some((alert) => alert.group === groupKey)) {
+        this.forStateRestorePending.delete(groupKey);
         this.restoreForState(group, timestamp);
       }
       state.evaluationDurationSeconds = (performance.now() - startedAt) / 1_000;
@@ -108,7 +114,7 @@ export class RuleManager extends RuleManagerStatus {
   }
 
   private recordRuleFailure(
-    rule: Rule,
+    ruleIndex: number,
     group: RuleGroup,
     state: MutableGroupStatus,
     timestamp: number,
@@ -116,43 +122,38 @@ export class RuleManager extends RuleManagerStatus {
     error: unknown,
     evaluationDurationMs: number,
   ): void {
-    const name = ruleName(rule);
     const message = error instanceof Error ? error.message : String(error);
-    state.ruleHealth.set(name, 'err');
-    state.ruleLastEvaluation.set(name, timestamp);
+    state.ruleHealth.set(ruleIndex, 'err');
+    state.ruleLastEvaluation.set(ruleIndex, timestamp);
     state.ruleEvaluationDurationSeconds.set(
-      name,
+      ruleIndex,
       Math.max(0, evaluationDurationMs) / 1_000,
     );
-    state.ruleLastError.set(name, message);
+    state.ruleLastError.set(ruleIndex, message);
     if (state.lastError === undefined) {
       state.lastError = message;
     }
-    if (rule.kind !== 'alerting') {
-      return;
-    }
     const groupKey = ruleGroupKey(group);
     for (const [key, alert] of this.alerts) {
-      if (alert.group === groupKey && alert.name === rule.alert) {
+      if (alert.group === groupKey && alert.ruleIndex === ruleIndex) {
         seenAlerts.add(key);
       }
     }
   }
 
   private recordRuleSuccess(
-    rule: Rule,
+    ruleIndex: number,
     state: MutableGroupStatus,
     timestamp: number,
     durationMs: number,
   ): void {
-    const name = ruleName(rule);
-    state.ruleHealth.set(name, 'ok');
-    state.ruleLastEvaluation.set(name, timestamp);
+    state.ruleHealth.set(ruleIndex, 'ok');
+    state.ruleLastEvaluation.set(ruleIndex, timestamp);
     state.ruleEvaluationDurationSeconds.set(
-      name,
+      ruleIndex,
       Math.max(0, durationMs) / 1_000,
     );
-    state.ruleLastError.delete(name);
+    state.ruleLastError.delete(ruleIndex);
   }
 
   private async evaluateRuleBatch(
@@ -161,7 +162,6 @@ export class RuleManager extends RuleManagerStatus {
     timestamp: number,
     state: MutableGroupStatus,
     seenAlerts: Set<string>,
-    alertSamples: Sample[],
   ): Promise<void> {
     const rules = batch.map((index) => group.rules[index]!);
     const evaluations: (RuleEvaluationOutcome | undefined)[] =
@@ -193,12 +193,12 @@ export class RuleManager extends RuleManagerStatus {
     try {
       await this.processRuleBatch(
         rules,
+        batch,
         evaluations,
         group,
         timestamp,
         state,
         seenAlerts,
-        alertSamples,
       );
     } finally {
       for (const evaluation of evaluations) {
@@ -211,23 +211,23 @@ export class RuleManager extends RuleManagerStatus {
 
   private async processRuleBatch(
     rules: readonly Rule[],
+    ruleIndexes: readonly number[],
     evaluations: (RuleEvaluationOutcome | undefined)[],
     group: RuleGroup,
     timestamp: number,
     state: MutableGroupStatus,
     seenAlerts: Set<string>,
-    alertSamples: Sample[],
   ): Promise<void> {
     for (let index = 0; index < rules.length; index += 1) {
       await this.handleRuleOutcome(
         rules[index]!,
         evaluations,
         index,
+        ruleIndexes[index]!,
         group,
         timestamp,
         state,
         seenAlerts,
-        alertSamples,
       );
     }
   }
@@ -236,11 +236,11 @@ export class RuleManager extends RuleManagerStatus {
     rule: Rule,
     evaluations: (RuleEvaluationOutcome | undefined)[],
     index: number,
+    ruleIndex: number,
     group: RuleGroup,
     timestamp: number,
     state: MutableGroupStatus,
     seenAlerts: Set<string>,
-    alertSamples: Sample[],
   ): Promise<void> {
     const evaluation = evaluations[index];
     if (!evaluation) {
@@ -249,7 +249,7 @@ export class RuleManager extends RuleManagerStatus {
     const expressionDurationMs = evaluation.completedAt - evaluation.startedAt;
     if (evaluation.status === 'rejected') {
       this.recordRuleFailure(
-        rule,
+        ruleIndex,
         group,
         state,
         timestamp,
@@ -264,21 +264,21 @@ export class RuleManager extends RuleManagerStatus {
     try {
       await this.processRuleResult(
         rule,
+        ruleIndex,
         group,
         evaluation.value,
         timestamp,
         seenAlerts,
-        alertSamples,
       );
       this.recordRuleSuccess(
-        rule,
+        ruleIndex,
         state,
         timestamp,
         expressionDurationMs + performance.now() - processingStartedAt,
       );
     } catch (error) {
       this.recordRuleFailure(
-        rule,
+        ruleIndex,
         group,
         state,
         timestamp,
@@ -294,28 +294,30 @@ export class RuleManager extends RuleManagerStatus {
 
   private async processRuleResult(
     rule: Rule,
+    ruleIndex: number,
     group: RuleGroup,
     result: PromQLVector,
     timestamp: number,
     seenAlerts: Set<string>,
-    alertSamples: Sample[],
   ): Promise<void> {
     if (rule.kind === 'recording') {
-      await this.appendRecordingResult(rule, group, result, timestamp);
+      await this.appendRecordingResult(rule, ruleIndex, group, result,
+        timestamp);
       return;
     }
     await this.appendAlertResult(
       rule,
+      ruleIndex,
       group,
       result,
       timestamp,
       seenAlerts,
-      alertSamples,
     );
   }
 
   private async appendRecordingResult(
     rule: Extract<Rule, { kind: 'recording' }>,
+    ruleIndex: number,
     group: RuleGroup,
     result: PromQLVector,
     timestamp: number,
@@ -324,11 +326,11 @@ export class RuleManager extends RuleManagerStatus {
       rule,
       group,
       result,
-      timestamp,
+      timestamp - group.queryOffsetMs,
       this.enableTypeAndUnitLabels,
       this.autoRecordingMetadata,
     );
-    const key = recordingRuleKey(ruleGroupKey(group), rule);
+    const key = ruleKey(ruleGroupKey(group), ruleIndex);
     const previous = this.recordingRuleSeries.get(key);
     const currentLabels = new Map(
       recording.samples.map((sample) => [
@@ -340,7 +342,10 @@ export class RuleManager extends RuleManagerStatus {
       ? [...previous.labels]
           .filter(([fingerprint]) => !currentLabels.has(fingerprint))
           .map(([, labels]) =>
-            createSample({ labels, timestamp, value: Number.NaN, stale: true }),
+            createSample({
+              labels, timestamp: timestamp - group.queryOffsetMs,
+              value: Number.NaN, stale: true,
+            }),
           )
       : [];
     const samples = [...recording.samples, ...staleSamples];
@@ -354,6 +359,14 @@ export class RuleManager extends RuleManagerStatus {
   private async appendRecordingSamples(
     samples: Sample[],
     metadata: readonly MetricMetadata[],
+  ): Promise<void> {
+    await this.appendRuleSamples(samples, async (batch) => {
+      await this.appendRecordingBatch(batch, metadata);
+    });
+  }
+
+  private async appendRecordingBatch(
+    samples: Sample[], metadata: readonly MetricMetadata[],
   ): Promise<void> {
     if (metadata.length === 0) {
       await this.storage.append(samples);
@@ -370,25 +383,49 @@ export class RuleManager extends RuleManagerStatus {
     await this.storage.append(samples);
   }
 
+  private async appendRuleSamples(
+    samples: Sample[],
+    append: (batch: Sample[]) => Promise<void>,
+  ): Promise<void> {
+    if (samples.length === 0) {return;}
+    try {
+      await append(samples);
+      return;
+    } catch (error) {
+      if (!(error instanceof DuplicateSampleError) &&
+        !(error instanceof OutOfOrderSampleError)) {throw error;}
+    }
+    for (const sample of samples) {
+      try {
+        await append([sample]);
+      } catch (error) {
+        if (!(error instanceof DuplicateSampleError) &&
+          !(error instanceof OutOfOrderSampleError)) {throw error;}
+      }
+    }
+  }
+
   private async appendAlertResult(
     rule: AlertingRule,
+    ruleIndex: number,
     group: RuleGroup,
     result: PromQLVector,
     timestamp: number,
     seenAlerts: Set<string>,
-    alertSamples: Sample[],
   ): Promise<void> {
     const groupKey = ruleGroupKey(group);
     const previousAlerts =
       group.limit > 0
         ? [...this.alerts.values()].filter(
-            (alert) => alert.group === groupKey && alert.name === rule.alert,
+            (alert) => alert.group === groupKey
+              && alert.ruleIndex === ruleIndex,
           )
         : [];
     const ruleSeen = new Set<string>();
     const ruleAlertSamples: Sample[] = [];
     await this.collectAlerts(
       rule,
+      ruleIndex,
       group,
       result,
       timestamp,
@@ -399,7 +436,7 @@ export class RuleManager extends RuleManagerStatus {
     // the limit drops all of its alerts and reports an error.
     if (group.limit > 0 && ruleSeen.size > group.limit) {
       for (const [key, alert] of this.alerts) {
-        if (alert.group === groupKey && alert.name === rule.alert) {
+        if (alert.group === groupKey && alert.ruleIndex === ruleIndex) {
           this.alerts.delete(key);
         }
       }
@@ -408,11 +445,11 @@ export class RuleManager extends RuleManagerStatus {
           staleMetric(
             'ALERTS',
             { ...alert.labels, alertstate: alert.state },
-            timestamp,
+            timestamp - group.queryOffsetMs,
           ),
-          staleMetric('ALERTS_FOR_STATE', alert.labels, timestamp),
+          staleMetric('ALERTS_FOR_STATE', alert.labels,
+            timestamp - group.queryOffsetMs),
         ]),
-        alertSamples,
       );
       throw new RangeError(
         'Alerting rule ' +
@@ -427,20 +464,14 @@ export class RuleManager extends RuleManagerStatus {
     for (const key of ruleSeen) {
       seenAlerts.add(key);
     }
-    await this.writeAlertSamples(ruleAlertSamples, alertSamples);
+    await this.writeAlertSamples(ruleAlertSamples);
   }
 
   private async writeAlertSamples(
     samples: Sample[],
-    groupAlertSamples: Sample[],
   ): Promise<void> {
-    if (!this.enableConcurrentRuleEval) {
-      for (const sample of samples) {groupAlertSamples.push(sample);}
-      return;
-    }
-    if (samples.length > 0) {
-      await this.storage.append(samples);
-    }
+    await this.appendRuleSamples(samples,
+      (batch) => this.storage.append(batch));
   }
 
   // Mirrors Prometheus RestoreForState: after a restart, pending alerts take their
@@ -457,9 +488,8 @@ export class RuleManager extends RuleManagerStatus {
       start: timestamp - this.forOutageToleranceMs,
       end: timestamp - 1,
     };
-    for (const rule of group.rules) {
-      // Alerts that hold for less than the grace period simply wait their full `for` again.
-      if (rule.kind !== 'alerting' || rule.forMs < this.forGracePeriodMs) {
+    for (const [ruleIndex, rule] of group.rules.entries()) {
+      if (rule.kind !== 'alerting') {
         continue;
       }
       let stored: readonly TimeSeries[];
@@ -502,8 +532,7 @@ export class RuleManager extends RuleManagerStatus {
       for (const [key, alert] of this.alerts) {
         if (
           alert.group !== groupKey ||
-          alert.name !== rule.alert ||
-          alert.state !== 'pending'
+          alert.ruleIndex !== ruleIndex
         ) {
           continue;
         }
@@ -523,6 +552,7 @@ export class RuleManager extends RuleManagerStatus {
         let activeAt = Math.round(last.value * 1_000);
         const remainingPendingMs = rule.forMs - (downAt - activeAt);
         if (remainingPendingMs > 0) {
+          if (rule.forMs < this.forGracePeriodMs) {continue;}
           activeAt =
             remainingPendingMs < this.forGracePeriodMs
               ? timestamp + this.forGracePeriodMs - rule.forMs
@@ -614,6 +644,7 @@ export class RuleManager extends RuleManagerStatus {
       MutableAlert,
       | 'key'
       | 'group'
+      | 'ruleIndex'
       | 'state'
       | 'activeAt'
       | 'lastActiveAt'
@@ -672,6 +703,7 @@ export class RuleManager extends RuleManagerStatus {
 
   private async collectAlerts(
     rule: AlertingRule,
+    ruleIndex: number,
     group: RuleGroup,
     vector: PromQLVector,
     timestamp: number,
@@ -684,13 +716,7 @@ export class RuleManager extends RuleManagerStatus {
         continue;
       }
       const alert = await this.makeAlert(rule, group, sample, timestamp);
-      const labels = normalizeLabels(asRecord(alert.labels));
-      const key =
-        `${groupKey}` +
-        '\u0000' +
-        `${rule.alert}` +
-        '\u0000' +
-        `${labelsFingerprint(labels)}`;
+      const key = alertKey(groupKey, ruleIndex, alert.labels);
       seen.add(key);
       const previous = this.alerts.get(key);
       let nextState: 'pending' | 'firing';
@@ -709,7 +735,7 @@ export class RuleManager extends RuleManagerStatus {
           staleMetric(
             'ALERTS',
             { ...previous.labels, alertstate: previous.state },
-            timestamp,
+            timestamp - group.queryOffsetMs,
           ),
         );
       }
@@ -717,6 +743,7 @@ export class RuleManager extends RuleManagerStatus {
         ...alert,
         key,
         group: groupKey,
+        ruleIndex,
         state: nextState,
         activeAt: previous?.activeAt ?? timestamp,
         firedAt:
@@ -725,7 +752,9 @@ export class RuleManager extends RuleManagerStatus {
         keepFiringSince: undefined,
       };
       this.alerts.set(key, current);
-      output.push(...alertSeries(current, timestamp));
+      if (!this.forStateRestorePending.has(groupKey)) {
+        output.push(...alertSeries(current, timestamp - group.queryOffsetMs));
+      }
     }
   }
 
@@ -745,7 +774,7 @@ export class RuleManager extends RuleManagerStatus {
         if (timestamp - keepFiringSince < alert.keepFiringForMs) {
           const updated = { ...alert, keepFiringSince };
           this.alerts.set(key, updated);
-          output.push(...alertSeries(updated, timestamp));
+          output.push(...alertSeries(updated, timestamp - group.queryOffsetMs));
           continue;
         }
       }
@@ -753,10 +782,11 @@ export class RuleManager extends RuleManagerStatus {
         staleMetric(
           'ALERTS',
           { ...alert.labels, alertstate: alert.state },
-          timestamp,
+          timestamp - group.queryOffsetMs,
         ),
       );
-      output.push(staleMetric('ALERTS_FOR_STATE', alert.labels, timestamp));
+      output.push(staleMetric('ALERTS_FOR_STATE', alert.labels,
+        timestamp - group.queryOffsetMs));
       this.alerts.delete(key);
     }
   }

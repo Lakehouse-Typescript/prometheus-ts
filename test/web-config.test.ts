@@ -277,6 +277,16 @@ describe('web configuration loading', () => {
 });
 
 describe('basic web authentication', () => {
+  test('shares concurrent checks for the same credentials', async () => {
+    const users = { concurrent: await hash('secret', 4) };
+    const credentials = { username: 'concurrent', password: 'secret' };
+    webConfigMocks.compare.mockClear();
+    const results = await Promise.all(Array.from({ length: 20 }, () =>
+      authorizeBasicCredentials(credentials, users)));
+    expect(results).toEqual(Array(20).fill(true));
+    expect(webConfigMocks.compare).toHaveBeenCalledTimes(1);
+  });
+
   test('authorizes valid passwords and caches credential checks', async () => {
     const passwordHash = await hash('secret', 4);
     const users = Object.freeze({ user03: passwordHash });

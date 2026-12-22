@@ -105,7 +105,7 @@ export abstract class ScrapeManagerState {
       labels: target.labels,
       scrapeUrl: scrapeUrl(target).toString(),
       scrapeTimeoutMs: target.job.scrapeTimeoutMs,
-      health: 'down',
+      health: 'unknown',
       lastScrape: undefined,
       lastScrapeDurationSeconds: undefined,
       lastError: 'Waiting for the first scrape',

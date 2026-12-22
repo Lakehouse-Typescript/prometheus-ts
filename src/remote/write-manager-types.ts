@@ -105,7 +105,12 @@ export type RemoteResponse = Readonly<{
 }>;
 
 export type ResponseResult =
-  | Readonly<{ success: true; permanent: false; droppedExemplars?: number }>
+  | Readonly<{
+      success: true;
+      permanent: false;
+      droppedSamples?: number;
+      droppedExemplars?: number;
+    }>
   | Readonly<{ success: false; permanent: false; error: Error; retryAfterMs?: number }>
   | Readonly<{ success: false; permanent: true; error: Error }>;
 

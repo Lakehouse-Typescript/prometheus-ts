@@ -32,8 +32,11 @@ test('interprets written counts and asynchronous acceptance', () => {
   expect(responseResult(config, queued, response(200, {
     [samples]: '2', [histograms]: '1', [exemplars]: '2',
   }))).toMatchObject({ success: true, droppedExemplars: 1 });
+  expect(responseResult(config, queued, response(200, {
+    [samples]: '1', [histograms]: '1',
+  }))).toMatchObject({ success: true, droppedSamples: 1 });
   for (const headers of [
-    { [samples]: '1', [histograms]: '1' },
+    { [samples]: '3', [histograms]: '1' },
     { [samples]: '2', [histograms]: 'invalid' },
     { [samples]: '2', [histograms]: '1', [exemplars]: '4' },
     { [samples]: '2', [histograms]: '1', [exemplars]: 'invalid' },

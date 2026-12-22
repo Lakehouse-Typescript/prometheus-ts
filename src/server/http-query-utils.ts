@@ -24,6 +24,7 @@ import type {
   PromQLVector,
 } from '../promql/ast.js';
 import { parsePromQL } from '../promql/parser.js';
+import { parseRequestUrl } from './http-request-url.js';
 import {
   badRequest,
   parseHttpDuration,
@@ -618,7 +619,7 @@ export function queryEvaluationOptions(
       httpRequest: {
         clientIP: request.socket.remoteAddress ?? '',
         method: request.method!,
-        path: new URL(request.url!, 'http://localhost').pathname,
+        path: parseRequestUrl(request.url).pathname,
       },
     },
     ...(lookbackDeltaMs === undefined ? {} : { lookbackDeltaMs }),

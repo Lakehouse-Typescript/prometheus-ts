@@ -268,7 +268,7 @@ describe('rule manager alert state and templates', () => {
       storage,
     );
     await scalarManager.evaluateAt(2_000);
-    expect(writes.flat().at(-1)).toMatchObject({ timestamp: 2_000, value: 1 });
+    expect(writes.flat().at(-1)).toMatchObject({ timestamp: 1_750, value: 1 });
     expect(scalarManager.getGroups()[0]?.rules[0]?.health).toBe('ok');
     const invalidEngine = {
       evaluateAsync: async () => ({ kind: 'matrix', series: [] }),

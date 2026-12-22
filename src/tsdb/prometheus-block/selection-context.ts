@@ -1,5 +1,6 @@
 import type { FileHandle } from 'node:fs/promises';
 import { sampleReadUnits, type Sample } from '../../model/sample.js';
+import type { Label } from '../../model/labels.js';
 import type { PrometheusBlockIndex, PrometheusBlockIndexSeries } from './index-cache.js';
 import type { PrometheusBlockSelector, PrometheusBlockTimeRange } from './binary-format.js';
 
@@ -19,7 +20,7 @@ export type BlockSelectionContext = {
   latestSampleOnly: boolean;
   lastSelectedSeriesRef: number | undefined;
   onSamplePreparedUnits: ((units: number) => void) | undefined;
-  onSeriesSelected?: (() => void) | undefined;
+  onSeriesSelected?: ((labels: readonly Label[]) => void) | undefined;
   pendingPreparedSampleUnits: number;
 };
 

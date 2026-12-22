@@ -158,7 +158,7 @@ describe('Prometheus configuration', () => {
     await writeFile(configPath, 'scrape_config_files:\n  - jobs/*.yml\n');
 
     await writeFile(join(jobsDirectory, 'invalid.yml'), [
-      'scrape_configs:', '  - job_name: invalid', '    metrics_path: relative', '',
+      'scrape_configs:', '  - job_name: invalid', '    metrics_path: []', '',
     ].join('\n'));
     await expect(loadPrometheusConfig(configPath)).rejects.toThrow('error parsing scrape config file');
 
@@ -177,7 +177,10 @@ describe('Prometheus configuration', () => {
     expect(() => parsePrometheusConfig({ scrape_configs: {} })).toThrow('must be a sequence');
     expect(() => parsePrometheusConfig({ scrape_configs: [{ job_name: 'x' }, { job_name: 'x' }] })).toThrow('Duplicate scrape job');
     expect(() => parsePrometheusConfig({ global: { scrape_interval: '5s', scrape_timeout: '6s' } })).toThrow('must not exceed');
-    expect(() => parsePrometheusConfig({ scrape_configs: [{ job_name: 'x', metrics_path: 'metrics' }] })).toThrow('must start with');
+    const relativePath = parsePrometheusConfig({
+      scrape_configs: [{ job_name: 'x', metrics_path: 'metrics' }],
+    });
+    expect(relativePath.scrapeConfigs[0]?.metricsPath).toBe('metrics');
     expect(() => parsePrometheusConfig({ global: { sample_limit: -1 } })).toThrow('non-negative safe integer');
     expect(() => parsePrometheusConfig({ global: { metric_name_validation_scheme: 'legacy', metric_name_escaping_scheme: 'allow-utf-8' } }))
       .toThrow('requires metric_name_validation_scheme utf8');

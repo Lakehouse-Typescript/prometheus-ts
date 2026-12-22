@@ -19,6 +19,7 @@ import { handleFederationRoute } from './http-core-federation-route.js';
 import { handleWebRoutes } from './http-core-web-routes.js';
 import { handleScrapeRoutes } from './http-core-scrape-routes.js';
 import { HttpBadRequestError } from './http-errors.js';
+import { parseRequestUrl } from './http-request-url.js';
 import { PromQLParseError } from '../promql/parser.js';
 import type { CoreHttpHandler } from './http-secured-server.js';
 import type {
@@ -74,7 +75,7 @@ export function createHttpCoreHandler(
       ...dependencies,
       request,
       response,
-      url: new URL(request.url ?? '/', 'http://localhost'),
+      url: parseRequestUrl(request.url),
       requestSignal,
     });
 }
@@ -97,7 +98,7 @@ async function handleCoreRequest(context: HttpCoreRequest): Promise<void> {
       return;
     }
     const failure = queryFailureResponse(error);
-    if (failure.status >= 500) {
+    if (failure.status === 500) {
       const errorName = error instanceof Error ? error.name : typeof error;
       log(
         'error',
@@ -112,7 +113,7 @@ async function handleCoreRequest(context: HttpCoreRequest): Promise<void> {
       return;
     }
     const responseError =
-      failure.status >= 500 ? new Error('Internal server error') : error;
+      failure.status === 500 ? new Error('Internal server error') : error;
     sendJson(
       context.response,
       failure.status,
@@ -134,7 +135,7 @@ function queryFailureResponse(
   error: unknown,
 ): Readonly<{ status: number; errorType: string }> {
   if (error instanceof PromQLQuerySampleLimitError) {
-    return { status: 400, errorType: 'bad_data' };
+    return { status: 422, errorType: 'execution' };
   }
   if (error instanceof PromQLQueryCostLimitError) {
     return { status: 422, errorType: 'cost_limit' };

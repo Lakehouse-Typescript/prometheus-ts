@@ -1,7 +1,9 @@
 import type { QueryExecutionContext } from '../../storage/interfaces.js';
+import { estimateLabelSetBytes } from '../../storage/query-memory.js';
 import { sampleReadUnits, type Sample } from '../../model/sample.js';
 import {
   PromQLQuerySampleLimitError,
+  PromQLQueryCostLimitError,
   type PromQLQueryPreparationLimiter,
 } from './engine-query-context.js';
 
@@ -19,10 +21,13 @@ export class QueryPreparationResourceManager {
   private queryResultLeaseTransferred = false;
 
   private queryResultUnitsReleased = false;
+  private reservedQueryResultLabelUnits = 0;
+  private preparedSeries = 0;
 
   constructor(
     private readonly limiter: PromQLQueryPreparationLimiter,
     private readonly maxSamplesPerQuery: number,
+    private readonly maxPreparedSeries = 100_000,
   ) {}
 
   releaseQueryResultUnits = (): void => {
@@ -31,7 +36,9 @@ export class QueryPreparationResourceManager {
     }
     this.queryResultUnitsReleased = true;
     this.limiter.release(this.reservedQueryResultUnits);
+    this.limiter.release(this.reservedQueryResultLabelUnits);
     this.reservedQueryResultUnits = 0;
+    this.reservedQueryResultLabelUnits = 0;
   };
 
   reserveQueryResultUnits = (units: number): void => {
@@ -50,6 +57,9 @@ export class QueryPreparationResourceManager {
 
   reserveQueryResultSample = (sample: Sample): void => {
     this.reserveQueryResultUnits(sampleReadUnits(sample));
+    const units = Math.ceil(estimateLabelSetBytes(sample.labels) / 1_024);
+    this.limiter.reserve(units);
+    this.reservedQueryResultLabelUnits += units;
   };
 
   recordPreparedSampleUnits = (units: number): void => {
@@ -112,10 +122,12 @@ export class QueryPreparationResourceManager {
     controller: AbortController,
     deadline: number,
     checkTimeout: (force?: boolean) => void,
+    onWarning?: (message: string) => void,
   ): QueryExecutionContext {
     let timeoutChecks = 0;
     return Object.freeze({
       signal: controller.signal,
+      ...(onWarning === undefined ? {} : { onWarning }),
       checkTimeout: () => {
         if (controller.signal.aborted) {
           checkTimeout(true);
@@ -129,8 +141,15 @@ export class QueryPreparationResourceManager {
       onSamplePrepared: (sample: Sample) =>
         this.recordPreparedSampleUnits(sampleReadUnits(sample)),
       onPreparedSampleUnits: this.recordPreparedSampleUnits,
-      onPreparedSeries: (count: number) => {
-        this.reserveQueryUnits(count * preparedSeriesUnits);
+      onPreparedSeries: (count: number, bytes?: number) => {
+        if (count > this.maxPreparedSeries - this.preparedSeries) {
+          throw new PromQLQueryCostLimitError('max_series',
+            this.maxPreparedSeries);
+        }
+        this.preparedSeries += count;
+        this.reserveQueryUnits(bytes === undefined
+          ? count * preparedSeriesUnits : Math.max(1,
+            Math.ceil(bytes / 1_024)));
       },
       reservePreparedQueryBytes: (byteLength: number) =>
         this.reservePreparedQueryBytes(byteLength),

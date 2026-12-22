@@ -17,7 +17,7 @@ export const maxAcceptedResponseTypesPerRequest = 16;
 
 export const maxChunkSamples = 120;
 
-export const maxChunksPerFrame = 32;
+export const targetRemoteReadFrameBytes = 1024 * 1024;
 
 export const maxRemoteReadSeries = 100_000;
 
@@ -37,11 +37,13 @@ export type RemoteReadResponseBudget = {
   remainingSamples: number;
 };
 
-export function createRemoteReadResponseBudget(): RemoteReadResponseBudget {
+export function createRemoteReadResponseBudget(
+  streamed = false,
+): RemoteReadResponseBudget {
   return {
     remainingSeries: maxRemoteReadSeries,
     remainingLabels: maxRemoteReadLabelsPerResponse,
-    remainingSamples: maxRemoteReadSamples,
+    remainingSamples: streamed ? Number.MAX_SAFE_INTEGER : maxRemoteReadSamples,
   };
 }
 

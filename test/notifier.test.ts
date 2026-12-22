@@ -7,10 +7,23 @@ import { parsePrometheusConfig } from '../src/config/index.js';
 import type { AlertmanagerConfig } from '../src/config/index.js';
 import { AlertmanagerNotifier } from '../src/notifier/index.js';
 import { AlertmanagerDiscoveryManager } from '../src/notifier/discovery.js';
+import { createTargets } from '../src/notifier/targets.js';
 import type { AlertStatus } from '../src/rules/manager.js';
 import type { DiscoveredGroup } from '../src/scrape/targets.js';
 
 const servers: Server[] = [];
+
+test('keeps valid discovered Alertmanager targets alongside invalid ones', () => {
+  const config = parsePrometheusConfig({ alerting: {
+    alertmanagers: [{}],
+  } });
+  const targets = createTargets(config.alertmanagerConfigs, [[{
+    jobName: 'alerts',
+    group: { targets: ['ftp://bad.example', 'good.example:9093'], labels: {} },
+  }]]);
+  expect(targets.map(({ url }) => url))
+    .toEqual(['http://good.example:9093/api/v2/alerts']);
+});
 
 afterAll(async () => {
   await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));

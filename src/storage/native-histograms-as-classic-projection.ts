@@ -1,5 +1,7 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { CUSTOM_BUCKET_SCHEMA, nativeHistogramBuckets } from '../model/histogram.js';
+import {
+  CUSTOM_BUCKET_SCHEMA, formatOpenMetricsFloat, nativeHistogramBuckets,
+} from '../model/histogram.js';
 import { matchesLabelValue, matchesLabels, normalizeLabels, type Label, type LabelMatcher } from '../model/labels.js';
 import { createSample, isNativeHistogramSample, type FloatSample, type Sample } from '../model/sample.js';
 import type { QueryExecutionContext } from './interfaces.js';
@@ -53,24 +55,7 @@ export function classicLabels(
 }
 
 function formatClassicBucketBoundary(value: number): string {
-  // Custom boundaries are validated: -Inf is allowed, while NaN and +Inf are not.
-  if (value === Number.NEGATIVE_INFINITY) {return '-Inf';}
-  if (Object.is(value, -0)) {return '-0';}
-
-  const representation = String(value);
-  const exponentIndex = representation.search(/[eE]/u);
-  if (exponentIndex < 0) {return representation;}
-
-  const sign = representation.startsWith('-') ? '-' : '';
-  const unsigned = sign ? representation.slice(1) : representation;
-  const [coefficient = '', exponentText = '0'] = unsigned.split(/[eE]/u);
-  const exponent = Number(exponentText);
-  const [integer = '', fraction = ''] = coefficient.split('.');
-  const digits = `${integer}${fraction}`;
-  const decimalPosition = integer.length + exponent;
-  if (decimalPosition <= 0) {return `${sign}0.${'0'.repeat(-decimalPosition)}${digits}`;}
-  // Number stringification uses positive exponents only beyond the significant digits.
-  return `${sign}${digits}${'0'.repeat(decimalPosition - digits.length)}`;
+  return formatOpenMetricsFloat(value);
 }
 
 function classicBucketValues(sample: Extract<Sample, { kind: 'histogram' }>, checkTimeout?: () => void): readonly number[] {

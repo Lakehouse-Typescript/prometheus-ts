@@ -212,9 +212,8 @@ describe('Prometheus text exposition', () => {
         timestamp,
       }),
     ).toThrow('Line 1: Unterminated quoted string');
-    expect(() =>
-      parsePrometheusTextWithMetadata('metric 1 # {} 2', { timestamp }),
-    ).toThrow('Exemplar labels must contain at least one label');
+    expect(parsePrometheusTextWithMetadata('metric 1 # {} 2', { timestamp })
+      .exemplars[0]).toMatchObject({ labels: [], value: 2 });
     expect(() =>
       parsePrometheusTextWithMetadata(
         [
@@ -262,10 +261,6 @@ describe('Prometheus text exposition', () => {
       },
       { text: 'metric{label=bare} 1', message: 'Expected a quoted string' },
       { text: 'metric{label="bad\\', message: 'Unsupported escape sequence' },
-      {
-        text: String.raw`metric{label="line\rcarriage"} 1`,
-        message: 'Unsupported escape sequence',
-      },
       { text: 'metric', message: 'Expected a sample value' },
       { text: '{=} 1', message: 'Expected a name' },
       { text: 'metric{label "value"} 1', message: "Expected '=' after label" },
@@ -431,9 +426,9 @@ describe('Prometheus text exposition', () => {
     expect(() =>
       parsePrometheusText('metric{__name__="other"} 1', { timestamp }),
     ).toThrow('The __name__ label is supplied by the metric name');
-    expect(() =>
-      parsePrometheusText('metric{label="bad\\x"} 1', { timestamp }),
-    ).toThrow('Unsupported escape sequence');
+    expect(parsePrometheusText('metric{label="bad\\x"} 1',
+      { timestamp })[0]?.labels)
+      .toContainEqual({ name: 'label', value: 'bad\\x' });
     expect(() =>
       parsePrometheusTextWithMetadata('metric 1 # {bad-name="x"} 2', {
         timestamp,

@@ -7,16 +7,16 @@ export function parseStaticConfigs(
   value: unknown,
   jobName: string,
   contextPrefix = 'scrape_configs',
-  allowEmptyTargets = false,
 ): readonly StaticConfig[] {
   if (value === undefined) {return [];}
   if (!Array.isArray(value)) {throw new TypeError(`${contextPrefix}.${jobName}.static_configs must be a sequence`);}
   return value.map((input, index) => {
     const record = asRecord(input, `${contextPrefix}.${jobName}.static_configs[${index}]`);
-    const targets = record.targets;
-    if (!Array.isArray(targets) || (!allowEmptyTargets && targets.length === 0)) {
-      const expectation = allowEmptyTargets ? 'a sequence' : 'a non-empty sequence';
-      throw new TypeError(`${contextPrefix}.${jobName}.static_configs[${index}].targets must be ${expectation}`);
+    const context = `${contextPrefix}.${jobName}.static_configs[${index}]`;
+    rejectUnsupportedKeys(record, ['targets', 'labels'], context);
+    const targets = record.targets ?? [];
+    if (!Array.isArray(targets)) {
+      throw new TypeError(`${context}.targets must be a sequence`);
     }
     return Object.freeze({
       targets: Object.freeze(targets.map((target, targetIndex) => asString(

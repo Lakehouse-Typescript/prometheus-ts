@@ -10,6 +10,7 @@ import type { DatabaseCompactRetentionContext } from
 import { DatabaseCompactRetentionService } from
   '../src/tsdb/database/services/compact-retention.js';
 import type { PrometheusBlock } from '../src/tsdb/prometheus-block.js';
+import { retentionCutoff } from '../src/tsdb/database/retention-cutoff.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -22,6 +23,12 @@ function block(ulid: string, minTime: number, maxTime: number) {
     meta: { ulid, minTime, maxTime, compaction: { level: 1 } },
   } as unknown as PrometheusBlock;
 }
+
+test('caps retention at the current time when blocks are in the future', () => {
+  expect(retentionCutoff(20_000, 4_000, 10_000)).toBe(6_000);
+  expect(retentionCutoff(8_000, 4_000, 10_000)).toBe(4_000);
+  expect(retentionCutoff(20_000, 0, 10_000)).toBeUndefined();
+});
 
 test('retains blocked windows and applies time and size retention', async () => {
   const walDirectory = await mkdtemp(join(tmpdir(), 'prometheus-retention-'));

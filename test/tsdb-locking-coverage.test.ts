@@ -75,7 +75,7 @@ test('acquires a lock, releases it idempotently, and handles a removed lock', as
     unknown
   >;
   expect(owner).toMatchObject({
-    version: 2,
+    version: 3,
     pid: process.pid,
     host: hostname(),
     token: lock.token,

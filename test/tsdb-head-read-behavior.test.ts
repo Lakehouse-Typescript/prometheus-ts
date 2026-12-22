@@ -5,7 +5,6 @@ import { HeadSampleStore } from '../src/tsdb/head-sample-store.js';
 import {
   DatabaseHeadReadService,
 } from '../src/tsdb/database/services/head-read.js';
-import { DuplicateSampleError } from '../src/tsdb/database/options.js';
 import type { DatabaseHeadReadContext } from '../src/tsdb/database/runtime.js';
 import type {
   CompactionSampleKey,
@@ -89,7 +88,7 @@ test('merges indexed block labels and reports missing indexes', () => {
   ])]).toEqual([series.labels]);
 });
 
-test('merges ordered samples and detects conflicting duplicates', () => {
+test('merges ordered samples and keeps the first duplicate', () => {
   const { service } = fixture();
   const selected = new Map();
   const labels = sample('m', 1).labels;
@@ -102,8 +101,9 @@ test('merges ordered samples and detects conflicting duplicates', () => {
   ]);
   service.appendQuerySamples(selected, labels, [sample('m', 2, 99)],
     { start: 1, end: 10 });
-  expect(() => service.finishQuerySeries(selected))
-    .toThrow(DuplicateSampleError);
+  expect(service.finishQuerySeries(selected)[0]?.samples).toEqual([
+    sample('m', 2), sample('m', 7),
+  ]);
 });
 
 test('groups persisted samples and checks conflicting block records', async () => {
@@ -132,8 +132,11 @@ test('groups persisted samples and checks conflicting block records', async () =
   service.recordPersistedSample(persisted, sample('m', 110), store, 'two');
   expect([...persisted.values()][0]?.blockUlids)
     .toEqual(new Set(['one', 'two']));
-  expect(() => service.recordPersistedSample(persisted, sample('m', 110, 99),
-    store, 'three')).toThrow(DuplicateSampleError);
+  service.recordPersistedSample(persisted, sample('m', 110, 99), store,
+    'three');
+  expect([...persisted.values()][0]).toEqual({
+    sample: sample('m', 110), blockUlids: new Set(['one', 'two', 'three']),
+  });
 });
 
 test('yields while grouping and indexing large persisted heads', async () => {

@@ -256,7 +256,7 @@ function transformMetadataEntries(
 }
 
 function metadataForOutgoingSamples(
-  samples: readonly Sample[],
+  samples: readonly Readonly<{ labels: readonly Label[] }>[],
   metadataCatalog: readonly MetricMetadata[] | ReadonlyMap<string, readonly MetricMetadata[]>,
 ): readonly MetricMetadata[] {
   const metadataByFamily = isMetadataCatalogMap(metadataCatalog) ? metadataCatalog : metadataIndex(metadataCatalog);
@@ -293,9 +293,14 @@ export function transformAppend(
   const transformMetadata = (entries: readonly MetricMetadata[]) =>
     transformMetadataEntries(entries, originalToOutgoingNames, externalLabels, config);
   const metadata = config.sendMetadata ? transformMetadata(append.metadata) : Object.freeze([]);
-  const statelessV2 = config.protobufMessage === 'io.prometheus.write.v2.Request' && config.mode !== 'none';
-  const metadataForTypes = statelessV2
-    ? transformMetadata(metadataForOutgoingSamples(append.samples, metadataCatalog))
+  const metadataForTypes =
+    config.protobufMessage === 'io.prometheus.write.v2.Request'
+    ? transformMetadata(metadataForOutgoingSamples([
+        ...append.samples,
+        ...append.exemplars.map(({ seriesLabels }) => ({
+          labels: seriesLabels,
+        })),
+      ], metadataCatalog))
     : metadata;
   return Object.freeze({
     samples: Object.freeze(samples),

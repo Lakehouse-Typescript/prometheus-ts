@@ -1,4 +1,5 @@
 import type { DatabaseQueryPreparationContext } from '../runtime.js';
+import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
 import { compareLabelSets, type LabelMatcher } from '../../../model/labels.js';
 import { lowerBound } from '../options.js';
 import type { Sample } from '../../../model/sample.js';
@@ -176,7 +177,11 @@ export class DatabaseQueryPreparationService {
   ): Promise<void> {
     const { context } = state;
     if (state.preparedByFingerprint.size > 0) {
-      context.onPreparedSeries?.(state.preparedByFingerprint.size);
+      let bytes = 0;
+      for (const series of state.preparedByFingerprint.values()) {
+        bytes += estimateLabelSetBytes(series.labels);
+      }
+      context.onPreparedSeries?.(state.preparedByFingerprint.size, bytes);
     }
     if (!context.onSamplePrepared && !context.onPreparedSampleUnits) {
       return;

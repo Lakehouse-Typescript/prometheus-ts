@@ -55,14 +55,15 @@ describe('scrape target construction', () => {
     expect(lists.droppedTargets[0]).not.toHaveProperty('error');
     expect(lists.droppedTargets[1]?.error).toContain('unsupported scheme');
 
-    const invalidPath = parsePrometheusConfig({
+    const relativePath = parsePrometheusConfig({
       scrape_configs: [{
         job_name: 'path',
         static_configs: [{ targets: ['api:9090'] }],
         relabel_configs: [{ source_labels: ['__address__'], target_label: '__metrics_path__', replacement: 'metrics' }],
       }],
     });
-    expect(createTargetLists(invalidPath).droppedTargets[0]?.error).toContain('invalid metrics path');
+    const pathTarget = createTargetList(relativePath)[0];
+    expect(pathTarget && targetUrl(pathTarget).pathname).toBe('/metrics');
 
     const invalidBoolean = parsePrometheusConfig({
       scrape_configs: [{

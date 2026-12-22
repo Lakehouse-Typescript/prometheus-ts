@@ -2891,6 +2891,15 @@ describe('OTLP delta to cumulative conversion', () => {
 });
 
 describe('OTLP protobuf decoding and receiving', () => {
+  test('accepts instrumentation scope dropped attribute counts', () => {
+    const payload = Buffer.from([
+      0x0a, 0x0b, 0x12, 0x09, 0x0a, 0x07,
+      0x0a, 0x03, 0x73, 0x64, 0x6b, 0x20, 0x01,
+    ]);
+    const decoded = decodeOtlpMetricsRequestProtobuf(payload);
+    expect(decoded.resourceMetrics[0]?.scopeMetrics[0]?.scope.name).toBe('sdk');
+  });
+
   test('decodes a protobuf gauge with resource attributes and datapoint labels', () => {
     const wireVarint = (value: bigint): Buffer => {
       const bytes: number[] = [];

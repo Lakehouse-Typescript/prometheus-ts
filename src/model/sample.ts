@@ -71,7 +71,6 @@ export function samplesEqual(left: Sample, right: Sample): boolean {
   const a = left.histogram;
   const b = right.histogram;
   if (a.schema !== b.schema || !Object.is(a.zeroThreshold, b.zeroThreshold)
-    || a.counterResetHint !== b.counterResetHint
     || !Object.is(a.count, b.count) || !Object.is(a.sum, b.sum) || !Object.is(a.zeroCount, b.zeroCount)
     || !equalItems(a.positiveSpans, b.positiveSpans, (x, y) => x.offset === y.offset && x.length === y.length)
     || !equalItems(a.negativeSpans, b.negativeSpans, (x, y) => x.offset === y.offset && x.length === y.length)

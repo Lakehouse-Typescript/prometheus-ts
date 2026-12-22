@@ -1,6 +1,7 @@
 import type { ConsulSdConfig } from '../config/index.js';
 import { HttpClient } from '../util/http-client.js';
 import type { FileTargetGroup } from './file.js';
+import { log } from '../util/logger.js';
 
 const requestTimeoutMs = 30_000;
 const maximumConcurrentServiceRequests = 8;
@@ -225,12 +226,23 @@ export async function readConsulTargetGroups(
       : config.services;
     const result: FileTargetGroup[] = [];
     let nextIndex = 0;
+    let failures = 0;
+    let firstError: unknown;
     const worker = async (): Promise<void> => {
       while (!signal.aborted) {
         const serviceName = services[nextIndex];
         if (serviceName === undefined) {return;}
         nextIndex += 1;
-        result.push(...await readHealthService(httpClient, serviceName, config, signal));
+        try {
+          result.push(...await readHealthService(httpClient, serviceName,
+            config, signal));
+        } catch (error) {
+          if (signal.aborted) {throw error;}
+          failures += 1;
+          firstError ??= error;
+          log('warn', `Consul discovery failed for ${serviceName}: ` +
+            String(error));
+        }
       }
     };
     const outcomes = await Promise.allSettled(Array.from(
@@ -240,6 +252,7 @@ export async function readConsulTargetGroups(
     const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
     if (failure) {throw failure.reason;}
     if (signal.aborted) {return Object.freeze([]);}
+    if (failures === services.length && failures > 0) {throw firstError;}
     return Object.freeze(result);
   } finally {
     if (ownedClient) {await httpClient.close();}

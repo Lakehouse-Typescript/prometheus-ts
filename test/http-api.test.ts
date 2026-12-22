@@ -5648,7 +5648,7 @@ describe('Prometheus HTTP API', () => {
     expect((await timeout.json()).errorType).toBe('timeout');
 
     for (const [error, status, type] of [
-      [new PromQLQuerySampleLimitError(), 400, 'bad_data'],
+      [new PromQLQuerySampleLimitError(), 422, 'execution'],
       [new PromQLQueryResourceLimitError(10), 503, 'resource_limit'],
       [new PromQLQueryExecutionError(new Error('invalid expression')),
         422, 'execution'],

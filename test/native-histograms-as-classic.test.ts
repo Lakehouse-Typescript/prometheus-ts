@@ -153,7 +153,9 @@ describe('native histogram projection into classic selectors', () => {
     const buckets = queryable.selectInstant(selector('latency_bucket'), 1_000, 5_000);
     expect(buckets).toHaveLength(3);
     expect(buckets.find((sample) => sample.labels.some(({ name, value }) => name === 'le' && value === '0.5'))?.value).toBe(2);
-    expect(buckets.find((sample) => sample.labels.some(({ name, value }) => name === 'le' && value === '1'))?.value).toBe(7);
+    expect(buckets.find((sample) => sample.labels.some(
+      ({ name, value }) => name === 'le' && value === '1.0',
+    ))?.value).toBe(7);
     expect(buckets.find((sample) => sample.labels.some(({ name, value }) => name === 'le' && value === '+Inf'))?.value).toBe(7);
     expect(context.onSeriesRead).toHaveBeenCalled();
     expect(context.onSampleRead).toHaveBeenCalled();
@@ -184,8 +186,14 @@ describe('native histogram projection into classic selectors', () => {
     const buckets = queryable.selectInstant(selector('latency_bucket'), 3_000, 5_000);
 
     expect(buckets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ labels: expect.arrayContaining([{ name: 'le', value: '-0.0000001' }]), value: 2 }),
-      expect.objectContaining({ labels: expect.arrayContaining([{ name: 'le', value: '1000000000000000000000' }]), value: 7 }),
+      expect.objectContaining({
+        labels: expect.arrayContaining([{ name: 'le', value: '-1e-07' }]),
+        value: 2,
+      }),
+      expect.objectContaining({
+        labels: expect.arrayContaining([{ name: 'le', value: '1e+21' }]),
+        value: 7,
+      }),
       expect.objectContaining({ labels: expect.arrayContaining([{ name: 'le', value: '+Inf' }]), value: 7 }),
     ]));
   });
@@ -197,7 +205,7 @@ describe('native histogram projection into classic selectors', () => {
     const buckets = queryable.selectInstant(selector('latency_bucket'), 4_000, 5_000);
 
     expect(new Set(buckets.map((sample) => sample.labels.find(({ name }) => name === 'le')?.value)))
-      .toEqual(new Set(['-0', '-Inf', '+Inf']));
+      .toEqual(new Set(['-0.0', '-Inf', '+Inf']));
   });
 
   test('respects bucket matchers, non-convertible selectors, stale samples, and classic priority', () => {
@@ -242,7 +250,9 @@ describe('native histogram projection into classic selectors', () => {
       { timestamp: 1_000, value: 2 },
       { timestamp: 2_000, startTimestamp: 1_500, stale: true, value: Number.NaN },
     ]);
-    expect(series.find((item) => item.labels.some(({ name, value }) => name === 'le' && value === '1'))?.samples.at(-1))
+    expect(series.find((item) => item.labels.some(
+      ({ name, value }) => name === 'le' && value === '1.0',
+    ))?.samples.at(-1))
       .toMatchObject({ timestamp: 3_000, stale: true });
     expect(context.onSeriesRead).toHaveBeenCalled();
     expect(context.onSampleRead).toHaveBeenCalled();

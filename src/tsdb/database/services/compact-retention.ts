@@ -5,6 +5,7 @@ import { sortCooperatively } from '../../../util/sort.js';
 import { isBlockAlignedToBase, blockHasRewriteWindow, type CompactionSampleKey } from '../compaction-helpers.js';
 import type { BlockCompactionState } from '../compaction-state.js';
 import { directoryByteSize } from '../options.js';
+import { retentionCutoff } from '../retention-cutoff.js';
 
 export class DatabaseCompactRetentionService {
   constructor(private readonly runtime: DatabaseCompactRetentionContext) {}
@@ -28,8 +29,8 @@ export class DatabaseCompactRetentionService {
   }
 
   retentionCutoffFor(newestBlockTime: number): number | undefined {
-    if (this.runtime.state.retentionDurationMs === 0 || newestBlockTime === Number.MIN_SAFE_INTEGER) {return undefined;}
-    return Math.max(Number.MIN_SAFE_INTEGER, newestBlockTime - this.runtime.state.retentionDurationMs);
+    return retentionCutoff(newestBlockTime,
+      this.runtime.state.retentionDurationMs);
   }
 
   isTimeRetainedBlock(

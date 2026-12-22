@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parsePrometheusYaml as parseYaml } from '../util/prometheus-yaml.js';
 import { parseRelabelConfigs } from '../relabeling/index.js';
 import { resolveFilePatterns } from '../util/glob.js';
 import { type PrometheusConfigOptions } from './config-discovery-types.js';

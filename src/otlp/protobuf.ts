@@ -410,11 +410,18 @@ function parseMetric(bytes: Buffer): OtlpMetric {
 
 function parseScope(bytes: Buffer): OtlpScope {
   const fields = parseFields(bytes, 'OTLP InstrumentationScope');
+  const fourthField = first(fields, 4);
+  if (fourthField?.wireType === 0) {
+    uint32Field(
+      fields, 4, 'OTLP InstrumentationScope dropped_attributes_count',
+    );
+  }
   return Object.freeze({
     name: stringField(fields, 1, 'OTLP InstrumentationScope name'),
     version: stringField(fields, 2, 'OTLP InstrumentationScope version'),
     attributes: parseAttributes(fieldBytes(fields, 3, 'OTLP InstrumentationScope attributes'), 'OTLP InstrumentationScope attribute'),
-    schemaUrl: stringField(fields, 4, 'OTLP InstrumentationScope schema_url'),
+    schemaUrl: fourthField?.wireType === 2
+      ? stringField(fields, 4, 'OTLP InstrumentationScope schema_url') : '',
   });
 }
 

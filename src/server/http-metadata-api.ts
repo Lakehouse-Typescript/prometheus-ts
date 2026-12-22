@@ -466,6 +466,7 @@ async function serializeRule(
           state: rule.state ?? 'unknown',
           annotations: rule.annotations ?? {},
           duration: (rule.forMs ?? 0) / 1_000,
+          keepFiringFor: (rule.keepFiringForMs ?? 0) / 1_000,
         }
       : {}),
   };

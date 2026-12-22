@@ -44,13 +44,15 @@ test('discards obsolete asynchronous updates while resolving alerts',
     await notifier.stop();
   });
 
-test('sends complete alert payloads across serialization chunks', async () => {
-  let receive!: (value: unknown) => void;
-  const received = new Promise<unknown>((resolve) => { receive = resolve; });
+test('sends complete alert payloads in bounded requests', async () => {
+  const payloads: Array<Array<{ labels: { instance: string } }>> = [];
+  let receive!: () => void;
+  const received = new Promise<void>((resolve) => { receive = resolve; });
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) {chunks.push(Buffer.from(chunk));}
-    receive(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
+    payloads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    if (payloads.flat().length === 1_100) {receive();}
     response.end();
   });
   servers.push(server);
@@ -65,16 +67,17 @@ test('sends complete alert payloads across serialization chunks', async () => {
   try {
     await notifier.updateAsync(alerts, 1_700_000_001_000);
     await notifier.start();
-    const payload = await received as Array<{ labels: { instance: string } }>;
-    expect(payload).toHaveLength(1_100);
-    expect(payload[1_099]?.labels.instance).toBe('1099');
+    await received;
+    expect(payloads.map((payload) => payload.length)).toEqual([256, 256, 256,
+      256, 76]);
+    expect(payloads.flat()[1_099]?.labels.instance).toBe('1099');
   } finally {
     await notifier.stop();
   }
 });
 
 test.each(['active', 'resolved'] as const)(
-  'discards a superseded %s delivery snapshot', async (kind) => {
+  'finishes a superseded %s delivery snapshot', async (kind) => {
     const notifier = new AlertmanagerNotifier([]);
     const request = vi.fn(async () => new Response(null, { status: 200 }));
     const endpoint = {
@@ -98,12 +101,13 @@ test.each(['active', 'resolved'] as const)(
       const sending = internal.sendCurrentAlerts(new AbortController().signal);
       notifier.update([alert(9_999)], 1_700_000_003_000);
       await sending;
-      expect(request).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(5);
       await internal.sendCurrentAlerts(AbortSignal.abort());
-      expect(request).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(5);
       await internal.sendCurrentAlerts(new AbortController().signal);
-      expect(request).toHaveBeenCalledOnce();
-      expect(notifier.getMetrics().sent).toBe(1);
+      const expectedRequests = kind === 'active' ? 10 : 6;
+      expect(request).toHaveBeenCalledTimes(expectedRequests);
+      expect(notifier.getMetrics().sent).toBe(expectedRequests);
     } finally {
       await notifier.stop();
     }

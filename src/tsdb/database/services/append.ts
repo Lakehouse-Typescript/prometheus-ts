@@ -19,15 +19,20 @@ import { withoutEmptyLabels } from '../../../model/labels.js';
 import {
   createStoredSample,
   isNativeHistogramSample,
+  samplesEqual,
   type Sample,
 } from '../../../model/sample.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import { compareUtf8Strings } from '../../../util/utf8.js';
 import { log } from '../../../util/logger.js';
 import { latestAllowedTimestamp } from '../future-time.js';
+import { HeadSampleStore } from '../../head-sample-store.js';
+import { headSampleStoreIndexes } from '../bounded-set.js';
+import { compactionSampleKey } from '../compaction-helpers.js';
 import {
   zeroSampleAtStart,
   FutureSampleError,
+  DuplicateSampleError,
   withoutStartTimestamp,
   type DatabaseAppendEvent,
   type DatabaseAppendListener,
@@ -177,8 +182,11 @@ export class DatabaseAppendService {
           }
           return true;
         });
-        const accepted = await this.runtime.headInsert.validateBatchInto(
+        const unpersisted = await this.excludePersistedSamples(
           validated.samples,
+        );
+        const accepted = await this.runtime.headInsert.validateBatchInto(
+          unpersisted,
           validation,
         );
         this.runtime.headInsert.advanceBatchValidation(
@@ -229,13 +237,17 @@ export class DatabaseAppendService {
         complete();
         continue;
       }
-      // Listeners may append to this database. Release the write queue while
-      // their promises settle, keeping each caller's result tied to its event.
+      // Release the write queue so listeners can append to this database.
       void this.notifyAppendListeners(
         entry.accepted.samples,
         entry.exemplars,
         entry.metadata,
-      ).then(complete, (error: unknown) => entry.request.reject(error));
+      ).then(complete, (error: unknown) => {
+        log('warn', `TSDB append listener failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`);
+        complete();
+      });
     }
   }
 
@@ -265,6 +277,38 @@ export class DatabaseAppendService {
       exemplars: validatedExemplars,
       metadata: validatedMetadata,
     };
+  }
+
+  private async excludePersistedSamples(
+    samples: { sample: Sample; bestEffort: boolean }[],
+  ): Promise<{ sample: Sample; bestEffort: boolean }[]> {
+    const { blocks } = this.runtime.state;
+    if (blocks.length === 0 || samples.length === 0) {return samples;}
+    let minTime = Number.MAX_SAFE_INTEGER;
+    let maxTime = Number.MIN_SAFE_INTEGER;
+    for (const block of blocks) {
+      minTime = Math.min(minTime, block.meta.minTime);
+      maxTime = Math.max(maxTime, block.meta.maxTime);
+    }
+    const store = new HeadSampleStore();
+    for (const { sample } of samples) {
+      if (sample.timestamp >= minTime && sample.timestamp < maxTime) {
+        store.append(sample);
+      }
+    }
+    if (store.length === 0) {return samples;}
+    const persisted = await this.runtime.headRead.findPersistedHeadSamples(
+      headSampleStoreIndexes(store.length), store,
+    );
+    return samples.filter(({ sample, bestEffort }) => {
+      const previous = persisted.get(compactionSampleKey(sample,
+        store))?.sample;
+      if (!previous) {return true;}
+      if (!bestEffort && !samplesEqual(previous, sample)) {
+        throw new DuplicateSampleError(sample);
+      }
+      return false;
+    });
   }
 
   async validateAppendSamples(

@@ -120,7 +120,7 @@
     "lint:code": "oxlint . --disable-nested-config",
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
-    "prepack": "npm run build",
+    "prepack": "npm run clean && npm run build",
     "pretest": "node scripts/install-provider-test-dependencies.mjs",
     "test": "vitest run",
     "test:promql-upstream": "tsx benchmarks/promql/run-upstream.ts",
@@ -143,6 +143,7 @@
     "@promptctl/go-template-js": "^0.14.0",
     "bcryptjs": "^3.0.3",
     "fast-xml-parser": "^5.12.1",
+    "fs-ext-extra-prebuilt": ">=2.2.17",
     "re2js": "^2.10.0",
     "undici": "^8.14.1",
     "yaml": "^2.9.1"

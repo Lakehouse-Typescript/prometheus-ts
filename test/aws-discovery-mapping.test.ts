@@ -711,6 +711,13 @@ describe('AWS discovery response mapping', () => {
             ARN: 'arn:aws:elasticache:us-east-1:1:cachecluster:cache-node', CacheClusterId: 'cache-node', CacheClusterStatus: 'available',
             Engine: 'memcached', EngineVersion: '1.6', CacheNodeType: 'cache.t3.small', AtRestEncryptionEnabled: true,
             AuthTokenEnabled: false, AutoMinorVersionUpgrade: true, NumCacheNodes: 1, SnapshotRetentionLimit: 3,
+            SecurityGroups: [{ SecurityGroupId: 'sg-2', Status: 'active' }],
+            PendingModifiedValues: { CacheNodeType: 'cache.t3.medium' },
+            LogDeliveryConfigurations: [{
+              LogType: 'slow-log', DestinationDetails: {
+                CloudWatchLogsDetails: { LogGroup: '/cache/slow' },
+              },
+            }],
             Tags: [], CacheNodes: [
               { CacheNodeId: '0001', CacheNodeStatus: 'available', CustomerAvailabilityZone: 'us-east-1a', Endpoint: { Address: '2001:db8::10', Port: 11211 } },
               { CacheNodeId: '0002' },
@@ -726,6 +733,8 @@ describe('AWS discovery response mapping', () => {
     });
 
     const groups = await discovery.read(signal());
+    const serverlessPrefix = '__meta_elasticache_serverless_cache_';
+    const clusterPrefix = '__meta_elasticache_cache_cluster_';
 
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
@@ -734,6 +743,8 @@ describe('AWS discovery response mapping', () => {
         __meta_elasticache_deployment_option: 'serverless', __meta_elasticache_serverless_cache_name: 'cache-one',
         __meta_elasticache_serverless_cache_cache_usage_limit_data_storage_maximum: '5',
         __meta_elasticache_serverless_cache_cache_usage_limit_data_storagemaximum: '5',
+        [serverlessPrefix + 'cache_usage_limit_ecpu_per_secondmaximum']:
+          '20',
         __meta_elasticache_serverless_cache_tag_team_name: 'platform',
       },
     });
@@ -741,6 +752,11 @@ describe('AWS discovery response mapping', () => {
       targets: ['[2001:db8::10]:11211'],
       labels: {
         __meta_elasticache_deployment_option: 'node', __meta_elasticache_cache_cluster_cache_cluster_id: 'cache-node',
+        __meta_elasticache_cache_cluster_security_group_membership_id_0: 'sg-2',
+        [clusterPrefix + 'pending_modified_values_cache_node_type']:
+          'cache.t3.medium',
+        [clusterPrefix + 'log_delivery_configuration_log_group_0']:
+          '/cache/slow',
         __meta_elasticache_cache_cluster_tag_team_name: 'data',
       },
     });

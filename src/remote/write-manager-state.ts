@@ -77,15 +77,12 @@ export abstract class RemoteWriteQueueState {
     protected readonly enableTypeAndUnitLabels = false,
   ) {}
 
-  protected usesStatelessV2(): boolean {
-    return (
-      this.config.protobufMessage === 'io.prometheus.write.v2.Request' &&
-      this.config.mode !== 'none'
-    );
+  protected usesV2Metadata(): boolean {
+    return this.config.protobufMessage === 'io.prometheus.write.v2.Request';
   }
 
   protected rememberMetadata(entries: readonly MetricMetadata[]): void {
-    if (!this.usesStatelessV2()) {
+    if (!this.usesV2Metadata()) {
       return;
     }
     for (const entry of entries) {

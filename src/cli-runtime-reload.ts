@@ -56,7 +56,9 @@ async function performReload(runtime: CliRuntimeContext): Promise<void> {
 async function prepareReloadCandidate(runtime: CliRuntimeContext): Promise<ReloadCandidate> {
   const { options, configPath, database, storagePath } = runtime;
   const config = await loadPrometheusConfig(options.configFile, runtime.configOptions);
-  const ruleFiles = options.agent ? [] : await resolveRuleFiles(dirname(configPath), config.ruleFiles);
+  const ruleFiles = options.agent ? [] : await resolveRuleFiles(
+    dirname(configPath), config.ruleFiles, { allowMissing: true },
+  );
   const ruleGroups = options.agent ? [] : await loadRuleGroups(ruleFiles, config.evaluationIntervalMs, {
     allowUnquotedUTF8Names: options.enableUnquotedUTF8Names,
     enableExperimentalFunctions: options.enableExperimentalFunctions,

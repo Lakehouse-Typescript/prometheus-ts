@@ -6,7 +6,8 @@ import {
   type RuleGroupStatus, type RuleStatus,
 } from './manager-types.js';
 import { RuleManagerState } from './manager-state.js';
-import { asRecord, ruleGroupKey, ruleName } from './manager-utils.js';
+import { asRecord, mergeRecord, ruleGroupKey,
+  ruleName } from './manager-utils.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { compareUtf8Strings } from '../util/utf8.js';
 import { sortCooperatively } from '../util/sort.js';
@@ -92,8 +93,10 @@ export abstract class RuleManagerStatus extends RuleManagerState {
     const alertsByGroup: RuleAlertIndex = new Map();
     let processed = 0;
     for (const alert of this.alerts.values()) {
-      const byRule = alertsByGroup.get(alert.group) ?? new Map<string, RuleAlertIndexEntry>();
-      const ruleAlerts = byRule.get(alert.name) ?? { alerts: [], hasFiring: false, hasPending: false };
+      const byRule = alertsByGroup.get(alert.group) ?? new Map<number,
+        RuleAlertIndexEntry>();
+      const ruleAlerts = byRule.get(alert.ruleIndex) ?? { alerts: [],
+        hasFiring: false, hasPending: false };
       ruleAlerts.hasFiring ||= alert.state === 'firing';
       ruleAlerts.hasPending ||= alert.state === 'pending';
       if (includeAlerts) {
@@ -105,7 +108,7 @@ export abstract class RuleManagerStatus extends RuleManagerState {
           value: alert.value,
         });
       }
-      byRule.set(alert.name, ruleAlerts);
+      byRule.set(alert.ruleIndex, ruleAlerts);
       alertsByGroup.set(alert.group, byRule);
       processed += 1;
       if (processed % 4_096 === 0) {
@@ -119,24 +122,27 @@ export abstract class RuleManagerStatus extends RuleManagerState {
       checkCancelled();
       const state = this.groupStates.get(ruleGroupKey(group))!;
       const rules: RuleStatus[] = [];
-      for (const rule of group.rules) {
+      for (const [ruleIndex, rule] of group.rules.entries()) {
         const name = ruleName(rule);
-        const indexedAlerts = alertsByGroup.get(ruleGroupKey(group))?.get(name);
+        const indexedAlerts = alertsByGroup.get(ruleGroupKey(group))
+          ?.get(ruleIndex);
         const alerts = indexedAlerts?.alerts ?? [];
-        const lastEvaluation = state.ruleLastEvaluation.get(name);
+        const lastEvaluation = state.ruleLastEvaluation.get(ruleIndex);
         rules.push({
           name,
           type: rule.kind,
-          health: state.ruleHealth.get(name) ?? 'unknown',
+          health: state.ruleHealth.get(ruleIndex) ?? 'unknown',
           query: rule.expression,
-          labels: rule.labels,
+          labels: mergeRecord(group.labels, rule.labels),
           lastEvaluation,
-          evaluationDurationSeconds: state.ruleEvaluationDurationSeconds.get(name) ?? 0,
-          lastError: state.ruleLastError.get(name),
+          evaluationDurationSeconds:
+            state.ruleEvaluationDurationSeconds.get(ruleIndex) ?? 0,
+          lastError: state.ruleLastError.get(ruleIndex),
           ...(rule.kind === 'alerting' ? {
             state: alertStatusState(lastEvaluation, indexedAlerts),
             annotations: rule.annotations,
             forMs: rule.forMs,
+            keepFiringForMs: rule.keepFiringForMs,
             alerts,
           } : { alerts: [] }),
         });
@@ -171,8 +177,10 @@ export abstract class RuleManagerStatus extends RuleManagerState {
   private indexRuleAlerts(includeAlerts = true): RuleAlertIndex {
     const alertsByGroup: RuleAlertIndex = new Map();
     for (const alert of this.alerts.values()) {
-      const byRule = alertsByGroup.get(alert.group) ?? new Map<string, RuleAlertIndexEntry>();
-      const ruleAlerts = byRule.get(alert.name) ?? { alerts: [], hasFiring: false, hasPending: false };
+      const byRule = alertsByGroup.get(alert.group) ?? new Map<number,
+        RuleAlertIndexEntry>();
+      const ruleAlerts = byRule.get(alert.ruleIndex) ?? { alerts: [],
+        hasFiring: false, hasPending: false };
       ruleAlerts.hasFiring ||= alert.state === 'firing';
       ruleAlerts.hasPending ||= alert.state === 'pending';
       if (includeAlerts) {
@@ -184,7 +192,7 @@ export abstract class RuleManagerStatus extends RuleManagerState {
           value: alert.value,
         });
       }
-      byRule.set(alert.name, ruleAlerts);
+      byRule.set(alert.ruleIndex, ruleAlerts);
       alertsByGroup.set(alert.group, byRule);
     }
     return alertsByGroup;
@@ -192,27 +200,31 @@ export abstract class RuleManagerStatus extends RuleManagerState {
 
   private groupStatus(
     group: RuleGroup,
-    alertsByGroup: ReadonlyMap<string, ReadonlyMap<string, RuleAlertIndexEntry>>,
+    alertsByGroup: ReadonlyMap<string, ReadonlyMap<number,
+      RuleAlertIndexEntry>>,
   ): RuleGroupStatus {
     const state = this.groupStates.get(ruleGroupKey(group))!;
-    const rules = group.rules.map((rule): RuleStatus => {
+    const rules = group.rules.map((rule, ruleIndex): RuleStatus => {
       const name = ruleName(rule);
-      const indexedAlerts = alertsByGroup.get(ruleGroupKey(group))?.get(name);
+      const indexedAlerts = alertsByGroup.get(ruleGroupKey(group))
+        ?.get(ruleIndex);
       const alerts = indexedAlerts?.alerts ?? [];
-      const lastEvaluation = state.ruleLastEvaluation.get(name);
+      const lastEvaluation = state.ruleLastEvaluation.get(ruleIndex);
       return {
         name,
         type: rule.kind,
-        health: state.ruleHealth.get(name) ?? 'unknown',
+        health: state.ruleHealth.get(ruleIndex) ?? 'unknown',
         query: rule.expression,
-        labels: rule.labels,
+        labels: mergeRecord(group.labels, rule.labels),
         lastEvaluation,
-        evaluationDurationSeconds: state.ruleEvaluationDurationSeconds.get(name) ?? 0,
-        lastError: state.ruleLastError.get(name),
+        evaluationDurationSeconds:
+          state.ruleEvaluationDurationSeconds.get(ruleIndex) ?? 0,
+        lastError: state.ruleLastError.get(ruleIndex),
         ...(rule.kind === 'alerting' ? {
           state: alertStatusState(lastEvaluation, indexedAlerts),
           annotations: rule.annotations,
           forMs: rule.forMs,
+          keepFiringForMs: rule.keepFiringForMs,
           alerts,
         } : { alerts: [] }),
       };

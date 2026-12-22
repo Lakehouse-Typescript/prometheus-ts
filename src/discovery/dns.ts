@@ -3,6 +3,7 @@ import { Resolver } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { DnsSdConfig, DnsSdType } from '../config/index.js';
 import type { FileTargetGroup } from './file.js';
+import { log } from '../util/logger.js';
 
 type DnsRecord = Readonly<{
   target: string;
@@ -159,11 +160,25 @@ export async function resolveDnsTargetGroups(
   try {
     const search = await searchDomains();
     if (signal.aborted) {throw signal.reason;}
-    const results = await Promise.all(config.names.map(async (name) => {
+    const results = await Promise.allSettled(config.names.map(async (name) => {
       const records = await recordsForName(resolver, config, name, search.domains, search.ndots);
       return createGroups(config, records);
     }));
-    return Object.freeze(results.flat());
+    if (signal.aborted) {throw signal.reason;}
+    const groups: FileTargetGroup[] = [];
+    let failures = 0;
+    let firstError: unknown;
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') {groups.push(...result.value);}
+      else {
+        failures += 1;
+        firstError ??= result.reason;
+        log('warn', `DNS discovery failed for ${config.names[index]}: ` +
+          String(result.reason));
+      }
+    }
+    if (failures === results.length && failures > 0) {throw firstError;}
+    return Object.freeze(groups);
   } finally {
     signal.removeEventListener('abort', cancel);
   }

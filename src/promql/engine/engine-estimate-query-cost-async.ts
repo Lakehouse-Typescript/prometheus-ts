@@ -82,6 +82,7 @@ async estimateQueryCostAsync(
         resolved.timeoutReason,
         lookbackDeltaMs,
         options.signal,
+        options.onAnnotation,
       );
       releasePreparedSamples = prepared.releasePreparedSamples;
       const checkTimeout = this.createTimeoutCheck(prepared.remainingTimeoutMs, resolved.timeoutReason, options.signal);

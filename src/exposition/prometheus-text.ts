@@ -113,7 +113,9 @@ function readEscapedString(line: string, offset: number): { value: string; next:
       const escaped = line[index + 1];
       if (escaped === 'n') {value += '\n';}
       else if (escaped === '"' || escaped === '\\') {value += escaped;}
-      else {throw new Error(`Unsupported escape sequence \\${escaped ?? ''}`);}
+      else if (escaped === undefined || escaped === '\n') {
+        throw new Error('Unsupported escape sequence');
+      } else {value += '\\' + escaped;}
       index += 2;
       continue;
     }
@@ -170,9 +172,10 @@ function readLabels(line: string, offset: number): { labels: Label[]; metricName
 }
 
 function parseValue(value: string): number {
-  if (value === 'NaN') {return Number.NaN;}
-  if (value === '+Inf' || value === 'Inf') {return Infinity;}
-  if (value === '-Inf') {return -Infinity;}
+  if (/^nan$/iu.test(value)) {return Number.NaN;}
+  if (/^[+-]?inf(?:inity)?$/iu.test(value)) {
+    return value.startsWith('-') ? -Infinity : Infinity;
+  }
   if (!/^[+-]?(?:(?:\d+\.?\d*)|(?:\.\d+))(?:[eE][+-]?\d+)?$/u.test(value)) {
     throw new Error(`Invalid sample value ${JSON.stringify(value)}`);
   }
@@ -207,8 +210,8 @@ function parseExemplar(
   let index = skipWhitespace(line, offset);
   if (line[index] !== '{') {throw new Error('Expected exemplar labels after the sample value');}
   const parsedLabels = readLabels(line, index);
-  if (parsedLabels.metricName !== undefined || parsedLabels.labels.length === 0) {
-    throw new Error('Exemplar labels must contain at least one label and no metric name');
+  if (parsedLabels.metricName !== undefined) {
+    throw new Error('Exemplar labels must not contain a metric name');
   }
   index = skipWhitespace(line, parsedLabels.next);
   const valueStart = index;

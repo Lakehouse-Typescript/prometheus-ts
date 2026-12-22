@@ -64,6 +64,7 @@ function createInstantExecutionContext(
       subqueryEvaluations: 0,
       subquerySamples: 0,
       resultSamples: 0,
+      intermediateSampleLimit: runtime.state.maxSamplesPerQuery,
     },
   };
   return { context, tracker };
@@ -552,6 +553,7 @@ export class PromQLQueryExecutionService {
         resolved.timeoutReason,
         lookbackDeltaMs,
         options.signal,
+        options.onAnnotation,
       );
       releasePreparedSamples = prepared.releasePreparedSamples;
       queryPreparationTime = Math.max(

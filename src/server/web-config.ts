@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import {
   createSecureContext,
   getCiphers,
@@ -7,7 +7,7 @@ import {
   type TlsOptions,
 } from 'node:tls';
 import { getRounds } from 'bcryptjs';
-import { parse as parseYaml } from 'yaml';
+import { parsePrometheusYaml as parseYaml } from '../util/prometheus-yaml.js';
 import { parseDuration } from '../util/duration.js';
 import type {
   ClientAuthType,
@@ -599,12 +599,21 @@ async function loadSnapshot(
     const source = await readFile(path, 'utf8');
     parsed = parseConfig(parseYaml(source));
   }
-  const tlsOptions = await buildTlsOptions(parsed.config, parsed.tlsSource);
-  const watchedFiles = parsed.tlsSource
+  const tlsSource = parsed.tlsSource && Object.freeze({
+    ...parsed.tlsSource,
+    ...Object.fromEntries(['cert_file', 'key_file', 'client_ca_file']
+      .flatMap((key) => {
+        const file = parsed.tlsSource?.[key];
+        return typeof file === 'string' && path
+          ? [[key, resolve(dirname(path), file)]] : [];
+      })),
+  });
+  const tlsOptions = await buildTlsOptions(parsed.config, tlsSource);
+  const watchedFiles = tlsSource
     ? [
-        parsed.tlsSource.cert_file,
-        parsed.tlsSource.key_file,
-        parsed.tlsSource.client_ca_file,
+        tlsSource.cert_file,
+        tlsSource.key_file,
+        tlsSource.client_ca_file,
       ]
         .filter((file): file is string => typeof file === 'string')
         .map((file) => resolve(file))
@@ -743,5 +752,6 @@ export {
   authorizeBasicCredentials,
   clientCertificateAllowed,
   hasCachedBasicAuthorization,
+  hasPendingBasicAuthorization,
 } from './web-config-auth.js';
 export type { WebBasicAuthCredentials } from './web-config-auth.js';

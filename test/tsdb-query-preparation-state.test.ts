@@ -39,7 +39,7 @@ test('merges, sorts and deduplicates large prepared series', async () => {
   expect(context.checkTimeout).toHaveBeenCalled();
 });
 
-test('rejects conflicting duplicate samples during normalization', async () => {
+test('keeps the first conflicting duplicate during normalization', async () => {
   const { service, state } = setup();
   await service.mergePreparedBlockSeries(state, {
     labels, samples: [sample(1)],
@@ -47,8 +47,9 @@ test('rejects conflicting duplicate samples during normalization', async () => {
   await service.mergePreparedBlockSeries(state, {
     labels, samples: [sample(1, 42)],
   });
-  await expect(service.normalizePreparedSeries(state))
-    .rejects.toThrow('Different sample already exists');
+  await service.normalizePreparedSeries(state);
+  expect([...state.preparedByFingerprint.values()][0]?.samples)
+    .toEqual([sample(1)]);
 });
 
 test('batches reservations and applies deletion ranges', () => {

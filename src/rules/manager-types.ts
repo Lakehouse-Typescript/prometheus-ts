@@ -55,6 +55,7 @@ export type RuleStatus = Readonly<{
   state?: 'unknown' | 'inactive' | 'pending' | 'firing';
   annotations?: Readonly<Record<string, string>>;
   forMs?: number;
+  keepFiringForMs?: number;
   alerts: readonly RuleAlertStatus[];
 }>;
 
@@ -76,7 +77,7 @@ export type RuleAlertIndexEntry = {
   hasPending: boolean;
 };
 
-export type RuleAlertIndex = Map<string, Map<string, RuleAlertIndexEntry>>;
+export type RuleAlertIndex = Map<string, Map<number, RuleAlertIndexEntry>>;
 
 export function alertStatusState(
   lastEvaluation: number | undefined,
@@ -98,6 +99,7 @@ export type MutableAlert = {
   key: string;
   /** The owning group's ruleGroupKey (file and name). */
   group: string;
+  ruleIndex: number;
   name: string;
   state: 'pending' | 'firing';
   labels: Readonly<Record<string, string>>;
@@ -116,10 +118,10 @@ export type MutableGroupStatus = {
   lastEvaluation: number | undefined;
   evaluationDurationSeconds: number | undefined;
   lastError: string | undefined;
-  ruleHealth: Map<string, 'unknown' | 'ok' | 'err'>;
-  ruleLastEvaluation: Map<string, number>;
-  ruleEvaluationDurationSeconds: Map<string, number>;
-  ruleLastError: Map<string, string>;
+  ruleHealth: Map<number, 'unknown' | 'ok' | 'err'>;
+  ruleLastEvaluation: Map<number, number>;
+  ruleEvaluationDurationSeconds: Map<number, number>;
+  ruleLastError: Map<number, string>;
 };
 
 export type RuleEvaluationOutcome =

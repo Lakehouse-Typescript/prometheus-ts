@@ -18,23 +18,20 @@ test('keeps later appends and durable data after failures', async () => {
   let db: TimeSeriesDatabase | undefined;
   try {
     db = await TimeSeriesDatabase.open({ directory });
-    const listenerFailure = new Error('listener unavailable');
     const observed: number[] = [];
     const unsubscribe = db.onAppend(async ({ samples }) => {
       const timestamp = samples[0]?.timestamp;
       if (timestamp !== undefined) {observed.push(timestamp);}
-      if (timestamp === 1_003) {throw listenerFailure;}
+      if (timestamp === 1_003) {throw new Error('listener unavailable');}
     });
     const writes = Array.from({ length: 130 }, (_, index) =>
       db!.append([sample(1_000 + index, index)]));
     writes.splice(2, 0, db.append([sample(1_001, -1)]));
     const outcomes = await Promise.allSettled(writes);
     expect(outcomes[2]).toMatchObject({ status: 'rejected' });
-    expect(outcomes[4]).toEqual({
-      status: 'rejected', reason: listenerFailure,
-    });
+    expect(outcomes[4]).toMatchObject({ status: 'fulfilled' });
     expect(outcomes.filter(({ status }) => status === 'fulfilled'))
-      .toHaveLength(129);
+      .toHaveLength(130);
     expect(observed).toHaveLength(130);
     unsubscribe();
     await db.append([sample(1_130, 130)]);

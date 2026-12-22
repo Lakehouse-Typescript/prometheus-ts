@@ -243,7 +243,7 @@ export function retryAfterMs(header: string | undefined): number | undefined {
   }
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.ceil(seconds * 1_000);
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(seconds * 1_000));
   }
   const date = Date.parse(header);
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
@@ -257,14 +257,21 @@ export function waitForRetry(
     return Promise.resolve();
   }
   return new Promise<void>((resolve) => {
+    const deadline = performance.now() + milliseconds;
+    let timer: ReturnType<typeof setTimeout>;
     const finish = (): void => {
       clearTimeout(timer);
       signal.removeEventListener('abort', finish);
       resolve();
     };
-    const timer = setTimeout(finish, milliseconds);
-    timer.unref();
+    const schedule = (): void => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {finish(); return;}
+      timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+      timer.unref();
+    };
     signal.addEventListener('abort', finish, { once: true });
+    schedule();
   });
 }
 
@@ -367,21 +374,23 @@ export function responseResult(
         ['x-prometheus-remote-write-samples-written', queued.samples],
         ['x-prometheus-remote-write-histograms-written', queued.histograms],
       ] as const;
+      let droppedSamples = 0;
       for (const [header, count] of expected) {
         const value = response.headers[header] ?? '0';
-        if (!/^\d+$/u.test(value) || Number(value) !== count) {
+        if (!/^\d+$/u.test(value) || Number(value) > count) {
           return {
             success: false,
             permanent: false,
             error: new Error(
               'Remote write v2 response header ' +
                 `${header}` +
-                ' did not confirm all ' +
+                ' is invalid for ' +
                 `${count}` +
                 ' written',
             ),
           };
         }
+        droppedSamples += count - Number(value);
       }
       const writtenExemplarsText =
         response.headers['x-prometheus-remote-write-exemplars-written'] ?? '0';
@@ -400,6 +409,7 @@ export function responseResult(
       return {
         success: true,
         permanent: false,
+        droppedSamples,
         droppedExemplars: queued.exemplars - Number(writtenExemplarsText),
       };
     }

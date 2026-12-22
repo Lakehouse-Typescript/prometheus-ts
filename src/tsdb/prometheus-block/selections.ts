@@ -1,7 +1,8 @@
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { compareLabelSets, matchesLabels, type LabelMatcher } from '../../model/labels.js';
+import { compareLabelSets, matchesLabels, type Label,
+  type LabelMatcher } from '../../model/labels.js';
 import {
   isNativeHistogramSample, type Sample, type TimeSeries,
 } from '../../model/sample.js';
@@ -125,7 +126,7 @@ function addSelectedRanges(
 ): void | Promise<void> {
   if (ranges.length === 0) {return;}
   if (!context.selectedSeriesByRef.has(series.seriesRef)) {
-    context.onSeriesSelected?.();
+    context.onSeriesSelected?.(series.labels);
     if (context.lastSelectedSeriesRef !== undefined && series.seriesRef < context.lastSelectedSeriesRef) {
       context.selectedSeriesAreOrdered = false;
     }
@@ -294,7 +295,7 @@ export async function readPrometheusBlockSelections(
   checkTimeout?: () => void,
   onSamplePrepared?: (sample: Sample) => void,
   onSamplePreparedUnits?: (units: number) => void,
-  onSeriesSelected?: () => void,
+  onSeriesSelected?: (labels: readonly Label[]) => void,
 ): Promise<readonly TimeSeries[]> {
   let processedWorkUnits = 0;
   const shouldYield = (): boolean => {

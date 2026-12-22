@@ -3,8 +3,10 @@ import { getLabel, normalizeLabels, type Label } from '../model/labels.js';
 import type { AlertmanagerConfig, AlertmanagerHttpConfig } from '../config/index.js';
 
 import { applyRelabelConfigs } from '../relabeling/index.js';
+import type { RelabelConfig } from '../relabeling/index.js';
 
 import type { DiscoveredGroup } from '../scrape/targets.js';
+import { log } from '../util/logger.js';
 
 
 
@@ -12,6 +14,7 @@ export type AlertmanagerTarget = Readonly<{
   url: string;
   timeoutMs: number;
   httpConfig?: AlertmanagerHttpConfig;
+  alertRelabelConfigs?: readonly RelabelConfig[];
 }>;
 
 function alertsPath(pathPrefix: string): string {
@@ -57,6 +60,40 @@ function endpointUrl(
   return url.toString();
 }
 
+function resolveTargetUrl(
+  address: string,
+  config: AlertmanagerConfig,
+  labels: Readonly<Record<string, string>>,
+  filePath: string | undefined,
+  discovered: boolean,
+): string | undefined {
+  try {
+    const relabeled = applyRelabelConfigs(
+      createTargetLabels(address, config, labels, filePath),
+      config.relabelConfigs,
+    );
+    if (!relabeled) {return undefined;}
+    const targetAddress = getLabel(relabeled, '__address__');
+    if (!targetAddress) {
+      throw new TypeError('Alertmanager relabeling removed __address__');
+    }
+    const scheme = getLabel(relabeled, '__scheme__') ?? config.scheme;
+    const path = getLabel(relabeled, '__alerts_path__')
+      ?? alertsPath(config.pathPrefix);
+    const url = endpointUrl(targetAddress, scheme, path);
+    if (config.httpConfig?.tlsConfig && !url.startsWith('https:')) {
+      throw new TypeError(
+        'Alertmanager http_config.tls_config requires an https target',
+      );
+    }
+    return url;
+  } catch (error) {
+    if (!discovered) {throw error;}
+    log('warn', 'Ignoring an invalid discovered Alertmanager target');
+    return undefined;
+  }
+}
+
 export function createTargets(
   configs: readonly AlertmanagerConfig[],
   discoveredGroups: readonly (readonly DiscoveredGroup[])[],
@@ -64,33 +101,36 @@ export function createTargets(
   const targets = new Map<string, AlertmanagerTarget>();
   for (const [configIndex, config] of configs.entries()) {
     const groups = [
-      ...config.staticConfigs.map((group) => ({ group, filePath: undefined })),
-      ...(discoveredGroups[configIndex] ?? []).map(({ group, filePath }) => ({ group, filePath })),
+      ...config.staticConfigs.map((group) => ({
+        group, filePath: undefined, discovered: false,
+      })),
+      ...(discoveredGroups[configIndex] ?? []).map(({ group, filePath }) => ({
+        group, filePath, discovered: true,
+      })),
     ];
-    for (const { group, filePath } of groups) {
+    for (const { group, filePath, discovered } of groups) {
       for (const address of group.targets) {
-        const relabeled = applyRelabelConfigs(
-          createTargetLabels(address, config, group.labels, filePath),
-          config.relabelConfigs,
+        const url = resolveTargetUrl(
+          address, config, group.labels, filePath, discovered,
         );
-        if (!relabeled) {continue;}
-        const targetAddress = getLabel(relabeled, '__address__');
-        if (!targetAddress) {throw new TypeError('Alertmanager relabeling removed __address__');}
-        const scheme = getLabel(relabeled, '__scheme__') ?? config.scheme;
-        const path = getLabel(relabeled, '__alerts_path__') ?? alertsPath(config.pathPrefix);
-        const url = endpointUrl(targetAddress, scheme, path);
-        if (config.httpConfig?.tlsConfig && !url.startsWith('https:')) {
-          throw new TypeError('Alertmanager http_config.tls_config requires an https target');
-        }
+        if (!url) {continue;}
         const existing = targets.get(url);
         if (existing && JSON.stringify(existing.httpConfig ?? {}) !== JSON.stringify(config.httpConfig ?? {})) {
           throw new TypeError(`Alertmanager target ${JSON.stringify(url)} has conflicting http_config settings`);
+        }
+        if (existing && JSON.stringify(existing.alertRelabelConfigs ?? [])
+          !== JSON.stringify(config.alertRelabelConfigs ?? [])) {
+          throw new TypeError(
+            'Alertmanager target has conflicting alert relabeling',
+          );
         }
         if (!existing || config.timeoutMs < existing.timeoutMs) {
           targets.set(url, {
             url,
             timeoutMs: config.timeoutMs,
             ...(config.httpConfig === undefined ? {} : { httpConfig: config.httpConfig }),
+            ...(config.alertRelabelConfigs?.length
+              ? { alertRelabelConfigs: config.alertRelabelConfigs } : {}),
           });
         }
       }

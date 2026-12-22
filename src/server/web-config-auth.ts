@@ -14,6 +14,7 @@ const authCache = new Map<
   string,
   Readonly<{ authorized: boolean; expiresAt: number }>
 >();
+const pendingAuth = new Map<string, Promise<boolean>>();
 let bcryptQueue: Promise<void> = Promise.resolve();
 
 function basicAuthCacheKey(
@@ -36,6 +37,15 @@ export function hasCachedBasicAuthorization(
     basicAuthCacheKey(credentials, users[credentials.username]!),
   );
   return cached?.authorized === true && cached.expiresAt > Date.now();
+}
+
+export function hasPendingBasicAuthorization(
+  credentials: WebBasicAuthCredentials | undefined,
+  users: Readonly<Record<string, string>>,
+): boolean {
+  return credentials !== undefined && Object.hasOwn(users, credentials.username)
+    && pendingAuth.has(basicAuthCacheKey(credentials,
+      users[credentials.username]!));
 }
 
 async function compareBcrypt(password: string, hash: string): Promise<boolean> {
@@ -74,22 +84,28 @@ export async function authorizeBasicCredentials(
   if (cached) {
     authCache.delete(cacheKey);
   }
-  const matches = await compareBcrypt(credentials.password, hash).catch(
-    () => false,
-  );
-  const authorized =
-    matches &&
-    !truncates(credentials.password) &&
-    Object.hasOwn(users, credentials.username);
-  authCache.set(
-    cacheKey,
-    Object.freeze({ authorized, expiresAt: now + 30_000 }),
-  );
-  while (authCache.size > 2_048) {
-    const oldest = authCache.keys().next().value;
-    authCache.delete(oldest!);
+  const pending = pendingAuth.get(cacheKey);
+  if (pending) {return pending;}
+  const check = (async (): Promise<boolean> => {
+    const matches = await compareBcrypt(credentials.password, hash).catch(
+      () => false,
+    );
+    const authorized = matches && !truncates(credentials.password)
+      && Object.hasOwn(users, credentials.username);
+    authCache.set(cacheKey, Object.freeze({ authorized,
+      expiresAt: Date.now() + 30_000 }));
+    while (authCache.size > 2_048) {
+      const oldest = authCache.keys().next().value;
+      authCache.delete(oldest!);
+    }
+    return authorized;
+  })();
+  pendingAuth.set(cacheKey, check);
+  try {
+    return await check;
+  } finally {
+    pendingAuth.delete(cacheKey);
   }
-  return authorized;
 }
 
 export function clientCertificateAllowed(

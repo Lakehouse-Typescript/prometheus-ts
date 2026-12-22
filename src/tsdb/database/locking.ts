@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { type StorageLock } from './early.js';
+import { flockSync } from 'fs-ext-extra-prebuilt';
 
 export async function syncDirectory(path: string): Promise<void> {
   const directory = await open(path, 'r');
@@ -42,6 +43,7 @@ export function processIsRunning(pid: number): boolean {
 }
 
 type StorageLockOwner = {
+  version?: unknown;
   pid?: unknown;
   host?: unknown;
   processIdentity?: unknown;
@@ -180,6 +182,7 @@ async function recoverDeadStorageLock(
   path: string,
   staleToken: string,
   processIdentity: string | undefined,
+  osLockProvesOwnerStopped = false,
 ): Promise<void> {
   const recoveryPath = `${path}.recovery`;
   const recoveryToken = randomUUID();
@@ -245,7 +248,8 @@ async function recoverDeadStorageLock(
     const currentOwner = await readStorageLockOwner(path);
     if (
       currentOwner?.token === staleToken &&
-      (await isDeadLocalLockOwner(currentOwner, processIdentity))
+      ((osLockProvesOwnerStopped && currentOwner.version === 3) ||
+        (await isDeadLocalLockOwner(currentOwner, processIdentity)))
     ) {
       await rm(path, { force: true });
       await syncDirectory(directory);
@@ -264,7 +268,13 @@ async function storageLockOwnerMessage(
   path: string,
   owner: StorageLockOwner | undefined,
   processIdentity: string | undefined,
+  hasOsLock: boolean,
 ): Promise<string | undefined> {
+  if (hasOsLock && owner?.version === 3 && typeof owner.token === 'string') {
+    await recoverDeadStorageLock(directory, path, owner.token, processIdentity,
+      true);
+    return undefined;
+  }
   if (
     !owner ||
     !Number.isSafeInteger(owner.pid) ||
@@ -355,6 +365,7 @@ async function handleStorageLockContention(
     path,
     owner,
     processIdentity,
+    true,
   );
   if (ownerMessage === undefined) {
     return;
@@ -366,7 +377,7 @@ async function handleStorageLockContention(
   );
 }
 
-export async function acquireStorageLock(
+async function acquireStorageMarker(
   directory: string,
 ): Promise<StorageLock> {
   const path = join(directory, 'LOCK');
@@ -391,7 +402,7 @@ export async function acquireStorageLock(
   try {
     await handle.writeFile(
       JSON.stringify({
-        version: 2,
+        version: 3,
         pid: process.pid,
         host: hostname(),
         ...(processIdentity === undefined ? {} : { processIdentity }),
@@ -449,6 +460,56 @@ export async function acquireStorageLock(
           throw error;
         }
       }
+      released = true;
+    },
+  });
+}
+
+export async function acquireStorageLock(
+  directory: string,
+): Promise<StorageLock> {
+  const handle = await open(join(directory, 'LOCK.os'), 'a+', 0o600);
+  try {
+    flockSync(handle.fd, 'exnb');
+  } catch (error) {
+    await handle.close();
+    throw new Error(
+      `TSDB directory ${JSON.stringify(directory)} is locked ` +
+        'or cannot be locked',
+      { cause: error },
+    );
+  }
+  let prometheusHandle: Awaited<ReturnType<typeof open>> | undefined;
+  if (process.platform === 'linux') {
+    try {
+      // Prometheus uses this file for its directory lock on Linux.
+      prometheusHandle = await open(join(directory, 'lock'), 'a+', 0o600);
+      flockSync(prometheusHandle.fd, 'exnb');
+    } catch (error) {
+      await prometheusHandle?.close();
+      await handle.close();
+      throw new Error('TSDB directory is locked by another process', {
+        cause: error,
+      });
+    }
+  }
+  let marker: StorageLock;
+  try {
+    marker = await acquireStorageMarker(directory);
+  } catch (error) {
+    await prometheusHandle?.close();
+    await handle.close();
+    throw error;
+  }
+  let released = false;
+  return Object.freeze({
+    path: marker.path,
+    token: marker.token,
+    release: async () => {
+      if (released) {return;}
+      await marker.release();
+      await prometheusHandle?.close();
+      await handle.close();
       released = true;
     },
   });

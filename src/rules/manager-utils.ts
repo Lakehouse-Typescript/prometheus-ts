@@ -1,4 +1,5 @@
-import { normalizeLabels, getLabel, type Label } from '../model/labels.js';
+import { labelsFingerprint, normalizeLabels, getLabel,
+  type Label } from '../model/labels.js';
 import { createNativeHistogramSample } from '../model/histogram.js';
 import {
   createSample,
@@ -95,18 +96,22 @@ export function ruleGroupKey(group: Pick<RuleGroup, 'file' | 'name'>): string {
   return group.file + '\u0000' + group.name;
 }
 
-export function recordingRuleKey(
-  groupKey: string,
-  rule: RecordingRule,
-): string {
+export function ruleIdentity(rule: Rule): string {
   const labels = Object.entries(rule.labels).sort(([left], [right]) =>
     compareUtf8Strings(left, right),
   );
-  return groupKey + '\u0000' + JSON.stringify([rule.record, labels]);
+  return JSON.stringify([rule.kind, ruleName(rule), labels]);
 }
 
-export function alertingRuleKey(groupKey: string, alert: string): string {
-  return groupKey + '\u0000' + alert;
+export function ruleKey(groupKey: string, index: number): string {
+  return groupKey + '\u0000' + index;
+}
+
+export function alertKey(
+  groupKey: string, index: number, labels: Readonly<Record<string, string>>,
+): string {
+  return ruleKey(groupKey, index) + '\u0000' +
+    labelsFingerprint(normalizeLabels(asRecord(labels)));
 }
 
 function applyLabels(

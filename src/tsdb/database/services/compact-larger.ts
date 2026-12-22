@@ -1,4 +1,5 @@
 import type { DatabaseCompactLargerContext } from '../runtime.js';
+import { retentionCutoff } from '../retention-cutoff.js';
 import { open } from 'node:fs/promises';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -85,14 +86,10 @@ export class DatabaseCompactLargerService {
       safeFrontier: Number.isSafeInteger(safeFrontierValue)
         ? safeFrontierValue
         : Number.MIN_SAFE_INTEGER,
-      retentionCutoff:
-        this.runtime.state.retentionDurationMs === 0
-          ? undefined
-          : Math.max(
-              Number.MIN_SAFE_INTEGER,
-              this.runtime.state.latestTimestamp -
-                this.runtime.state.retentionDurationMs,
-            ),
+      retentionCutoff: retentionCutoff(
+        this.runtime.state.latestTimestamp,
+          this.runtime.state.retentionDurationMs,
+      ),
       blocksToPromote: [...this.runtime.state.blocks],
       createdBlocks: [],
       replacedBlockUlids: new Set(),

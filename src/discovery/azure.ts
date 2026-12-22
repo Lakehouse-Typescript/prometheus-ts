@@ -236,6 +236,8 @@ export class AzureDiscovery {
   private runtimePromise: Promise<AzureRuntime> | undefined;
   private readonly httpClient: HttpClient;
   private readonly networkInterfaceCache = new Map<string, Promise<JsonRecord>>();
+  private readonly networkInterfaceExpiry = new WeakMap<Promise<JsonRecord>,
+    number>();
   private lastPowerStates = new Map<string, string>();
 
   constructor(private readonly config: AzureSdConfig, baseDirectory = process.cwd()) {
@@ -418,11 +420,13 @@ export class AzureDiscovery {
   private async networkInterface(id: string, signal: AbortSignal): Promise<JsonRecord> {
     const key = id.toLowerCase();
     const existing = this.networkInterfaceCache.get(key);
-    if (existing !== undefined) {
+    if (existing !== undefined &&
+      (this.networkInterfaceExpiry.get(existing) ?? 0) > Date.now()) {
       this.networkInterfaceCache.delete(key);
       this.networkInterfaceCache.set(key, existing);
       return existing;
     }
+    if (existing !== undefined) {this.networkInterfaceCache.delete(key);}
     const { environment } = await this.runtime();
     const url = new URL(id, environment.endpoint);
     if (url.origin !== new URL(environment.endpoint).origin || !url.pathname.startsWith('/subscriptions/')) {
@@ -434,6 +438,9 @@ export class AzureDiscovery {
       if (this.networkInterfaceCache.get(key) === request) {this.networkInterfaceCache.delete(key);}
       throw error;
     });
+    this.networkInterfaceExpiry.set(
+      request, Date.now() + (this.config.refreshIntervalMs ?? 60_000),
+    );
     this.networkInterfaceCache.set(key, request);
     while (this.networkInterfaceCache.size > maximumNetworkInterfaceCacheSize) {
       const oldest = this.networkInterfaceCache.keys().next().value as string | undefined;

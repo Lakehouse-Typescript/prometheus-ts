@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { parse as parseYaml } from 'yaml';
+import { parsePrometheusYaml as parseYaml } from '../util/prometheus-yaml.js';
 
 export type FileTargetGroup = Readonly<{
   targets: readonly string[];
@@ -30,8 +30,11 @@ export function parseTargetGroups(
         }
       }
     }
-    if (!Array.isArray(record.targets)) {throw new TypeError(`${groupContext}.targets must be a sequence`);}
-    const targets = record.targets.map((target, targetIndex) => {
+    const rawTargets = record.targets ?? [];
+    if (!Array.isArray(rawTargets)) {
+      throw new TypeError(`${groupContext}.targets must be a sequence`);
+    }
+    const targets = rawTargets.map((target, targetIndex) => {
       if (typeof target !== 'string' || target.length === 0) {
         throw new TypeError(`${groupContext}.targets[${targetIndex}] must be a non-empty string`);
       }

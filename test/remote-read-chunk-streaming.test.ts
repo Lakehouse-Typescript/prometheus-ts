@@ -28,7 +28,7 @@ function fixture(labelCount: number, sampleCount = 65) {
 
 test('streams complete frames with the same bytes as synchronous reads',
   async () => {
-    const { database, query, samples } = fixture(1_025);
+    const { database, query } = fixture(1_025);
     const queries = new Array<typeof query>(2);
     queries[1] = query;
     const expected = encodeRemoteReadChunkFrames(database, queries, {});
@@ -36,20 +36,27 @@ test('streams complete frames with the same bytes as synchronous reads',
     for await (const frame of iterateRemoteReadChunkFramesAsync(
       database, queries, {},
     )) {frames.push(frame);}
-    expect(frames).toHaveLength(Math.ceil(samples.length / 32));
+    expect(frames).toHaveLength(1);
     expect(frames).toEqual(expected);
   });
 
 test('checks cancellation after yielding a complete frame', async () => {
-  const { database, query } = fixture(0);
+    const { database, query } = fixture(0);
   const controller = new AbortController();
   const failure = new Error('request cancelled');
   const frames = iterateRemoteReadChunkFramesAsync(
-    database, [query], {}, controller.signal,
+    database, [query, query], {}, controller.signal,
   );
   expect((await frames.next()).done).toBe(false);
   controller.abort(failure);
   await expect(frames.next()).rejects.toBe(failure);
+});
+
+test('splits large series near the frame byte target', () => {
+  const { database, query } = fixture(0, 60_000);
+  const frames = encodeRemoteReadChunkFrames(database, [query], {});
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames.every((frame) => frame.length < 1_050_000)).toBe(true);
 });
 
 test('checks timeouts while splitting large sample sets into chunks', async () => {

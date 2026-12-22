@@ -121,6 +121,8 @@ export type PromQLQueryBudget = {
   subquerySamples: number;
   resultSamples: number;
   labelCharacters?: number;
+  transformedSamples?: number;
+  intermediateSampleLimit?: number;
 };
 
 export type CachedAggregateLabel = Readonly<{

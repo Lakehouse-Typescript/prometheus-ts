@@ -138,6 +138,7 @@ async function loadInitialRuleGroups(
   const ruleFiles = await resolveRuleFiles(
     dirname(configPath),
     config.ruleFiles,
+    { allowMissing: true },
   );
   return loadRuleGroups(ruleFiles, config.evaluationIntervalMs, {
     allowUnquotedUTF8Names: options.enableUnquotedUTF8Names,

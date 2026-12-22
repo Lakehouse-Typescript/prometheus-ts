@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parsePrometheusYaml as parseYaml } from '../util/prometheus-yaml.js';
 import { parsePromQL } from '../promql/parser.js';
 import {
   validatePromQLExpression, type PromQLAstOptions,
@@ -150,13 +150,17 @@ function preservesRecordingSchema(expression: Expression): boolean {
   }
 }
 
-export async function resolveRuleFiles(baseDirectory: string, patterns: readonly string[]): Promise<readonly string[]> {
+export async function resolveRuleFiles(
+  baseDirectory: string,
+  patterns: readonly string[],
+  options: Readonly<{ allowMissing?: boolean }> = {},
+): Promise<readonly string[]> {
   const files = new Set<string>();
   for (const pattern of patterns) {
     const matches = await resolveFilePatterns(baseDirectory, [pattern]);
     const isPattern = ['*', '?', '[', '{'].some((character) =>
       pattern.includes(character));
-    if (matches.length === 0 && !isPattern) {
+    if (matches.length === 0 && !isPattern && !options.allowMissing) {
       throw new TypeError(
         `Rule file ${JSON.stringify(pattern)} does not exist`,
       );

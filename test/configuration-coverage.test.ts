@@ -296,9 +296,9 @@ describe('Prometheus configuration schema', () => {
       },
       {
         input: {
-          scrape_configs: [{ job_name: 'bad', metrics_path: 'metrics' }],
+          scrape_configs: [{ job_name: 'bad', metrics_path: [] }],
         },
-        message: 'metrics_path must start with',
+        message: 'metrics_path must be a non-empty string',
       },
       {
         input: {
@@ -327,8 +327,9 @@ describe('Prometheus configuration schema', () => {
         message: 'must be a finite non-negative number',
       },
       {
-        input: { scrape_configs: [{ job_name: 'bad', static_configs: [{}] }] },
-        message: 'targets must be a non-empty sequence',
+        input: { scrape_configs: [{ job_name: 'bad',
+          static_configs: [{ targets: 1 }] }] },
+        message: 'targets must be a sequence',
       },
       {
         input: {
@@ -2353,7 +2354,7 @@ describe('Prometheus configuration schema', () => {
 
   test('rejects invalid service-discovery values at each provider boundary', () => {
     const invalidProviders: readonly (readonly [string, unknown])[] = [
-      ['static_configs', [{ targets: [] }]],
+      ['static_configs', [{ targets: 'invalid' }]],
       ['file_sd_configs', [{ files: ['targets.txt'] }]],
       ['dns_sd_configs', [{ names: ['localhost'], type: 'TXT', port: 80 }]],
       ['http_sd_configs', [{ url: 'file:///targets.json' }]],

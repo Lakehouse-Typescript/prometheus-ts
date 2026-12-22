@@ -21,6 +21,7 @@ import {
   type CompactionCandidateSeries,
 } from '../early.js';
 import type { BlockCompactionState } from '../compaction-state.js';
+import { retentionCutoff } from '../retention-cutoff.js';
 
 export class DatabaseCompactWriteService {
   constructor(private readonly runtime: DatabaseCompactWriteContext) {}
@@ -29,13 +30,15 @@ export class DatabaseCompactWriteService {
       (latest, block) => Math.max(latest, block.meta.maxTime),
       Number.MIN_SAFE_INTEGER,
     );
-    for (const minTime of state.candidates.keys()) {
+    for (const minTime of new Set([
+      ...state.candidates.keys(), ...state.windowsToRewrite,
+    ])) {
       const range = blockTimeRange(minTime, this.runtime.state.blockDurationMs)!;
       projectedNewestBlockTime = Math.max(projectedNewestBlockTime, range.maxTime);
     }
-    state.retentionCutoff = this.runtime.state.retentionDurationMs === 0 || projectedNewestBlockTime === Number.MIN_SAFE_INTEGER
-      ? undefined
-      : Math.max(Number.MIN_SAFE_INTEGER, projectedNewestBlockTime - this.runtime.state.retentionDurationMs);
+    state.retentionCutoff = retentionCutoff(
+      projectedNewestBlockTime, this.runtime.state.retentionDurationMs,
+    );
     state.replacedBlockUlids = new Set(state.existingBlocks
       .filter((block) => !state.blockedBlockUlids.has(block.meta.ulid)
         && (!isBlockAlignedToBase(block, this.runtime.state.blockDurationMs)
@@ -44,12 +47,17 @@ export class DatabaseCompactWriteService {
     state.existingBlockMetadataByUlid = new Map(state.existingBlocks.map((block) => [block.meta.ulid, block.meta]));
   }
 
-  async writeCompactionCandidateBlocks(state: BlockCompactionState): Promise<void> {
-    for (const [minTime, seriesByKey] of state.candidates) {
+  async writeCompactionCandidateBlocks(
+    state: BlockCompactionState, windows?: readonly number[],
+  ): Promise<void> {
+    const selected = windows ?? [...state.candidates.keys()];
+    for (const minTime of selected) {
+      const seriesByKey = state.candidates.get(minTime);
+      if (!seriesByKey) {continue;}
       const parents = this.collectCandidateParents(state, seriesByKey);
       if (parents.length > 0) {state.compactionParentsByMinTime.set(minTime, Object.freeze(parents));}
     }
-    const candidateWindowMinTimes = [...state.candidates.keys()];
+    const candidateWindowMinTimes = [...selected];
     await sortCooperatively(candidateWindowMinTimes, (left, right) => left - right);
     const pendingOutputUlidsByMinTime = new Map<number, string>();
     const pendingOutputUlids: string[] = [];

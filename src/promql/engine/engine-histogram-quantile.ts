@@ -10,7 +10,10 @@ import {
   type FloatSample,
 } from '../../model/sample.js';
 import { replacePrometheusRegex } from '../../util/prometheus-regex.js';
-import { PromQLQueryExecutionError } from '../../error-definitions.js';
+import {
+  PromQLQueryExecutionError,
+  PromQLQuerySampleLimitError,
+} from '../../error-definitions.js';
 import {
   type LabelTransformationCache,
   type PromQLQueryContext,
@@ -49,6 +52,18 @@ const sharedLabelTransformations = new WeakMap<
 const maxSharedLabelTransformationsPerLabelSet = 8;
 const maxTransformedLabelCharacters = 1_048_576;
 const maxQueryLabelCharacters = 33_554_432;
+
+function reserveLabelTransformations(
+  count: number, context?: PromQLQueryContext,
+): void {
+  if (!context) {return;}
+  context.checkTimeout(true);
+  const total = (context.budget.transformedSamples ?? 0) + count;
+  if (total > (context.budget.intermediateSampleLimit ?? 50_000_000)) {
+    throw new PromQLQuerySampleLimitError();
+  }
+  context.budget.transformedSamples = total;
+}
 
 function reserveTransformedLabel(
   length: number, context?: PromQLQueryContext,
@@ -278,6 +293,7 @@ export class PromQLHistogramQuantileService {
     context?: PromQLQueryContext,
   ): PromQLVector {
     const input = asVector(args[0]!, 'label_replace');
+    reserveLabelTransformations(input.samples.length, context);
     const destination = asString(args[1]!, 'label_replace');
     validateLabelName(destination);
     const replacement = asString(args[2]!, 'label_replace');
@@ -293,7 +309,8 @@ export class PromQLHistogramQuantileService {
       pattern,
     ]);
     return vector(
-      input.samples.map((sample) => {
+      input.samples.map((sample, index) => {
+        if (index > 0 && index % 64 === 0) {context?.checkTimeout(true);}
         const labels = transformedLabels(cache, sample.labels, cacheKey, () => {
           const sourceValue = getLabel(sample.labels, source) ?? '';
           const replaced = copiesWholeSource
@@ -330,6 +347,7 @@ export class PromQLHistogramQuantileService {
     context?: PromQLQueryContext,
   ): PromQLVector {
     const input = asVector(args[0]!, 'label_join');
+    reserveLabelTransformations(input.samples.length, context);
     const destination = asString(args[1]!, 'label_join');
     validateLabelName(destination);
     const separator = asString(args[2]!, 'label_join');
@@ -344,7 +362,8 @@ export class PromQLHistogramQuantileService {
       context,
     );
     return vector(
-      input.samples.map((sample) => {
+      input.samples.map((sample, index) => {
+        if (index > 0 && index % 64 === 0) {context?.checkTimeout(true);}
         const labels = transformLabels(sample.labels);
         const result = vectorSampleWithLabels(sample, labels);
         return withDropMetricNameMarker(

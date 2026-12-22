@@ -148,9 +148,6 @@ function validateRelabeledTarget(
     throw new TypeError(`Relabeling set an unsupported scheme for target ${JSON.stringify(originalAddress)}`);
   }
   const metricsPath = getLabel(relabeled, '__metrics_path__') ?? job.metricsPath;
-  if (!metricsPath.startsWith('/')) {
-    throw new TypeError(`Relabeling set an invalid metrics path for target ${JSON.stringify(originalAddress)}`);
-  }
   const scrapeIntervalText = getLabel(relabeled, '__scrape_interval__') ?? '';
   const scrapeTimeoutText = getLabel(relabeled, '__scrape_timeout__') ?? '';
   const scrapeIntervalMs = parseTargetDuration(scrapeIntervalText, 'interval');

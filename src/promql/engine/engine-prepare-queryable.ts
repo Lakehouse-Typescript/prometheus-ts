@@ -32,6 +32,7 @@ export class PromQLQueryPreparationService {
     timeoutReason: 'timeout' | 'max_duration',
     lookbackDeltaMs: number,
     signal?: AbortSignal,
+    onAnnotation?: PromQLQueryEvaluationOptions['onAnnotation'],
   ): Promise<
     Readonly<{
       storage: Queryable;
@@ -80,9 +81,13 @@ export class PromQLQueryPreparationService {
     const resources = new QueryPreparationResourceManager(
       this.runtime.state.queryPreparationLimiter,
       this.runtime.state.maxSamplesPerQuery,
+      Math.max(100_000, this.runtime.state.queryMaxSeries ?? 0),
     );
     let reservationTransferred = false;
-    const context = resources.createContext(controller, deadline, checkTimeout);
+    const context = resources.createContext(
+      controller, deadline, checkTimeout,
+      (message) => onAnnotation?.({ level: 'warning', message }),
+    );
     try {
       context.checkTimeout();
       const selectors = this.runtime.queryCost.collectSelectorRanges(
@@ -267,6 +272,7 @@ export class PromQLQueryPreparationService {
     const resources = new QueryPreparationResourceManager(
       this.runtime.state.queryPreparationLimiter,
       this.runtime.state.maxSamplesPerQuery,
+      this.runtime.state.queryMaxSeries || 100_000,
     );
     const storageWithEmptyInstantSelection = Object.create(
       storage,
@@ -394,6 +400,7 @@ export class PromQLQueryPreparationService {
         resolved.timeoutReason,
         lookbackDeltaMs,
         options.signal,
+        options.onAnnotation,
       );
       releasePreparedSamples = prepared.releasePreparedSamples;
       timing.queryPreparationTime = Math.max(

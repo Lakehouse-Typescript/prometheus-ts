@@ -26,6 +26,9 @@ import {
 } from './http-response.js';
 import { readRemoteReadBody } from './http-remote-read-body.js';
 import { readRemoteWriteBody } from './http-remote-write-body.js';
+import { appendRemoteWrite } from './remote-write-append.js';
+import { remoteWriteDecodeBudget } from './remote-write-budget.js';
+import { snappyBlockDecompressedLength } from '../remote/write-v1-snappy.js';
 import { log } from '../util/logger.js';
 import {
   RemoteReadHttpError,
@@ -359,6 +362,27 @@ export async function handleRemoteRead(
   }
 }
 
+function sendRemoteWriteV2Result(
+  response: ServerResponse,
+  written: Awaited<ReturnType<typeof appendRemoteWrite>>,
+): void {
+  response.writeHead(written.error ? 400 : 204, {
+    'cache-control': 'no-store',
+    'x-prometheus-remote-write-samples-written': String(written.floats),
+    'x-prometheus-remote-write-histograms-written': String(written.histograms),
+    'x-prometheus-remote-write-exemplars-written': String(written.exemplars),
+  });
+  response.end(written.error ? `${written.error.message}\n` : undefined);
+}
+
+function sendRemoteWriteV1Result(
+  response: ServerResponse,
+  written: Awaited<ReturnType<typeof appendRemoteWrite>>,
+): void {
+  sendText(response, written.error ? 400 : 200,
+    written.error ? `${written.error.message}\n` : '');
+}
+
 export async function handleRemoteWrite(
   request: IncomingMessage,
   response: ServerResponse,
@@ -387,6 +411,7 @@ export async function handleRemoteWrite(
     return;
   }
   let negotiation: RemoteWriteNegotiation | undefined;
+  let releaseDecodeBudget: (() => void) | undefined;
   try {
     const checkRequestActive = (): void => {
       if (request.aborted || response.destroyed) {
@@ -398,6 +423,17 @@ export async function handleRemoteWrite(
     };
     negotiation = validateRemoteWriteHeaders(request);
     const body = await readRemoteWriteBody(request);
+    const decodedBytes = await decodeRemoteWritePayload(async () =>
+      snappyBlockDecompressedLength(body));
+    releaseDecodeBudget = remoteWriteDecodeBudget.reserve(decodedBytes);
+    if (!releaseDecodeBudget) {
+      response.writeHead(503, {
+        'content-type': 'text/plain; charset=utf-8',
+        'retry-after': '1',
+      });
+      response.end('Remote write capacity is temporarily exhausted\n');
+      return;
+    }
     if (negotiation.protocol === 'v2') {
       const mode = negotiation.mode;
       const decoded = await decodeRemoteWritePayload(() =>
@@ -409,33 +445,25 @@ export async function handleRemoteWrite(
         ),
       );
       checkRequestActive();
-      const exemplarsWritten = await database.appendWithData(
+      const written = await appendRemoteWrite(
+        database,
         decoded.samples,
         decoded.exemplars,
         decoded.metadata,
       );
-      response.writeHead(204, {
-        'cache-control': 'no-store',
-        'x-prometheus-remote-write-samples-written': String(
-          decoded.floatSamplesWritten,
-        ),
-        'x-prometheus-remote-write-histograms-written': String(
-          decoded.histogramsWritten,
-        ),
-        'x-prometheus-remote-write-exemplars-written': String(exemplarsWritten),
-      });
-      response.end();
+      sendRemoteWriteV2Result(response, written);
     } else {
       const decoded = await decodeRemoteWritePayload(() =>
         decodeRemoteWriteV1RequestAsync(body, checkRequestActive),
       );
       checkRequestActive();
-      await database.appendWithData(
+      const written = await appendRemoteWrite(
+        database,
         [...decoded.samples, ...decoded.histograms],
         decoded.exemplars,
         decoded.metadata,
       );
-      sendText(response, 200, '');
+      sendRemoteWriteV1Result(response, written);
     }
   } catch (error) {
     if (request.aborted || response.destroyed) {
@@ -489,5 +517,7 @@ export async function handleRemoteWrite(
     }
     response.writeHead(statusCode, headers);
     response.end(message);
+  } finally {
+    releaseDecodeBudget?.();
   }
 }

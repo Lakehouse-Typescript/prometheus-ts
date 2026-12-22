@@ -15,11 +15,11 @@ import {
   type RuleManagerOptions,
 } from './manager-types.js';
 import {
-  alertingRuleKey,
-  recordingRuleKey,
+  alertKey,
+  ruleIdentity,
+  ruleKey,
   ruleGroupKey,
   staleMetric,
-  ruleName,
 } from './manager-utils.js';
 import { log } from '../util/logger.js';
 
@@ -124,7 +124,7 @@ export abstract class RuleManagerState {
         evaluationDurationSeconds: undefined,
         lastError: undefined,
         ruleHealth: new Map(
-          group.rules.map((rule) => [ruleName(rule), 'unknown']),
+          group.rules.map((_rule, index) => [index, 'unknown']),
         ),
         ruleLastEvaluation: new Map(),
         ruleEvaluationDurationSeconds: new Map(),
@@ -189,23 +189,29 @@ export abstract class RuleManagerState {
   ): Promise<void> {
     const wasRunning = this.controller !== undefined;
     await this.stop();
-    const activeRecordingRules = new Set(
-      groups.flatMap((group) =>
-        group.rules
-          .filter((rule) => rule.kind === 'recording')
-          .map((rule) => recordingRuleKey(ruleGroupKey(group), rule)),
-      ),
-    );
-    const activeRules = new Set(
-      groups.flatMap((group) =>
-        group.rules
-          .filter((rule) => rule.kind === 'alerting')
-          .map((rule) => alertingRuleKey(ruleGroupKey(group), rule.alert)),
-      ),
-    );
-    const removed = [...this.alerts].filter(
-      ([, alert]) => !activeRules.has(alertingRuleKey(alert.group, alert.name)),
-    );
+    const positions = new Map<string, Map<number, number>>();
+    const nextGroups = new Map(groups.map((group) => [ruleGroupKey(group),
+      group]));
+    for (const previous of this.groups) {
+      const groupKey = ruleGroupKey(previous);
+      const next = nextGroups.get(groupKey);
+      if (!next) {continue;}
+      const available = new Map<string, number[]>();
+      for (const [index, rule] of next.rules.entries()) {
+        const identity = ruleIdentity(rule);
+        const indexes = available.get(identity) ?? [];
+        indexes.push(index);
+        available.set(identity, indexes);
+      }
+      const matched = new Map<number, number>();
+      for (const [index, rule] of previous.rules.entries()) {
+        const nextIndex = available.get(ruleIdentity(rule))?.shift();
+        if (nextIndex !== undefined) {matched.set(index, nextIndex);}
+      }
+      positions.set(groupKey, matched);
+    }
+    const removed = [...this.alerts].filter(([, alert]) =>
+      positions.get(alert.group)?.get(alert.ruleIndex) === undefined);
     const timestamp = removed.reduce(
       (latest, [, alert]) => Math.max(latest, alert.lastActiveAt + 1),
       Date.now(),
@@ -218,10 +224,21 @@ export abstract class RuleManagerState {
       ),
       staleMetric('ALERTS_FOR_STATE', alert.labels, timestamp),
     ]);
-    const removedRecordings = [...this.recordingRuleSeries].filter(
-      ([key]) => !activeRecordingRules.has(key),
-    );
-    const staleRecordingSamples = removedRecordings.flatMap(([, recorded]) => {
+    const retainedRecordings = new Map<string, {
+      labels: Map<string, readonly Label[]>; lastEvaluation: number;
+    }>();
+    const removedRecordings = [];
+    for (const group of this.groups) {
+      const groupKey = ruleGroupKey(group);
+      for (const index of group.rules.keys()) {
+        const recorded = this.recordingRuleSeries.get(ruleKey(groupKey, index));
+        if (!recorded) {continue;}
+        const nextIndex = positions.get(groupKey)?.get(index);
+        if (nextIndex === undefined) {removedRecordings.push(recorded);}
+        else {retainedRecordings.set(ruleKey(groupKey, nextIndex), recorded);}
+      }
+    }
+    const staleRecordingSamples = removedRecordings.flatMap((recorded) => {
       const staleTimestamp = Math.max(timestamp, recorded.lastEvaluation + 1);
       return [...recorded.labels.values()].map((labels) =>
         createSample({
@@ -243,11 +260,17 @@ export abstract class RuleManagerState {
       }
       throw error;
     }
-    for (const [key] of removed) {
-      this.alerts.delete(key);
-    }
-    for (const [key] of removedRecordings) {
-      this.recordingRuleSeries.delete(key);
+    const retainedAlerts = [...this.alerts.values()].flatMap((alert) => {
+      const index = positions.get(alert.group)?.get(alert.ruleIndex);
+      if (index === undefined) {return [];}
+      const key = alertKey(alert.group, index, alert.labels);
+      return [{ ...alert, key, ruleIndex: index }];
+    });
+    this.alerts.clear();
+    for (const alert of retainedAlerts) {this.alerts.set(alert.key, alert);}
+    this.recordingRuleSeries.clear();
+    for (const [key, recorded] of retainedRecordings) {
+      this.recordingRuleSeries.set(key, recorded);
     }
 
     this.queryEngine = queryEngine;

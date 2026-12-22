@@ -10,7 +10,7 @@ export type TargetStatus = Readonly<{
   labels: readonly Label[];
   scrapeUrl: string;
   scrapeTimeoutMs: number;
-  health: 'up' | 'down';
+  health: 'up' | 'down' | 'unknown';
   lastScrape: number | undefined;
   lastScrapeDurationSeconds: number | undefined;
   lastError: string | undefined;

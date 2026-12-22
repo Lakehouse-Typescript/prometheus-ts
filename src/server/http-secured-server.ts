@@ -14,11 +14,14 @@ import type { Socket } from 'node:net';
 import { compilePrometheusRegex } from '../util/prometheus-regex.js';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { log } from '../util/logger.js';
+import { HttpBadRequestError } from './http-errors.js';
+import { parseRequestUrl } from './http-request-url.js';
 import {
   authorizeBasicCredentials,
   clientCertificateAllowed,
   defaultPrometheusWebConfig,
   hasCachedBasicAuthorization,
+  hasPendingBasicAuthorization,
   type PrometheusWebConfigSnapshot,
   type PrometheusWebServerTlsOptions,
 } from './web-config.js';
@@ -254,7 +257,7 @@ class SecuredHttpServerController {
   }
 
   private routeRequest(request: IncomingMessage): RoutePrefixResult {
-    const incomingUrl = new URL(request.url ?? '/', 'http://localhost');
+    const incomingUrl = parseRequestUrl(request.url);
     let redirect = false;
     let outside = false;
     if (this.routePrefix !== '/') {
@@ -374,7 +377,8 @@ class SecuredHttpServerController {
     const authAddress = request.socket.remoteAddress ?? 'unknown';
     const attemptKey = authAddress;
     const attempt =
-      Object.keys(users).length === 0
+      Object.keys(users).length === 0 ||
+        hasPendingBasicAuthorization(credentials, users)
         ? undefined
         : this.authenticationAttempts.begin(
             attemptKey,
@@ -452,7 +456,7 @@ class SecuredHttpServerController {
       }
       this.setResponseHeaders(response, snapshot);
       const route = this.routeRequest(request);
-      const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+      const requestUrl = parseRequestUrl(request.url);
       metricHandler = httpMetricHandler(requestUrl.pathname, route.outside);
       if (this.applyCors(request, response, requestUrl, route.outside)) {
         return;
@@ -514,11 +518,16 @@ class SecuredHttpServerController {
   private handleRequestError(
     request: IncomingMessage,
     response: ServerResponse,
-    signal: AbortSignal,
+    signal: AbortSignal | undefined,
     metricHandler: string,
     error: unknown,
   ): void {
-    if (signal.aborted || response.destroyed) {
+    if (signal?.aborted || response.destroyed) {
+      return;
+    }
+    if (error instanceof HttpBadRequestError && !response.headersSent) {
+      request.resume();
+      sendText(response, 400, 'Invalid request URL.\n');
       return;
     }
     this.logRequestError(request, metricHandler, error);
@@ -597,7 +606,7 @@ class SecuredHttpServerController {
   private requestSpanAttributes(
     request: IncomingMessage,
   ): Record<string, string | number> {
-    const urlPath = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const urlPath = parseRequestUrl(request.url).pathname;
     return {
       'http.request.method': request.method ?? 'UNKNOWN',
       'url.path': urlPath,
@@ -612,17 +621,24 @@ class SecuredHttpServerController {
   }
 
   private createListeners(): PrometheusHttpServer[] {
+    const handleRequest = (request: IncomingMessage,
+      response: ServerResponse) => {
+      void this.handleTracedRequest(request,
+        response).catch((error: unknown) => {
+        this.handleRequestError(request, response, undefined, 'unknown', error);
+      });
+    };
     const http1Listener = (
       request: IncomingMessage,
       response: ServerResponse,
     ): void => {
-      void this.handleTracedRequest(request, response);
+      handleRequest(request, response);
     };
     const http2Listener = (
       request: Http2ServerRequest,
       response: Http2ServerResponse,
     ): void => {
-      void this.handleTracedRequest(
+      handleRequest(
         request as unknown as IncomingMessage,
         response as unknown as ServerResponse,
       );

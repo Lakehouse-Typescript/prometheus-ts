@@ -87,10 +87,55 @@ function addUsageLimitLabels(
   if (usage?.ECPUPerSecond) {
     if (usage.ECPUPerSecond.Maximum !== undefined) {
       addServerlessLabel(labels, 'cache_usage_limit_ecpu_per_second_maximum', String(usage.ECPUPerSecond.Maximum));
+      addServerlessLabel(labels, 'cache_usage_limit_ecpu_per_secondmaximum',
+        String(usage.ECPUPerSecond.Maximum));
     }
     if (usage.ECPUPerSecond.Minimum !== undefined) {
       addServerlessLabel(labels, 'cache_usage_limit_ecpu_per_second_minimum', String(usage.ECPUPerSecond.Minimum));
+      addServerlessLabel(labels, 'cache_usage_limit_ecpu_per_secondminimum',
+        String(usage.ECPUPerSecond.Minimum));
     }
+  }
+}
+
+function addClusterDetails(
+  cluster: CacheCluster, add: (name: string, value: string | undefined) => void,
+): void {
+  const logs = cluster.LogDeliveryConfigurations ?? [];
+  for (const [index, entry] of logs.entries()) {
+    const prefix = 'log_delivery_configuration_';
+    const fields = {
+      destination_type: entry.DestinationType,
+      log_format: entry.LogFormat,
+      log_type: entry.LogType,
+      status: entry.Status,
+      message: entry.Message,
+      log_group: entry.DestinationDetails?.CloudWatchLogsDetails?.LogGroup,
+      delivery_stream:
+        entry.DestinationDetails?.KinesisFirehoseDetails?.DeliveryStream,
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      add(`${prefix}${name}_${index}`, value);
+    }
+  }
+  const pending = cluster.PendingModifiedValues;
+  if (pending) {
+    const fields = {
+      auth_token_status: pending.AuthTokenStatus,
+      cache_node_type: pending.CacheNodeType,
+      engine_version: pending.EngineVersion,
+      num_cache_nodes: pending.NumCacheNodes?.toString(),
+      transit_encryption_enabled: pending.TransitEncryptionEnabled?.toString(),
+      transit_encryption_mode: pending.TransitEncryptionMode,
+      cache_node_ids_to_remove: pending.CacheNodeIdsToRemove?.join(','),
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      if (value) {add(`pending_modified_values_${name}`, value);}
+    }
+  }
+  for (const [index, group] of (cluster.SecurityGroups ?? []).entries()) {
+    add(`security_group_membership_id_${index}`, group.SecurityGroupId);
+    add(`security_group_membership_status_${index}`, group.Status);
   }
 }
 
@@ -170,6 +215,7 @@ function cacheClusterTargets(cluster: CacheCluster, tags: readonly ElastiCacheTa
     ? undefined
     : String(cluster.TransitEncryptionEnabled));
   add('transit_encryption_mode', cluster.TransitEncryptionMode);
+  addClusterDetails(cluster, add);
   Object.assign(common, tagsToLabels(tags, '__meta_elasticache_cache_cluster_tag_'));
 
   return (cluster.CacheNodes ?? []).flatMap((node) => {

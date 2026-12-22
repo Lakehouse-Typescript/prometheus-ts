@@ -235,6 +235,6 @@ test('deduplicates metadata variants for stateless queues', async () => {
   const regular = await queue();
   regular.remember([first]);
   expect(regular.metrics()).toMatchObject({
-    metadataCatalogFamilies: 0, metadataCatalogEntries: 0,
+    metadataCatalogFamilies: 1, metadataCatalogEntries: 1,
   });
 });

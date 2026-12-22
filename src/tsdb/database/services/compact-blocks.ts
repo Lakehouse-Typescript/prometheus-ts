@@ -10,9 +10,14 @@ export class DatabaseCompactBlocksService {
     await this.runtime.compactPlanning.applyCompactionDeletions(state);
     await this.runtime.compactCandidates.collectHeadCompactionCandidates(state);
     await this.runtime.compactCandidates.expandBlockRewriteWindows(state);
-    await this.runtime.compactWindowSamples.collectRewrittenWindowSamples(state);
     this.runtime.compactWrite.prepareCompactionRetention(state);
     try {
+      await this.runtime.compactWindowSamples.collectRewrittenWindowSamples(
+        state,
+        (minTime) => this.runtime.compactWrite.writeCompactionCandidateBlocks(
+          state, [minTime],
+        ),
+      );
       await this.runtime.compactWrite.writeCompactionCandidateBlocks(state);
       await this.runtime.compactRetention.selectRetainedCompactionBlocks(state);
       await this.runtime.compactWal.prepareWalRetentionState(state);

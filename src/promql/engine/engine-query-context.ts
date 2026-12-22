@@ -269,7 +269,7 @@ export class PromQLQueryPreparationLimiter {
       );
     }
     const automaticLimit = Math.floor(
-      getHeapStatistics().heap_size_limit / 2_048,
+      getHeapStatistics().heap_size_limit / 512,
     );
     this.unitsLimit =
       unitsLimit === 0

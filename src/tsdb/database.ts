@@ -1,10 +1,10 @@
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { samplesEqual, type Sample } from '../model/sample.js';
 import type { Storage } from '../storage/interfaces.js';
 import { WriteAheadLog } from './wal.js';
 import { HeadSampleStore } from './head-sample-store.js';
-import { type TimeSeriesDatabaseOptions, DuplicateSampleError } from './database/options.js';
+import { type TimeSeriesDatabaseOptions } from './database/options.js';
 import {
   DEFAULT_MAX_FUTURE_TIME_MS, latestAllowedTimestamp,
 } from './database/future-time.js';
@@ -123,6 +123,32 @@ async function lockStorageDirectories(directory: string, blockDirectory: string)
   }
 }
 
+async function containsBlocks(directory: string): Promise<boolean> {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true });
+    return entries.some((entry) => entry.isDirectory() &&
+      /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(entry.name));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {return false;}
+    throw error;
+  }
+}
+
+async function resolveBlockDirectory(
+  options: TimeSeriesDatabaseOptions,
+): Promise<string> {
+  if (options.blockDirectory !== undefined) {return options.blockDirectory;}
+  const nested = join(options.directory, 'blocks');
+  if (!(await containsBlocks(options.directory))) {return nested;}
+  if (await containsBlocks(nested)) {
+    throw new Error(
+      'TSDB blocks exist in both the data directory and blocks/; ' +
+        'select a blockDirectory explicitly',
+    );
+  }
+  return options.directory;
+}
+
 function createWalOpenOptions(
   options: TimeSeriesDatabaseOptions,
   agentMode: boolean,
@@ -184,7 +210,7 @@ export class TimeSeriesDatabase implements Storage {
 
   static async open(options: TimeSeriesDatabaseOptions): Promise<TimeSeriesDatabase> {
     const normalized = normalizeOptions(options);
-    const blockDirectory = options.blockDirectory ?? join(options.directory, 'blocks');
+    const blockDirectory = await resolveBlockDirectory(options);
     const storageLocks = await lockStorageDirectories(options.directory, blockDirectory);
     const replaySampleStore = normalized.agentMode ? undefined : new HeadSampleStore();
     const latest = latestAllowedTimestamp(normalized.maxFutureTimeMs);
@@ -306,6 +332,7 @@ export class TimeSeriesDatabase implements Storage {
     replayed: ReadonlyMap<CompactionSampleKey, PersistedSampleLocation>,
   ): Promise<void> {
     let replaySampleIndex = 0;
+    let conflictingSamples = 0;
     for (const sample of replaySampleStore ?? replay) {
       const sampleIndex = replaySampleIndex;
       replaySampleIndex += 1;
@@ -313,8 +340,13 @@ export class TimeSeriesDatabase implements Storage {
       const persisted = replaySampleStore
         ? replayed.get(compactionSampleKey(sample, replaySampleStore))?.sample
         : undefined;
-      if (persisted && !samplesEqual(persisted, sample)) {throw new DuplicateSampleError(sample);}
+      if (persisted && !samplesEqual(persisted,
+        sample)) {conflictingSamples += 1;}
       if (!persisted) {this.runtime.headInsert.insert(sample, undefined, replaySampleStore ? sampleIndex : undefined);}
+    }
+    if (conflictingSamples > 0) {
+      log('warn', `Ignored ${conflictingSamples} WAL samples ` +
+        'conflicting with blocks');
     }
   }
 

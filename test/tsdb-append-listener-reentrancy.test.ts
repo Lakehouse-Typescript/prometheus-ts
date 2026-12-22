@@ -130,7 +130,7 @@ test('close waits for remaining listeners after one fails', async () => {
   db.onAppend(async () => {throw failure;});
   db.onAppend(() => release.promise);
   try {
-    await expect(db.append([sample(1)])).rejects.toBe(failure);
+    await expect(db.append([sample(1)])).resolves.toBeUndefined();
     let closed = false;
     const closing = db.close().then(() => {closed = true;});
     await yieldToEventLoop();

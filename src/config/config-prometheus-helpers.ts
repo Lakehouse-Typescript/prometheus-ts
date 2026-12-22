@@ -313,7 +313,6 @@ function parseScrapeConfig(
   const scheme = record.scheme ?? 'http';
   if (scheme !== 'http' && scheme !== 'https') {throw new TypeError(`${jobName}.scheme must be http or https`);}
   const metricsPath = record.metrics_path === undefined ? '/metrics' : asString(record.metrics_path, `${jobName}.metrics_path`);
-  if (!metricsPath.startsWith('/')) {throw new TypeError(`${jobName}.metrics_path must start with '/'`);}
   const scrapeFailureLogFile = parseOptionalString(record.scrape_failure_log_file, `${jobName}.scrape_failure_log_file`);
   const extraScrapeMetrics = asBoolean(record.extra_scrape_metrics, settings.globalExtraScrapeMetrics, `${jobName}.extra_scrape_metrics`);
   const scrapeNativeHistograms = asBoolean(record.scrape_native_histograms, settings.globalScrapeNativeHistograms, `${jobName}.scrape_native_histograms`);

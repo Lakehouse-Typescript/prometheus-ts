@@ -13,11 +13,10 @@ import {
 import type { TimeSeriesDatabase } from "../tsdb/database.js";
 import type { QueryExecutionContext } from "../storage/interfaces.js";
 import {
-  MAX_REMOTE_READ_RESPONSE_BYTES,
   createRemoteReadResponseBudget,
-  maxChunksPerFrame,
   maxChunkSamples,
   maxRemoteReadFrameBytes,
+  targetRemoteReadFrameBytes,
   type RemoteReadQuery,
 } from './read-types.js';
 import {
@@ -260,13 +259,41 @@ async function encodeChunkFrameAsync(
   ], context);
 }
 
+class ChunkFrameBuffer {
+  private readonly baseBytes: number;
+  private bytes: number;
+  readonly chunks: EncodedChunk[] = [];
+
+  constructor(labels: readonly Label[]) {
+    this.baseBytes = 32 + labels.reduce(
+      (total, label) => total + encodedLabelSize(label), 0,
+    );
+    this.bytes = this.baseBytes;
+  }
+
+  canAdd(chunk: EncodedChunk): boolean {
+    return this.chunks.length === 0 || this.bytes +
+      encodedBytesFieldSize(2, encodedRemoteChunkSize(chunk)) <=
+        targetRemoteReadFrameBytes;
+  }
+
+  add(chunk: EncodedChunk): void {
+    this.chunks.push(chunk);
+    this.bytes += encodedBytesFieldSize(2, encodedRemoteChunkSize(chunk));
+  }
+
+  take(): EncodedChunk[] {
+    this.bytes = this.baseBytes;
+    return this.chunks.splice(0);
+  }
+}
+
 export function* iterateRemoteReadChunkFrames(
   database: TimeSeriesDatabase,
   queries: readonly RemoteReadQuery[],
   externalLabels: Readonly<Record<string, string>>,
 ): Generator<Buffer> {
-  let totalBytes = 0;
-  const budget = createRemoteReadResponseBudget();
+  const budget = createRemoteReadResponseBudget(true);
   for (let queryIndex = 0; queryIndex < queries.length; queryIndex += 1) {
     const query = queries[queryIndex];
     if (!query) {continue;}
@@ -277,33 +304,15 @@ export function* iterateRemoteReadChunkFrames(
       budget,
       false,
     )) {
-      let chunks: EncodedChunk[] = [];
+      const buffer = new ChunkFrameBuffer(series.labels);
       for (const chunk of iterateChunks(series.samples)) {
-        chunks.push(chunk);
-        if (chunks.length < maxChunksPerFrame) {
-          continue;
+        if (!buffer.canAdd(chunk)) {
+          yield encodeChunkFrame(series, buffer.take(), queryIndex);
         }
-        const frame = encodeChunkFrame(series, chunks, queryIndex);
-        chunks = [];
-        totalBytes += frame.length;
-        if (totalBytes > MAX_REMOTE_READ_RESPONSE_BYTES) {
-          throw new RangeError(
-            `Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} ` +
-              'bytes',
-          );
-        }
-        yield frame;
+        buffer.add(chunk);
       }
-      if (chunks.length > 0) {
-        const frame = encodeChunkFrame(series, chunks, queryIndex);
-        totalBytes += frame.length;
-        if (totalBytes > MAX_REMOTE_READ_RESPONSE_BYTES) {
-          throw new RangeError(
-            `Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} `
-              + 'bytes',
-          );
-        }
-        yield frame;
+      if (buffer.chunks.length > 0) {
+        yield encodeChunkFrame(series, buffer.take(), queryIndex);
       }
     }
   }
@@ -331,8 +340,7 @@ export async function* iterateRemoteReadChunkFramesAsync(
   signal?: AbortSignal,
 ): AsyncGenerator<Buffer> {
   const context = remoteReadContext(signal);
-  let totalBytes = 0;
-  const budget = createRemoteReadResponseBudget();
+  const budget = createRemoteReadResponseBudget(true);
   for (let queryIndex = 0; queryIndex < queries.length; queryIndex += 1) {
     const query = queries[queryIndex];
     if (!query) {continue;}
@@ -340,29 +348,22 @@ export async function* iterateRemoteReadChunkFramesAsync(
       database, query, externalLabels, signal, budget, false,
     );
     for (const series of seriesResults) {
-      const chunks: EncodedChunk[] = [];
+      const buffer = new ChunkFrameBuffer(series.labels);
       for await (const chunk of iterateChunksAsync(series.samples, context)) {
-        chunks.push(chunk);
-        if (chunks.length < maxChunksPerFrame) {continue;}
-        const frame = await encodeChunkFrameAsync(
-          series, chunks.splice(0), queryIndex, context,
-        );
-        totalBytes += frame.length;
-        if (totalBytes > MAX_REMOTE_READ_RESPONSE_BYTES) {
-          throw new RangeError(`Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} bytes`);
+        if (!buffer.canAdd(chunk)) {
+          const frame = await encodeChunkFrameAsync(
+            series, buffer.take(), queryIndex, context,
+          );
+          yield frame;
+          await yieldToEventLoop();
+          context.checkTimeout();
         }
-        yield frame;
-        await yieldToEventLoop();
-        context.checkTimeout();
+        buffer.add(chunk);
       }
-      if (chunks.length > 0) {
+      if (buffer.chunks.length > 0) {
         const frame = await encodeChunkFrameAsync(
-          series, chunks, queryIndex, context,
+          series, buffer.take(), queryIndex, context,
         );
-        totalBytes += frame.length;
-        if (totalBytes > MAX_REMOTE_READ_RESPONSE_BYTES) {
-          throw new RangeError(`Remote read response exceeds ${MAX_REMOTE_READ_RESPONSE_BYTES} bytes`);
-        }
         yield frame;
         await yieldToEventLoop();
         context.checkTimeout();

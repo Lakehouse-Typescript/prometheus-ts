@@ -297,7 +297,7 @@ export abstract class RemoteWriteQueueJournal extends RemoteWriteQueueState {
               metadata: data.metadata,
             });
           })();
-    const metadataCatalog = this.usesStatelessV2()
+    const metadataCatalog = this.usesV2Metadata()
       ? this.metadataCatalog
       : undefined;
     const batch: PendingEnqueue[] = [];

@@ -6,11 +6,11 @@ import {
   labelsFingerprint,
   matchesLabels,
   type LabelMatcher,
+  type Label,
 } from '../../../model/labels.js';
 import {
   isNativeHistogramSample,
   sampleReadUnits,
-  samplesEqual,
   type Sample,
   type TimeSeries,
 } from '../../../model/sample.js';
@@ -25,9 +25,9 @@ import {
   type PrometheusBlockSelector,
 } from '../../prometheus-block.js';
 import { sortByTimestamp, sortCooperatively } from '../../../util/sort.js';
-import { DuplicateSampleError } from '../options.js';
 import type { DeletionRecord } from '../options.js';
 import type { HeadSeries, MutableSeries } from '../early.js';
+import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
 
 export type PreparedQueryState = {
   context: QueryExecutionContext;
@@ -44,6 +44,7 @@ export type PreparedQueryState = {
   checkHeadOrdering: boolean;
   pendingPreparationReservationUnits: number;
   pendingPreparedSeries: number;
+  pendingPreparedSeriesBytes: number;
   processedSamples: number;
   processedSeries: number;
   hasNativeHistograms: boolean;
@@ -90,6 +91,7 @@ export class DatabaseQueryPreparationStateService {
       checkHeadOrdering: preparedSelectors.length > 1,
       pendingPreparationReservationUnits: 0,
       pendingPreparedSeries: 0,
+      pendingPreparedSeriesBytes: 0,
       processedSamples: 0,
       processedSeries: 0,
       hasNativeHistograms: false,
@@ -156,7 +158,7 @@ export class DatabaseQueryPreparationStateService {
         return;
       }
       const existing = state.preparedByFingerprint.get(key);
-      if (!existing) {this.recordPreparedSeries(state);}
+      if (!existing) {this.recordPreparedSeries(state, series.labels);}
       const selected = existing ?? {
         labels: series.labels,
         samples: [],
@@ -171,7 +173,7 @@ export class DatabaseQueryPreparationStateService {
     const finish = (selected: MutableSeries | undefined): void => {
       if (selected) {
         if (!state.preparedByFingerprint.has(key)) {
-          this.recordPreparedSeries(state);
+          this.recordPreparedSeries(state, series.labels);
         }
         state.preparedByFingerprint.set(key, selected);
       }
@@ -299,16 +301,20 @@ export class DatabaseQueryPreparationStateService {
     }
   }
 
-  recordPreparedSeries(state: PreparedQueryState): void {
+  recordPreparedSeries(state: PreparedQueryState,
+    labels: readonly Label[]): void {
     if (!state.context.onPreparedSeries) {return;}
     state.pendingPreparedSeries += 1;
+    state.pendingPreparedSeriesBytes += estimateLabelSetBytes(labels);
     if (state.pendingPreparedSeries >= 64) {this.flushPreparedSeries(state);}
   }
 
   flushPreparedSeries(state: PreparedQueryState): void {
     const count = state.pendingPreparedSeries;
+    const bytes = state.pendingPreparedSeriesBytes;
     state.pendingPreparedSeries = 0;
-    if (count > 0) {state.context.onPreparedSeries?.(count);}
+    state.pendingPreparedSeriesBytes = 0;
+    if (count > 0) {state.context.onPreparedSeries?.(count, bytes);}
   }
 
   flushPreparedSampleReservations(state: PreparedQueryState): void {
@@ -424,7 +430,7 @@ export class DatabaseQueryPreparationStateService {
           },
       batchSampleUnits,
       state.context.onPreparedSeries
-        ? () => this.recordPreparedSeries(state) : undefined,
+        ? (labels) => this.recordPreparedSeries(state, labels) : undefined,
     );
     const selector =
       snapshot.selectors.length === 1 ? snapshot.selectors[0] : undefined;
@@ -530,11 +536,7 @@ export class DatabaseQueryPreparationStateService {
         state.context.checkTimeout();
       }
       const previous = unique.at(-1);
-      if (previous?.timestamp === sample.timestamp) {
-        if (!samplesEqual(previous, sample)) {
-          throw new DuplicateSampleError(sample);
-        }
-      } else {
+      if (previous?.timestamp !== sample.timestamp) {
         unique.push(sample);
       }
       if (state.processedSamples % 4_096 === 0) {

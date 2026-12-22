@@ -57,6 +57,7 @@ export class PromQLRangeCacheSetupService {
         subqueryEvaluations: 0,
         subquerySamples: 0,
         resultSamples: 0,
+        intermediateSampleLimit: this.runtime.state.maxSamplesPerQuery,
       },
       rangeEvaluation: tracker === undefined ? {} : { costTracker: tracker },
     };

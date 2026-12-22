@@ -1274,6 +1274,7 @@ describe('remote write queue journal and delivery', () => {
       if (requests === 1) {
         response
           .writeHead(204, {
+            'x-prometheus-remote-write-samples-written': 'invalid',
             'x-prometheus-remote-write-histograms-written': '0',
           })
           .end();

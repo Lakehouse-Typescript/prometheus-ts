@@ -18,13 +18,21 @@ import type { BlockCompactionState } from '../compaction-state.js';
 
 export class DatabaseCompactWindowSamplesService {
   constructor(private readonly runtime: DatabaseCompactWindowSamplesContext) {}
-  async collectRewrittenWindowSamples(state: BlockCompactionState): Promise<void> {
+  async collectRewrittenWindowSamples(
+    state: BlockCompactionState,
+    writeWindow?: (minTime: number) => Promise<void>,
+  ): Promise<void> {
     for (const minTime of state.windowsToRewrite) {
       const range = blockTimeRange(minTime, this.runtime.state.blockDurationMs)!;
       const group = new Map<string, CompactionCandidateSeries>();
       await this.collectPersistedWindowSamples(state, range, group);
       await this.collectHeadWindowSamples(state, range, group);
-      if (group.size > 0) {state.candidates.set(minTime, group);}
+      if (group.size > 0) {
+        state.candidates.set(minTime, group);
+        await writeWindow?.(minTime);
+      } else {
+        state.candidates.delete(minTime);
+      }
     }
     state.walSampleIndexesByRewriteWindow?.clear();
   }

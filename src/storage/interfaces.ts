@@ -20,7 +20,8 @@ export type QueryExecutionContext = Readonly<{
   onSampleRead?: (sample: Sample) => void;
   onSamplePrepared?: (sample: Sample) => void;
   onPreparedSampleUnits?: (units: number) => void;
-  onPreparedSeries?: (count: number) => void;
+  onPreparedSeries?: (count: number, estimatedBytes?: number) => void;
+  onWarning?: (message: string) => void;
   reservePreparedQueryBytes?: (byteLength: number) => () => void;
   createPreparedQueryByteLease?: () => PreparedQueryByteLease;
 }>;

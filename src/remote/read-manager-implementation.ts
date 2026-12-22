@@ -39,6 +39,13 @@ import {
   yieldRemoteRead,
 } from './read-manager-utils.js';
 import { RemoteReadSnapshot } from './read-snapshot.js';
+import { estimateLabelSetBytes } from '../storage/query-memory.js';
+import {
+  PromQLQueryCostLimitError,
+  PromQLQueryResourceLimitError,
+  PromQLQuerySampleLimitError,
+  PromQLQueryTimeoutError,
+} from '../error-definitions.js';
 
 type DecodedSampleAccounting = Readonly<{
   lease: PreparedQueryByteLease | undefined;
@@ -183,6 +190,9 @@ export class RemoteReadManager implements Queryable {
     if (selectors.length === 0) {
       return this;
     }
+    if (this.endpoints.length === 0) {
+      return this.database.prepareQuery(selectors, context);
+    }
     const localStartTime = this.database.startTime();
     const requestController = new AbortController();
     const requestSignal = context.signal
@@ -200,6 +210,8 @@ export class RemoteReadManager implements Queryable {
         ...(context.onPreparedSeries === undefined
           ? {}
           : { onPreparedSeries: context.onPreparedSeries }),
+        ...(context.onWarning === undefined
+          ? {} : { onWarning: context.onWarning }),
         ...(context.reservePreparedQueryBytes === undefined
           ? {}
           : { reservePreparedQueryBytes: context.reservePreparedQueryBytes }),
@@ -223,9 +235,6 @@ export class RemoteReadManager implements Queryable {
           context.checkTimeout(force);
         },
       });
-    if (this.endpoints.length === 0) {
-      return this.database.prepareQuery(selectors, requestContext);
-    }
     try {
       const [localSnapshot, remoteResults] = await Promise.all([
         this.database.prepareQuery(selectors, requestContext),
@@ -241,7 +250,22 @@ export class RemoteReadManager implements Queryable {
               if (prepared.length === 0) {
                 return Object.freeze([]);
               }
-              return this.queryEndpoint(endpoint, prepared, requestContext);
+              try {
+                return await this.queryEndpoint(endpoint, prepared,
+                  requestContext);
+              } catch (error) {
+                requestContext.checkTimeout(true);
+                if (!context.onWarning ||
+                  error instanceof PromQLQueryCostLimitError ||
+                  error instanceof PromQLQueryResourceLimitError ||
+                  error instanceof PromQLQuerySampleLimitError ||
+                  error instanceof PromQLQueryTimeoutError) {throw error;}
+                context.onWarning?.(
+                  `Remote read endpoint ` +
+                  `${JSON.stringify(endpoint.identity)} failed`,
+                );
+                return Object.freeze([]);
+              }
             },
           ),
         ),
@@ -343,6 +367,7 @@ export class RemoteReadManager implements Queryable {
     if (samples.length === 0) {
       return undefined;
     }
+    context.onPreparedSeries?.(1, estimateLabelSetBytes(labels));
     return Object.freeze({ labels, samples: Object.freeze(samples) });
   }
 

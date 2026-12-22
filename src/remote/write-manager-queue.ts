@@ -460,7 +460,14 @@ export class RemoteWriteQueue extends RemoteWriteQueueCompaction {
       );
       const result = responseResult(this.config, queued, response);
       if (result.success) {
-        this.sentSamples += queued.samples + queued.histograms;
+        const droppedSamples = result.droppedSamples ?? 0;
+        this.sentSamples += queued.samples + queued.histograms - droppedSamples;
+        this.droppedSamples += droppedSamples;
+        if (droppedSamples > 0) {
+          log('warn',
+            `Remote write to ${displayTarget(this.config)} reported ` +
+              `${droppedSamples} samples not written`);
+        }
         if ((result.droppedExemplars ?? 0) > 0) {
           log(
             'warn',
@@ -482,13 +489,9 @@ export class RemoteWriteQueue extends RemoteWriteQueueCompaction {
         return undefined;
       }
       this.retriedRequests += 1;
-      const delay = Math.min(
-        this.config.queueConfig.maxBackoffMs,
-        Math.max(
-          this.config.queueConfig.minBackoffMs,
-          result.retryAfterMs ?? backoff,
-        ),
-      );
+      const delay = result.retryAfterMs === undefined
+        ? Math.min(this.config.queueConfig.maxBackoffMs, backoff)
+        : Math.max(this.config.queueConfig.minBackoffMs, result.retryAfterMs);
       if (this.shouldLogRetry()) {
         log(
           'warn',

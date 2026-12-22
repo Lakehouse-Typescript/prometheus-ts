@@ -135,7 +135,7 @@ export async function targetsDataAsync(
       lastError: target.lastError ?? '',
       lastScrape:
         target.lastScrape === undefined
-          ? ''
+          ? '0001-01-01T00:00:00Z'
           : new Date(target.lastScrape).toISOString(),
       lastScrapeDuration: target.lastScrapeDurationSeconds ?? 0,
       health: target.health,

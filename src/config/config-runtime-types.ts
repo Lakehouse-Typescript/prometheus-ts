@@ -91,6 +91,7 @@ export type AlertmanagerConfig = Readonly<{
   httpConfig?: AlertmanagerHttpConfig;
   staticConfigs: readonly StaticConfig[];
   relabelConfigs: readonly RelabelConfig[];
+  alertRelabelConfigs?: readonly RelabelConfig[];
 }> & Partial<ServiceDiscoveryConfigs>;
 
 export type RemoteWriteQueueConfig = Readonly<{

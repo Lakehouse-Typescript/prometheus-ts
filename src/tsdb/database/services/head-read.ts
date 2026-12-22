@@ -3,13 +3,13 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { compareLabelSets, labelsFingerprint, matchesLabels, type Label, type LabelMatcher } from '../../../model/labels.js';
 import { type Exemplar } from '../../../model/exemplar.js';
 import { type StoredMetricMetadata } from '../../../model/metadata.js';
-import { samplesEqual, type Sample } from '../../../model/sample.js';
+import { type Sample } from '../../../model/sample.js';
 import type { QueryExecutionContext, TimeRange } from '../../../storage/interfaces.js';
 import { type HeadSampleStore } from '../../head-sample-store.js';
 import { hasPrometheusBlockSeriesChunkAt, iteratePrometheusBlockIndexSeries, readPrometheusBlockSelections, readPrometheusBlockRangesSync, type PrometheusBlock, type PrometheusBlockIndex, type PrometheusBlockIndexSeries, type PrometheusBlockSelector } from '../../prometheus-block.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import { type HeadSeries, type MutableSeries, type PersistedSampleLocation, addBlockUlid } from '../early.js';
-import { lowerBound, DuplicateSampleError } from '../options.js';
+import { lowerBound } from '../options.js';
 import { type CompactionSampleKey, compactionSampleKey } from '../compaction-helpers.js';
 
 type PersistedBlockSelector = { ranges: { minTime: number; maxTime: number }[] };
@@ -21,12 +21,9 @@ type PersistedHeadIndexState = {
 export class DatabaseHeadReadService {
   constructor(private readonly runtime: DatabaseHeadReadContext) {}
 addExemplars(exemplars: readonly Exemplar[]): boolean {
+    if (this.runtime.state.maxExemplars === 0) {return false;}
     let evicted = false;
     for (const exemplar of exemplars) {
-      if (this.runtime.state.maxExemplars === 0) {
-        evicted = true;
-        continue;
-      }
       if (this.runtime.state.exemplars.length < this.runtime.state.maxExemplars) {
         this.runtime.state.exemplars.push(exemplar);
       } else {
@@ -204,7 +201,6 @@ finishQuerySeries(selected: Map<string, MutableSeries>): MutableSeries[] {
       for (const sample of series.samples) {
         const previous = unique.at(-1);
         if (previous?.timestamp === sample.timestamp) {
-          if (!samplesEqual(previous, sample)) {throw new DuplicateSampleError(sample);}
           continue;
         }
         unique.push(sample);
@@ -355,7 +351,6 @@ recordPersistedSample(
   ): void {
     const key = compactionSampleKey(sample, store);
     const previous = persisted.get(key);
-    if (previous && !samplesEqual(previous.sample, sample)) {throw new DuplicateSampleError(sample);}
     const blockUlids = addBlockUlid(previous?.blockUlids, blockUlid);
     persisted.set(key, Object.freeze({ sample: previous?.sample ?? sample, blockUlids }));
   }

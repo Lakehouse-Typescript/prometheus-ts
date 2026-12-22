@@ -56,6 +56,29 @@ export type CacheCluster = Readonly<{
   SnapshotWindow?: string;
   TransitEncryptionEnabled?: boolean;
   TransitEncryptionMode?: string;
+  LogDeliveryConfigurations?: readonly Readonly<{
+    DestinationType?: string;
+    LogFormat?: string;
+    LogType?: string;
+    Status?: string;
+    Message?: string;
+    DestinationDetails?: Readonly<{
+      CloudWatchLogsDetails?: Readonly<{ LogGroup?: string }>;
+      KinesisFirehoseDetails?: Readonly<{ DeliveryStream?: string }>;
+    }>;
+  }>[];
+  PendingModifiedValues?: Readonly<{
+    AuthTokenStatus?: string;
+    CacheNodeType?: string;
+    EngineVersion?: string;
+    NumCacheNodes?: number;
+    TransitEncryptionEnabled?: boolean;
+    TransitEncryptionMode?: string;
+    CacheNodeIdsToRemove?: readonly string[];
+  }>;
+  SecurityGroups?: readonly Readonly<{
+    SecurityGroupId?: string; Status?: string;
+  }>[];
   CacheNodes?: readonly Readonly<{
     CacheNodeId?: string;
     CacheNodeStatus?: string;

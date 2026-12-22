@@ -49,6 +49,7 @@ export function parseAlertmanagerConfigs(
           'http_config',
           'static_configs',
           'relabel_configs',
+          'alert_relabel_configs',
           ...serviceDiscoveryConfigKeys,
           ...httpClientConfigKeys,
         ],
@@ -92,7 +93,6 @@ export function parseAlertmanagerConfigs(
         record.static_configs,
         configName,
         'alerting',
-        true,
       );
       const inlineHttpConfig = inlineHttpClientConfigFields(record);
       if (
@@ -121,6 +121,10 @@ export function parseAlertmanagerConfigs(
         relabelConfigs: parseRelabelConfigs(
           record.relabel_configs,
           `${context}.relabel_configs`,
+        ),
+        alertRelabelConfigs: parseRelabelConfigs(
+          record.alert_relabel_configs,
+          `${context}.alert_relabel_configs`,
         ),
         ...parseServiceDiscoveryConfigs(record, configName, 'alerting'),
       });

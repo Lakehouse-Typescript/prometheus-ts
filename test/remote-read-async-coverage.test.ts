@@ -201,7 +201,10 @@ test('decodes asynchronous streamed frames, merging series across frame boundari
       histogram: histogramInput,
     }),
   ]);
-  const frames = encodeRemoteReadChunkFrames(database, [query(0, 5_000)], {});
+  const frames = [
+    ...encodeRemoteReadChunkFrames(database, [query(0, 2_000)], {}),
+    ...encodeRemoteReadChunkFrames(database, [query(2_001, 5_000)], {}),
+  ];
   expect(frames.length).toBeGreaterThan(1);
   const checks = vi.fn();
   const samples: number[] = [];
