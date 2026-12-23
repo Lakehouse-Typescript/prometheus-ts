@@ -346,9 +346,9 @@ export abstract class PromQLSelectorParser {
   } {
     this.index += 1; // parseSelectorModifiers matched the offset keyword.
     let expression: DurationExpression;
-    if (this.consumePunctuation('(')) {
-      expression = this.parseDurationExpression();
-      this.expectPunctuation(')');
+    if (this.current().kind === 'punctuation' && this.current().value === '(') {
+      // Keep the parentheses so formatting does not change precedence.
+      expression = this.parseDurationPrimary();
     } else {
       let sign: '+' | '-' | undefined;
       if (this.consumeOperator('-')) {

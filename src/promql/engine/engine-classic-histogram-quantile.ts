@@ -162,7 +162,6 @@ export async function collectCooperativeHistogramSamples(
   timestamp: number,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
-  dropTypeAndUnitLabels: boolean,
   position: string,
 ): Promise<{
   groups: Map<string, ClassicHistogramGroup>;
@@ -180,7 +179,6 @@ export async function collectCooperativeHistogramSamples(
         timestamp,
         context,
         delayedNameRemoval,
-        dropTypeAndUnitLabels,
         nativeResults,
         position,
       );
@@ -189,7 +187,6 @@ export async function collectCooperativeHistogramSamples(
         groups,
         sample,
         delayedNameRemoval,
-        dropTypeAndUnitLabels,
       );
     }
     await cooperativeHistogramCheckpoint(progress, context);
@@ -203,7 +200,6 @@ async function appendNativeQuantileSample(
   timestamp: number,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
-  dropTypeAndUnitLabels: boolean,
   results: FloatSample[],
   position: string,
 ): Promise<void> {
@@ -221,7 +217,7 @@ async function appendNativeQuantileSample(
       {
         labels: delayedNameRemoval
           ? sample.labels
-          : removeMetricName(sample.labels, dropTypeAndUnitLabels),
+          : removeMetricName(sample.labels),
         timestamp,
         value: quantileResult.value,
       },
@@ -234,12 +230,10 @@ function addClassicHistogramBucket(
   groups: Map<string, ClassicHistogramGroup>,
   sample: FloatSample,
   delayedNameRemoval: boolean,
-  dropTypeAndUnitLabels: boolean,
 ): void {
   const metadata = classicHistogramBucketMetadata(
     sample.labels,
     delayedNameRemoval,
-    dropTypeAndUnitLabels,
   );
   if (!metadata) {
     return;
@@ -438,12 +432,10 @@ export async function cooperativeHistogramCheckpoint(
 export function classicHistogramBucketMetadata(
   sourceLabels: readonly Label[],
   delayedNameRemoval: boolean,
-  dropTypeAndUnitLabels: boolean,
 ): ClassicHistogramBucketMetadata | undefined {
   const cacheable =
     Object.isFrozen(sourceLabels) && sourceLabels.every(Object.isFrozen);
-  const cacheKey =
-    Number(delayedNameRemoval) | (Number(dropTypeAndUnitLabels) << 1);
+  const cacheKey = Number(delayedNameRemoval);
   const cached = cacheable
     ? classicHistogramBucketMetadataCache.get(sourceLabels)
     : undefined;
@@ -470,7 +462,7 @@ export function classicHistogramBucketMetadata(
   const labels = normalizeLabels(
     delayedNameRemoval
       ? bucketLabels
-      : removeMetricName(bucketLabels, dropTypeAndUnitLabels),
+      : removeMetricName(bucketLabels),
   );
   const metricName = getLabel(sourceLabels, '__name__');
   const metadata: ClassicHistogramBucketMetadata = {

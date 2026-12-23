@@ -409,7 +409,11 @@ describe('PromQL parser', () => {
     expect(() => parsePromQL('(up + metric[5m] anchored)[1h:1m]')).toThrow(
       'Extended range selectors',
     );
-    expect(parsePromQL('info(up, {})')).toMatchObject({
+    expect(() => parsePromQL('info(up, {})')).toThrow(
+      'info data label selector must contain at least one label matcher ' +
+        'at offset 9',
+    );
+    expect(parsePromQL('info(up, {env=~".+"})')).toMatchObject({
       kind: 'call',
       name: 'info',
     });
@@ -688,8 +692,13 @@ describe('PromQL validation, formatting and AST translation', () => {
     expect(formatPromQL('metric offset 2s')).toBe('metric offset 2s');
     expect(formatPromQL('up > bool 0')).toBe('up > bool 0');
     expect(formatPromQL('a + (b ^ c)')).toBe('a + b ^ c');
-    expect(formatPromQL('sum(up)')).toBe('sum (up)');
-    expect(formatPromQL('topk(3, up)')).toBe('topk (3, up)');
+    expect(formatPromQL('sum(up)')).toBe('sum(up)');
+    expect(formatPromQL('topk(3, up)')).toBe('topk(3, up)');
+    expect(formatPromQL('sum by () (up)')).toBe('sum(up)');
+    expect(formatPromQL('sum without () (up)')).toBe('sum without () (up)');
+    expect(formatPromQL('count_values by (job) ("v", up)')).toBe(
+      'count_values by (job) ("v", up)',
+    );
     expect(formatPromQL('-up')).toBe('-up');
     expect(
       formatPromQL({
@@ -698,6 +707,54 @@ describe('PromQL validation, formatting and AST translation', () => {
         expression: { kind: 'number', value: 1 },
       }),
     ).toBe('-1');
+  });
+
+  test('formats selectors and strings so they parse back unchanged', () => {
+    const options = { enableExperimentalFunctions: true };
+    const roundTrip = (query: string): string => {
+      const formatted = formatPromQL(query, options);
+      expect(formatPromQL(formatted, options), query).toBe(formatted);
+      return formatted;
+    };
+    // Parenthesized offset expressions keep their parentheses.
+    expect(roundTrip('foo offset (-step()*2)')).toBe(
+      'foo offset (-step() * 2)',
+    );
+    expect(roundTrip('foo offset ((step()) + 1s)')).toBe(
+      'foo offset ((step()) + 1s)',
+    );
+    // Instant selectors keep their modifier, printed in Go's order.
+    expect(roundTrip('foo smoothed')).toBe('foo smoothed');
+    expect(roundTrip('foo offset 5m anchored @ 10')).toBe(
+      'foo @ 10.000 anchored offset 5m',
+    );
+    expect(roundTrip('foo[5m] offset 1m @ 100 anchored')).toBe(
+      'foo[5m] anchored @ 100.000 offset 1m',
+    );
+    // Invalid UTF-8 bytes print as \x escapes like Go's strconv.Quote.
+    expect(roundTrip('foo{a="\\xff\\xc5b"}')).toBe('foo{a="\\xff\\xc5b"}');
+    expect(roundTrip('foo{a="\\xe2\\x82\\xac"}')).toBe('foo{a="€"}');
+    expect(roundTrip('foo{a="\\\\udc80"}')).toBe('foo{a="\\\\udc80"}');
+    // Unary operators keep parentheses around lower-precedence operands.
+    expect(
+      formatPromQL({
+        kind: 'selector',
+        name: 'foo',
+        matchers: [],
+        offsetMs: 0,
+        rangeMs: 0,
+        rangeExpression: {
+          kind: 'unary',
+          operator: '-',
+          expression: {
+            kind: 'binary',
+            operator: '+',
+            left: { kind: 'function', name: 'step', arguments: [] },
+            right: { kind: 'literal', seconds: 1, durationLiteral: true },
+          },
+        },
+      }),
+    ).toBe('foo[-(step() + 1s)]');
   });
 
   test('formats dynamic durations, quoted selectors, subqueries, precedence, and all matching modifiers', () => {

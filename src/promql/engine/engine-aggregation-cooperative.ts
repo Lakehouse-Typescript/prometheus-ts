@@ -63,32 +63,38 @@ export async function evaluateAggregateCooperatively(
   parameter: PromQLValue | undefined,
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels = false,
 ): Promise<PromQLVector> {
   if (isCachedAggregateVector(value, expression)) {return value;}
   if (!cooperativeAggregationNames.has(expression.operator)) {
-    return evaluateAggregate(expression, value, parameter, timestamp, context, dropTypeAndUnitLabels);
+    return evaluateAggregate(expression, value, parameter, timestamp, context);
   }
   const input = asVector(value, expression.operator);
   const progress = { processed: 0 };
   if (expression.operator === 'limitk' || expression.operator === 'limit_ratio') {
-    return evaluateLimitCooperatively(expression, parameter, input.samples, context, dropTypeAndUnitLabels, progress);
+    return evaluateLimitCooperatively(
+      expression, parameter, input.samples, context, progress,
+    );
   }
   if (expression.operator === 'topk' || expression.operator === 'bottomk') {
-    return evaluateTopKCooperatively(expression, parameter, input.samples, context, dropTypeAndUnitLabels, progress);
+    return evaluateTopKCooperatively(
+      expression, parameter, input.samples, context, progress,
+    );
   }
   if (expression.operator === 'quantile') {
-    return evaluateQuantileCooperatively(expression, parameter, input.samples, timestamp, context, dropTypeAndUnitLabels, progress);
+    return evaluateQuantileCooperatively(
+      expression, parameter, input.samples, timestamp, context, progress,
+    );
   }
   if (expression.operator === 'count_values') {
-    return evaluateCountValuesCooperatively(expression, parameter, input.samples, timestamp, context, dropTypeAndUnitLabels, progress);
+    return evaluateCountValuesCooperatively(
+      expression, parameter, input.samples, timestamp, context, progress,
+    );
   }
   return evaluateGroupedAggregateCooperatively(
     expression,
     input.samples,
     timestamp,
     context,
-    dropTypeAndUnitLabels,
     progress,
   );
 }
@@ -105,7 +111,6 @@ async function evaluateLimitCooperatively(
   parameter: PromQLValue | undefined,
   samples: readonly PromQLVectorSample[],
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const parameterValue = asScalar(parameter!, expression.operator);
@@ -123,7 +128,9 @@ async function evaluateLimitCooperatively(
       await yieldToEventLoop();
       context.checkTimeout();
     }
-    const key = labelsFingerprint(aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels));
+    const key = labelsFingerprint(
+      aggregateLabels(sample.labels, expression.grouping),
+    );
     const group = groups.get(key) ?? { samples: [] };
     if (expression.operator === 'limitk') {
       if (group.samples.length < count!) {group.samples.push(sample);}
@@ -159,7 +166,6 @@ async function evaluateTopKCooperatively(
   parameter: PromQLValue | undefined,
   samples: readonly PromQLVectorSample[],
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const count = aggregationKCount(asScalar(parameter!, expression.operator), samples.length);
@@ -204,7 +210,7 @@ async function evaluateTopKCooperatively(
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
       continue;
     }
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? { labels, samples: [] };
     group.samples.push(sample);
@@ -304,7 +310,6 @@ async function evaluateQuantileCooperatively(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const q = asScalar(parameter!, 'quantile');
@@ -319,7 +324,7 @@ async function evaluateQuantileCooperatively(
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
       continue;
     }
-    addQuantileValue(groups, sample, expression, dropTypeAndUnitLabels);
+    addQuantileValue(groups, sample, expression);
   }
   const results: PromQLVectorSample[] = [];
   for (const group of groups.values()) {
@@ -340,9 +345,8 @@ function addQuantileValue(
   groups: Map<string, { labels: readonly Label[]; values: number[]; dropName: boolean }>,
   sample: FloatSample,
   expression: AggregateExpression,
-  dropTypeAndUnitLabels: boolean,
 ): void {
-  const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+  const labels = aggregateLabels(sample.labels, expression.grouping);
   const key = labelsFingerprint(labels);
   const group = groups.get(key) ?? { labels, values: [], dropName: false };
   group.values.push(sample.value);
@@ -356,7 +360,6 @@ async function evaluateCountValuesCooperatively(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const labelName = validateCountValuesLabelName(
@@ -368,7 +371,7 @@ async function evaluateCountValuesCooperatively(
       await yieldToEventLoop();
       context.checkTimeout();
     }
-    await addCountValue(groups, sample, expression, labelName, dropTypeAndUnitLabels, context);
+    await addCountValue(groups, sample, expression, labelName, context);
   }
   const results: PromQLVectorSample[] = [];
   for (const group of groups.values()) {
@@ -386,14 +389,14 @@ async function addCountValue(
   sample: PromQLVectorSample,
   expression: AggregateExpression,
   labelName: string,
-  dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
 ): Promise<void> {
   const valueLabel = isNativeHistogramSample(sample)
     ? await formatPromQLNativeHistogramAsync(sample.histogram, context.checkTimeout)
     : formatPrometheusFloat(sample.value);
   const labels = normalizeLabels([
-    ...aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels).filter(({ name }) => name !== labelName),
+    ...aggregateLabels(sample.labels, expression.grouping)
+      .filter(({ name }) => name !== labelName),
     { name: labelName, value: valueLabel },
   ]);
   const key = labelsFingerprint(labels);

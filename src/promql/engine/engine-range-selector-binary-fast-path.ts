@@ -80,7 +80,6 @@ async function prepareDirectBinaryRangePlan(
     expression,
     leftSeries,
     rightSeries,
-    runtime.state.enableTypeAndUnitLabels,
     context,
   );
   return pairs ? { leftSeries, rightSeries, pairs } : undefined;
@@ -124,13 +123,11 @@ async function createDirectBinaryRangePairs(
   expression: Extract<Expression, { kind: 'binary' }>,
   leftSeries: readonly PreparedSelectorSeries[],
   rightSeries: readonly PreparedSelectorSeries[],
-  dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
 ): Promise<PreparedBinarySeriesPair[] | undefined> {
   const rightIndexesByKey = await createDirectBinaryRightIndexes(
     rightSeries,
     expression.vectorMatching,
-    dropTypeAndUnitLabels,
     context,
   );
   if (!rightIndexesByKey) {return undefined;}
@@ -139,7 +136,6 @@ async function createDirectBinaryRangePairs(
     leftSeries,
     rightSeries,
     rightIndexesByKey,
-    dropTypeAndUnitLabels,
     context,
   );
 }
@@ -147,7 +143,6 @@ async function createDirectBinaryRangePairs(
 async function createDirectBinaryRightIndexes(
   rightSeries: readonly PreparedSelectorSeries[],
   matching: Extract<Expression, { kind: 'binary' }>['vectorMatching'],
-  dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
 ): Promise<Map<string, number> | undefined> {
   const indexes = new Map<string, number>();
@@ -159,8 +154,8 @@ async function createDirectBinaryRightIndexes(
     }
     const labels = rightSeries[index]!.labels;
     const key = matching
-      ? matchingKey(labels, matching, dropTypeAndUnitLabels)
-      : labelsFingerprint(removeMetricName(labels, dropTypeAndUnitLabels));
+      ? matchingKey(labels, matching)
+      : labelsFingerprint(removeMetricName(labels));
     if (indexes.has(key)) {return undefined;}
     indexes.set(key, index);
   }
@@ -172,7 +167,6 @@ async function createDirectBinaryPairs(
   leftSeries: readonly PreparedSelectorSeries[],
   rightSeries: readonly PreparedSelectorSeries[],
   rightIndexesByKey: ReadonlyMap<string, number>,
-  dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
 ): Promise<PreparedBinarySeriesPair[] | undefined> {
   const vectorMatching = expression.vectorMatching;
@@ -188,8 +182,8 @@ async function createDirectBinaryPairs(
     }
     const left = leftSeries[leftIndex]!;
     const matchKey = vectorMatching
-      ? matchingKey(left.labels, vectorMatching, dropTypeAndUnitLabels)
-      : labelsFingerprint(removeMetricName(left.labels, dropTypeAndUnitLabels));
+      ? matchingKey(left.labels, vectorMatching)
+      : labelsFingerprint(removeMetricName(left.labels));
     if (!manyToOne && seenLeftKeys.has(matchKey)) {return undefined;}
     seenLeftKeys.add(matchKey);
     const rightIndex = rightIndexesByKey.get(matchKey);
@@ -203,9 +197,8 @@ async function createDirectBinaryPairs(
         expression.operator,
         expression.bool,
         false,
-        dropTypeAndUnitLabels,
       )
-      : removeMetricName(left.labels, dropTypeAndUnitLabels);
+      : removeMetricName(left.labels);
     const key = labelsFingerprint(labels);
     if (seenOutputKeys.has(key)) {return undefined;}
     seenOutputKeys.add(key);

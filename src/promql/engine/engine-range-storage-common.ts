@@ -168,13 +168,11 @@ export function appendRangeSample(
   sample: PromQLVectorSample,
   timestamp: number,
   forceDrop: boolean,
-  enableTypeAndUnitLabels: boolean,
   series: RangeSeriesMap,
 ): Sample {
   const finalized = finalizedVectorSample(
     sample,
     forceDrop,
-    enableTypeAndUnitLabels,
   );
   const key = labelsFingerprint(finalized.labels);
   let target = series.get(key);

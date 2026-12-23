@@ -18,7 +18,6 @@ export function* validateVectorMatchGroups(
   right: MatchIndex,
   cardinality: Cardinality,
   matching: VectorMatching | undefined,
-  dropTypeAndUnitLabels: boolean,
 ): Generator<void> {
   if ((!left.size || !right.size) && !matching?.fillValues) {return;}
   const oneSide = cardinality === 'one-to-many' ? left : right;
@@ -29,7 +28,7 @@ export function* validateVectorMatchGroups(
     const first = group[0]!;
     const second = group[1]!;
     const matched = formatLabels(labelsForMatching(
-      first.labels, matching, dropTypeAndUnitLabels,
+      first.labels, matching,
     ));
     const duplicates = [formatLabels(first.labels), formatLabels(second.labels)]
       .sort();

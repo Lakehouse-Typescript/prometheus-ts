@@ -25,7 +25,6 @@ export type VectorBinaryPairOptions = Readonly<{
   vectorMatching: VectorMatching | undefined;
   resultKeys: Set<string>;
   delayedNameRemoval: boolean;
-  enableTypeAndUnitLabels: boolean;
   position?: string | undefined;
 }>;
 
@@ -69,7 +68,6 @@ function createPairOutput(options: VectorBinaryPairOptions): PairOutput {
     operator,
     useBool,
     options.delayedNameRemoval,
-    options.enableTypeAndUnitLabels,
   );
   const resultKey = labelsFingerprint(labels);
   if (resultKeys.has(resultKey)) {throw new TypeError('Vector matching produced duplicate result labels');}

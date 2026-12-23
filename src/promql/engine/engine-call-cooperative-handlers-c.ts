@@ -30,7 +30,8 @@ if (['histogram_count', 'histogram_sum', 'histogram_avg', 'histogram_stdvar', 'h
             : undefined;
           const value = histogramFunctionValue(name, count, sample.histogram.sum, variance);
           output.push(withDropMetricNameMarker({
-            labels: this.runtime.state.enableDelayedNameRemoval ? sample.labels : removeMetricName(sample.labels, this.runtime.state.enableTypeAndUnitLabels),
+            labels: this.runtime.state.enableDelayedNameRemoval
+              ? sample.labels : removeMetricName(sample.labels),
             timestamp,
             value,
           }, this.runtime.state.enableDelayedNameRemoval || hasDropMetricNameMarker(sample)));
@@ -95,7 +96,6 @@ if (cooperativeValueFunctionNames.has(name)) {
           timestamp,
           args.slice(1),
           this.runtime.state.enableDelayedNameRemoval,
-          this.runtime.state.enableTypeAndUnitLabels,
           context.step === 0,
         );
         if (transformed.kind !== 'vector') {throw new TypeError(`${name} expects an instant vector`);}
@@ -180,7 +180,8 @@ if (cooperativeValueFunctionNames.has(name)) {
       }
       const item = counts[index]!;
       result.push(withDropMetricNameMarker({
-        labels: this.runtime.state.enableDelayedNameRemoval ? item.labels : removeMetricName(item.labels, this.runtime.state.enableTypeAndUnitLabels),
+        labels: this.runtime.state.enableDelayedNameRemoval
+          ? item.labels : removeMetricName(item.labels),
         timestamp,
         value: name === 'present_over_time' ? 1 : item.count,
       }, this.runtime.state.enableDelayedNameRemoval));

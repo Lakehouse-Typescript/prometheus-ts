@@ -319,7 +319,6 @@ export class PromQLQueryExecutionService {
               {
                 labels: labelsForAbsent(
                   selector,
-                  this.runtime.state.enableTypeAndUnitLabels,
                 ),
                 timestamp,
                 value: 1,

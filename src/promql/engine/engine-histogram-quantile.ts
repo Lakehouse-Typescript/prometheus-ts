@@ -149,7 +149,6 @@ export class PromQLHistogramQuantileService {
     timestamp: number,
     context: PromQLQueryContext,
     delayedNameRemoval = false,
-    dropTypeAndUnitLabels = false,
   ): FloatPromQLVector {
     const quantile = asScalar(args[0]!, 'histogram_quantile');
     const input = asVector(args[1]!, 'histogram_quantile');
@@ -177,7 +176,7 @@ export class PromQLHistogramQuantileService {
             {
               labels: delayedNameRemoval
                 ? sample.labels
-                : removeMetricName(sample.labels, dropTypeAndUnitLabels),
+                : removeMetricName(sample.labels),
               timestamp,
               value: quantileResult.value,
             },
@@ -189,7 +188,6 @@ export class PromQLHistogramQuantileService {
       const metadata = classicHistogramBucketMetadata(
         sample.labels,
         delayedNameRemoval,
-        dropTypeAndUnitLabels,
       );
       if (metadata) {
         const group = groups.get(metadata.groupingKey) ?? {
@@ -226,7 +224,6 @@ export class PromQLHistogramQuantileService {
     timestamp: number,
     context: PromQLQueryContext,
     delayedNameRemoval = false,
-    dropTypeAndUnitLabels = false,
   ): Promise<FloatPromQLVector> {
     const quantile = asScalar(args[0]!, 'histogram_quantile');
     const input = asVector(args[1]!, 'histogram_quantile');
@@ -237,7 +234,6 @@ export class PromQLHistogramQuantileService {
         timestamp,
         context,
         delayedNameRemoval,
-        dropTypeAndUnitLabels,
         histogramInputPosition(input),
       );
     const classicResults: FloatSample[] = [];

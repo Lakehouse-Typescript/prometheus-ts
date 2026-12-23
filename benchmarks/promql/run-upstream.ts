@@ -10,7 +10,7 @@ const manifest = JSON.parse(
 const directory =
   process.env.PROMQL_UPSTREAM_DIR ??
   fileURLToPath(new URL(
-    '../../test/fixtures/promql-upstream-v3.16.0/', import.meta.url,
+    '../../test/fixtures/promql-upstream-v3.17.0/', import.meta.url,
   ));
 
 function digest(bytes: Buffer): string {

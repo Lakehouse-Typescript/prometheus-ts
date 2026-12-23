@@ -47,7 +47,6 @@ export function applyFunctionToValue(
   timestamp: number,
   extra?: readonly PromQLValue[],
   delayedNameRemoval = false,
-  dropTypeAndUnitLabels = false,
   isInstantQuery = true,
 ): PromQLValue {
   if (value.kind !== 'vector') {throw new TypeError(`${name} expects an instant vector`);}
@@ -99,7 +98,7 @@ export function applyFunctionToValue(
     const minimum = name === 'clamp_min' || name === 'clamp' ? lower : -Infinity;
     return vector(floatSamples.map((sample) => withDropMetricNameMarker(sampleWithLabels(
       sample,
-      delayedNameRemoval ? sample.labels : removeMetricName(sample.labels, dropTypeAndUnitLabels),
+      delayedNameRemoval ? sample.labels : removeMetricName(sample.labels),
       Math.min(upper, Math.max(minimum, sample.value)),
     ), delayedNameRemoval || hasDropMetricNameMarker(sample))));
   }
@@ -112,7 +111,11 @@ export function applyFunctionToValue(
       result = Math.floor(sample.value * nearestInverse + 0.5) / nearestInverse;
     }
     return withDropMetricNameMarker(
-      sampleWithLabels(sample, delayedNameRemoval ? sample.labels : removeMetricName(sample.labels, dropTypeAndUnitLabels), result),
+      sampleWithLabels(
+        sample,
+        delayedNameRemoval ? sample.labels : removeMetricName(sample.labels),
+        result,
+      ),
       delayedNameRemoval || hasDropMetricNameMarker(sample),
     );
   }));

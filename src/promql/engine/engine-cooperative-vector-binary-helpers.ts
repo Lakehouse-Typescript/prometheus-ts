@@ -36,11 +36,10 @@ export function recordVectorMatchWork(
 export function vectorMatchKey(
   labels: readonly Label[],
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
 ): string {
   if (context.step <= 0) {
-    return matchingKey(labels, matching, enableTypeAndUnitLabels);
+    return matchingKey(labels, matching);
   }
   let labelCaches = vectorMatchingKeyCaches.get(context);
   if (!labelCaches) {
@@ -57,7 +56,7 @@ export function vectorMatchKey(
   if (cached !== undefined) {
     return cached;
   }
-  const key = matchingKey(labels, matching, enableTypeAndUnitLabels);
+  const key = matchingKey(labels, matching);
   matchingKeys.set(cacheKey, key);
   return key;
 }
@@ -65,7 +64,6 @@ export function vectorMatchKey(
 export async function buildVectorMatchIndexCooperatively(
   samples: readonly PromQLVectorSample[],
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
 ): Promise<VectorMatchIndex> {
@@ -78,7 +76,6 @@ export async function buildVectorMatchIndexCooperatively(
     const key = vectorMatchKey(
       sample.labels,
       matching,
-      enableTypeAndUnitLabels,
       context,
     );
     const group = index.get(key) ?? [];
@@ -95,7 +92,6 @@ export async function evaluateSetOperationCooperatively(
   leftByKey: VectorMatchIndex,
   rightByKey: VectorMatchIndex,
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
 ): Promise<PromQLVector | undefined> {
@@ -110,7 +106,6 @@ export async function evaluateSetOperationCooperatively(
         vectorMatchKey(
           sample.labels,
           matching,
-          enableTypeAndUnitLabels,
           context,
         ),
       );
@@ -135,7 +130,6 @@ export async function evaluateSetOperationCooperatively(
         vectorMatchKey(
           sample.labels,
           matching,
-          enableTypeAndUnitLabels,
           context,
         ),
       )
@@ -151,12 +145,11 @@ export async function validateVectorMatchGroupsCooperatively(
   rightByKey: VectorMatchIndex,
   cardinality: NonNullable<VectorMatching['cardinality']> | 'one-to-one',
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
 ): Promise<void> {
   const validation = validateVectorMatchGroups(
-    leftByKey, rightByKey, cardinality, matching, enableTypeAndUnitLabels,
+    leftByKey, rightByKey, cardinality, matching,
   );
   for (const _step of validation) {
     if (recordVectorMatchWork(context, progress)) {
@@ -173,7 +166,6 @@ export async function appendMatchedVectorPairsCooperatively(
   rightByKey: VectorMatchIndex,
   cardinality: NonNullable<VectorMatching['cardinality']> | 'one-to-one',
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
   appendPair: (
@@ -190,7 +182,6 @@ export async function appendMatchedVectorPairsCooperatively(
         vectorMatchKey(
           rightSample.labels,
           matching,
-          enableTypeAndUnitLabels,
           context,
         ),
       )?.[0];
@@ -213,7 +204,6 @@ export async function appendMatchedVectorPairsCooperatively(
         vectorMatchKey(
           leftSample.labels,
           matching,
-          enableTypeAndUnitLabels,
           context,
         ),
       ) ?? [];
@@ -236,7 +226,6 @@ export async function appendVectorFillPairsCooperatively(
   leftByKey: VectorMatchIndex,
   rightByKey: VectorMatchIndex,
   matching: VectorMatching | undefined,
-  enableTypeAndUnitLabels: boolean,
   timestamp: number,
   context: PromQLQueryContext,
   progress: VectorMatchProgress,
@@ -253,7 +242,6 @@ export async function appendVectorFillPairsCooperatively(
       const key = vectorMatchKey(
         sample.labels,
         matching,
-        enableTypeAndUnitLabels,
         context,
       );
       if (rightByKey.has(key)) {
@@ -265,7 +253,6 @@ export async function appendVectorFillPairsCooperatively(
           labels: labelsForMatching(
             sample.labels,
             matching,
-            enableTypeAndUnitLabels,
           ),
           timestamp,
           value: matching.fillValues.right,
@@ -287,7 +274,6 @@ export async function appendVectorFillPairsCooperatively(
     const key = vectorMatchKey(
       sample.labels,
       matching,
-      enableTypeAndUnitLabels,
       context,
     );
     if (leftByKey.has(key)) {
@@ -298,7 +284,6 @@ export async function appendVectorFillPairsCooperatively(
         labels: labelsForMatching(
           sample.labels,
           matching,
-          enableTypeAndUnitLabels,
         ),
         timestamp,
         value: matching.fillValues.left,

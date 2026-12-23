@@ -16,7 +16,9 @@ export class PromQLMetricNameFinalizationService {
 
 finalizeMetricNames(value: PromQLValue): PromQLValue {
     if (value.kind === 'vector') {
-      const samples = value.samples.map((sample) => finalizedVectorSample(sample, false, this.runtime.state.enableTypeAndUnitLabels));
+      const samples = value.samples.map(
+        (sample) => finalizedVectorSample(sample, false),
+      );
       const keys = new Set<string>();
       for (const sample of samples) {
         const key = labelsFingerprint(sample.labels);
@@ -30,11 +32,13 @@ finalizeMetricNames(value: PromQLValue): PromQLValue {
     const merged = new Map<string, { labels: readonly Label[]; samples: Sample[] }>();
     for (const item of value.series) {
       const drop = hasDropMetricNameMarker(item) || item.samples.some(hasDropMetricNameMarker);
-      const labels = drop ? removeMetricName(item.labels, this.runtime.state.enableTypeAndUnitLabels) : item.labels;
+      const labels = drop ? removeMetricName(item.labels) : item.labels;
       const key = labelsFingerprint(labels);
       const target = merged.get(key) ?? { labels, samples: [] };
       for (const sample of item.samples) {
-        target.samples.push(finalizedVectorSample(sample as PromQLVectorSample, drop, this.runtime.state.enableTypeAndUnitLabels));
+        target.samples.push(
+          finalizedVectorSample(sample as PromQLVectorSample, drop),
+        );
       }
       merged.set(key, target);
     }
@@ -74,7 +78,7 @@ async finalizeVectorCooperatively(
         await yieldToEventLoop();
         context.checkTimeout();
       }
-      const sample = finalizedVectorSample(value.samples[index]!, false, this.runtime.state.enableTypeAndUnitLabels);
+      const sample = finalizedVectorSample(value.samples[index]!, false);
       const key = labelsFingerprint(sample.labels);
       if (keys.has(key)) {throw new TypeError('vector cannot contain metrics with the same labelset');}
       keys.add(key);
@@ -125,7 +129,7 @@ async mergeFinalizedSeries(
     progress: { processedSamples: number },
   ): Promise<void> {
     const drop = await this.seriesDropsMetricName(item, context, progress);
-    const labels = drop ? removeMetricName(item.labels, this.runtime.state.enableTypeAndUnitLabels) : item.labels;
+    const labels = drop ? removeMetricName(item.labels) : item.labels;
     const key = labelsFingerprint(labels);
     const target = merged.get(key) ?? { labels, samples: [] };
     for (let sampleIndex = 0; sampleIndex < item.samples.length; sampleIndex += 1) {
@@ -133,7 +137,6 @@ async mergeFinalizedSeries(
       const sample = finalizedVectorSample(
         item.samples[sampleIndex] as PromQLVectorSample,
         drop,
-        this.runtime.state.enableTypeAndUnitLabels,
       );
       reserveResultSample?.(sample);
       target.samples.push(sample);
@@ -225,7 +228,6 @@ evaluateExpressionUsing(
     return evaluatePromQLExpression(expression, timestamp, context, {
       cooperative,
       enableDelayedNameRemoval: this.runtime.state.enableDelayedNameRemoval,
-      enableTypeAndUnitLabels: this.runtime.state.enableTypeAndUnitLabels,
       enablePromQLBinopFillModifiers: this.runtime.state.enablePromQLBinopFillModifiers,
       enableExperimentalFunctions: this.runtime.state.enableExperimentalFunctions,
       evaluateSelector: (selector, at, queryContext) => cooperative
@@ -246,16 +248,12 @@ evaluateExpressionUsing(
         : this.runtime.binaryEvaluation.evaluateBinary(
           operator, useBool, left, right, at, queryContext, matching, position,
         ),
-      evaluateAggregate: (aggregate, input, parameter, at, queryContext, dropTypeAndUnitLabels) => cooperative
-        ? evaluateAggregateCooperatively(
-          aggregate,
-          input,
-          parameter,
-          at,
-          queryContext,
-          dropTypeAndUnitLabels,
-        )
-        : evaluateAggregate(aggregate, input, parameter, at, queryContext, dropTypeAndUnitLabels),
+      evaluateAggregate: (aggregate, input, parameter, at, queryContext) =>
+        cooperative
+          ? evaluateAggregateCooperatively(
+            aggregate, input, parameter, at, queryContext,
+          )
+          : evaluateAggregate(aggregate, input, parameter, at, queryContext),
     });
   }
 }

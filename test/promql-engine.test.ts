@@ -1766,11 +1766,11 @@ describe('PromQL query execution', () => {
     });
     expect(experimental.evaluate('max_of(0 / 0, 5)', 3_000)).toEqual({
       kind: 'scalar',
-      value: Number.NaN,
+      value: 5,
     });
     expect(experimental.evaluate('min_of(0 / 0, 5)', 3_000)).toEqual({
       kind: 'scalar',
-      value: Number.NaN,
+      value: 5,
     });
     expect(
       experimental.evaluate('sort_by_label(temperature_celsius, "room")', 3_000)

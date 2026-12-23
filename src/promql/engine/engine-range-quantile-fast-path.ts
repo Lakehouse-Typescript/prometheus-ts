@@ -69,7 +69,6 @@ function buildDirectQuantileRangePlan(
   if (!cached || cached.containsHistograms) {return undefined;}
   const outputLabels = cached.series.map((item) => removeMetricName(
     item.labels,
-    runtime.state.enableTypeAndUnitLabels,
   ));
   const outputKeys = outputLabels.map(labelsFingerprint);
   const seenOutputKeys = new Set<string>();

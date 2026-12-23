@@ -52,7 +52,6 @@ async function prepareAggregateGroupPlan(
     const labels = aggregateLabels(
       preparedSeries[seriesIndex]!.labels,
       expression.grouping,
-      runtime.state.enableTypeAndUnitLabels,
     );
     const key = labelsFingerprint(labels);
     let groupIndex = groupIndexesByLabelKey.get(key);
@@ -299,7 +298,6 @@ function appendAggregateGroupsAtStep(
       },
       timestamp,
       false,
-      runtime.state.enableTypeAndUnitLabels,
       series,
     );
     reserveRangeResultSample(sample);

@@ -55,7 +55,6 @@ export class PromQLHistogramCallEvaluationService {
       timestamp,
       context,
       this.runtime.state.enableDelayedNameRemoval,
-      this.runtime.state.enableTypeAndUnitLabels,
     );
   }
 
@@ -76,7 +75,6 @@ export class PromQLHistogramCallEvaluationService {
         timestamp,
         context,
         this.runtime.state.enableDelayedNameRemoval,
-        this.runtime.state.enableTypeAndUnitLabels,
       );
       appendHistogramQuantileLabels(
         results,
@@ -172,7 +170,6 @@ export class PromQLHistogramCallEvaluationService {
       groups,
       sample,
       this.runtime.state.enableDelayedNameRemoval,
-      this.runtime.state.enableTypeAndUnitLabels,
     );
   }
   evaluateHistogramSummary(

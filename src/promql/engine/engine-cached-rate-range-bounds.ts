@@ -84,7 +84,7 @@ createCachedRateRangeSeries(
       labels,
       outputLabels: this.runtime.state.enableDelayedNameRemoval
         ? labels
-        : removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels),
+        : removeMetricName(labels),
       samples: samples as readonly FloatSample[],
       resetIndexes,
       overlapIndexes,
@@ -146,7 +146,7 @@ async createCachedRateRangeSeriesCooperatively(
       labels,
       outputLabels: this.runtime.state.enableDelayedNameRemoval
         ? labels
-        : removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels),
+        : removeMetricName(labels),
       samples: samplesWithoutStale ?? samples as readonly FloatSample[],
       resetIndexes,
       overlapIndexes,
@@ -195,7 +195,7 @@ createCachedRateAggregatePlan(
     const groups = new Map<string, Readonly<{ index: number; group: CachedRateAggregateGroup }>>();
     const groupIndexes: number[] = [];
     for (const item of series) {
-      const labels = aggregateLabels(item.outputLabels, aggregate.grouping, this.runtime.state.enableTypeAndUnitLabels);
+      const labels = aggregateLabels(item.outputLabels, aggregate.grouping);
       const key = labelsFingerprint(labels);
       const existing = groups.get(key);
       if (existing) {
@@ -263,8 +263,8 @@ createCachedSimpleRangeAggregatePlan(
     for (const item of series) {
       const outputLabels = this.runtime.state.enableDelayedNameRemoval
         ? item.labels
-        : removeMetricName(item.labels, this.runtime.state.enableTypeAndUnitLabels);
-      const labels = aggregateLabels(outputLabels, expression.grouping, this.runtime.state.enableTypeAndUnitLabels);
+        : removeMetricName(item.labels);
+      const labels = aggregateLabels(outputLabels, expression.grouping);
       const key = labelsFingerprint(labels);
       const existing = groups.get(key);
       if (existing) {

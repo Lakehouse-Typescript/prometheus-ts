@@ -236,7 +236,6 @@ export class PromQLCachedRangeFunctionStepsService {
                 ? series.labels
                 : removeMetricName(
                     series.labels,
-                    this.runtime.state.enableTypeAndUnitLabels,
                   ),
               timestamp,
               value,

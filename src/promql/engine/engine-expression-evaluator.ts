@@ -22,7 +22,6 @@ type MaybePromise<T> = T | PromiseLike<T>;
 export type PromQLExpressionEvaluationOperations = Readonly<{
   cooperative: boolean;
   enableDelayedNameRemoval: boolean;
-  enableTypeAndUnitLabels: boolean;
   enablePromQLBinopFillModifiers: boolean;
   enableExperimentalFunctions: boolean;
   evaluateSelector: (
@@ -56,7 +55,6 @@ export type PromQLExpressionEvaluationOperations = Readonly<{
     parameter: PromQLValue | undefined,
     timestamp: number,
     context: PromQLQueryContext,
-    dropTypeAndUnitLabels: boolean,
   ) => MaybePromise<PromQLValue>;
 }>;
 
@@ -128,7 +126,6 @@ export function evaluatePromQLExpression(
               parameter,
               timestamp,
               context,
-              operations.enableTypeAndUnitLabels,
             );
           return expression.parameter
             ? mapMaybe(
@@ -194,13 +191,13 @@ function transformUnarySample(
     return mapMaybe(histogram, (scaled) => {
       const labels = operations.enableDelayedNameRemoval
         ? sample.labels
-        : removeMetricName(sample.labels, operations.enableTypeAndUnitLabels);
+        : removeMetricName(sample.labels);
       return withDropMetricNameMarker({ ...sample, labels, histogram: scaled }, operations.enableDelayedNameRemoval);
     });
   }
   const removesName = operator === '-';
   const labels = removesName && !operations.enableDelayedNameRemoval
-    ? removeMetricName(sample.labels, operations.enableTypeAndUnitLabels)
+    ? removeMetricName(sample.labels)
     : sample.labels;
   return withDropMetricNameMarker(
     sampleWithLabels(sample, labels, removesName ? -sample.value : sample.value),

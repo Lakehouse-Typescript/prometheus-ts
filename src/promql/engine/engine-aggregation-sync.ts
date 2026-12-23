@@ -41,7 +41,6 @@ export function evaluateAggregate(
   parameter: PromQLValue | undefined,
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels = false,
 ): PromQLVector {
   if (isCachedAggregateVector(value, expression)) {return value;}
   if (!cooperativeAggregationNames.has(expression.operator)) {
@@ -49,19 +48,23 @@ export function evaluateAggregate(
   }
   const input = asVector(value, expression.operator);
   if (expression.operator === 'limitk' || expression.operator === 'limit_ratio') {
-    return evaluateLimit(expression, parameter, input.samples, context, dropTypeAndUnitLabels);
+    return evaluateLimit(expression, parameter, input.samples, context);
   }
   if (expression.operator === 'topk' || expression.operator === 'bottomk') {
-    return evaluateTopK(expression, parameter, input.samples, timestamp, context, dropTypeAndUnitLabels);
+    return evaluateTopK(
+      expression, parameter, input.samples, timestamp, context,
+    );
   }
   if (expression.operator === 'quantile') {
-    return evaluateQuantile(expression, parameter, input.samples, timestamp, context, dropTypeAndUnitLabels);
+    return evaluateQuantile(
+      expression, parameter, input.samples, timestamp, context,
+    );
   }
   if (expression.operator === 'count_values') {
-    return evaluateCountValues(expression, parameter, input.samples, timestamp, dropTypeAndUnitLabels);
+    return evaluateCountValues(expression, parameter, input.samples, timestamp);
   }
   if (expression.operator === 'count' || expression.operator === 'group') {
-    return evaluateCountGroup(expression, input.samples, timestamp, dropTypeAndUnitLabels);
+    return evaluateCountGroup(expression, input.samples, timestamp);
   }
   if (expression.operator === 'sum' || expression.operator === 'avg') {
     return evaluateSumAverage(
@@ -70,10 +73,9 @@ export function evaluateAggregate(
       input.samples,
       timestamp,
       context,
-      dropTypeAndUnitLabels,
     );
   }
-  return evaluateStatistical(expression, input.samples, timestamp, context, dropTypeAndUnitLabels);
+  return evaluateStatistical(expression, input.samples, timestamp, context);
 }
 
 function evaluateLimit(
@@ -81,7 +83,6 @@ function evaluateLimit(
   parameter: PromQLValue | undefined,
   samples: readonly PromQLVectorSample[],
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const parameterValue = asScalar(parameter!, expression.operator);
   const count = expression.operator === 'limitk'
@@ -94,7 +95,9 @@ function evaluateLimit(
   if (count === 0 || ratio === 0 || Number.isNaN(ratio)) {return vector([]);}
   const groups = new Map<string, { samples: PromQLVectorSample[] }>();
   for (const sample of samples) {
-    const key = labelsFingerprint(aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels));
+    const key = labelsFingerprint(
+      aggregateLabels(sample.labels, expression.grouping),
+    );
     const group = groups.get(key) ?? { samples: [] };
     if (expression.operator === 'limitk') {
       if (group.samples.length < count!) {group.samples.push(sample);}
@@ -117,7 +120,6 @@ function evaluateTopK(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const count = aggregationKCount(asScalar(parameter!, expression.operator), samples.length);
   if (count === 0) {return vector([]);}
@@ -146,7 +148,7 @@ function evaluateTopK(
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
       continue;
     }
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? { labels, samples: [] };
     group.samples.push(sample);
@@ -213,7 +215,6 @@ function evaluateQuantile(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const q = asScalar(parameter!, 'quantile');
   annotateInvalidQuantile(context, q, aggregateParameterPosition(expression));
@@ -223,7 +224,7 @@ function evaluateQuantile(
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
       continue;
     }
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? { labels, values: [], dropName: false };
     group.values.push(sample.value);
@@ -242,7 +243,6 @@ function evaluateCountValues(
   parameter: PromQLValue | undefined,
   samples: readonly PromQLVectorSample[],
   timestamp: number,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const labelName = validateCountValuesLabelName(
     asString(parameter ?? stringValue(''), 'count_values'),
@@ -253,7 +253,8 @@ function evaluateCountValues(
       ? formatPromQLNativeHistogram(sample.histogram)
       : formatPrometheusFloat(sample.value);
     const labels = normalizeLabels([
-      ...aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels).filter(({ name }) => name !== labelName),
+      ...aggregateLabels(sample.labels, expression.grouping)
+        .filter(({ name }) => name !== labelName),
       { name: labelName, value: valueLabel },
     ]);
     const key = labelsFingerprint(labels);
@@ -268,11 +269,10 @@ function evaluateCountGroup(
   expression: AggregateExpression,
   samples: readonly PromQLVectorSample[],
   timestamp: number,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const groups = new Map<string, { labels: readonly Label[]; count: number; dropName: boolean }>();
   for (const sample of samples) {
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? { labels, count: 0, dropName: false };
     group.count += 1;
@@ -292,11 +292,10 @@ function evaluateSumAverage(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const groups = new Map<string, SumAverageGroup>();
   for (const sample of samples) {
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? createSumAverageGroup(labels);
     updateSumAverageGroup(group, sample, operator);
@@ -306,7 +305,7 @@ function evaluateSumAverage(
   const results: PromQLVectorSample[] = [];
   for (const group of groups.values()) {
     const result = finalizeSumAverageGroup(
-      group, operator, timestamp, dropTypeAndUnitLabels, context,
+      group, operator, timestamp, context,
       aggregateExpressionPosition(expression),
     );
     if (result) {results.push(result);}
@@ -368,7 +367,6 @@ function finalizeSumAverageGroup(
   group: SumAverageGroup,
   operator: 'sum' | 'avg',
   timestamp: number,
-  dropTypeAndUnitLabels: boolean,
   context: PromQLQueryContext,
   position: string,
 ): PromQLVectorSample | undefined {
@@ -408,7 +406,6 @@ function evaluateStatistical(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
 ): PromQLVector {
   const groups = new Map<string, StatisticalGroup>();
   for (const sample of samples) {
@@ -416,7 +413,7 @@ function evaluateStatistical(
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
       continue;
     }
-    const labels = aggregateLabels(sample.labels, expression.grouping, dropTypeAndUnitLabels);
+    const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
     const group = groups.get(key) ?? createStatisticalGroup(labels, expression.operator);
     updateStatisticalGroup(group, sample.value, expression.operator);

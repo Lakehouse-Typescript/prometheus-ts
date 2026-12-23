@@ -17,7 +17,6 @@ export type RangeFunctionArguments = [
   rangeModifier?: SelectorRangeModifier,
   lookbackDeltaMs?: number,
   delayedNameRemoval?: boolean,
-  dropTypeAndUnitLabels?: boolean,
   rangePosition?: string,
 ];
 

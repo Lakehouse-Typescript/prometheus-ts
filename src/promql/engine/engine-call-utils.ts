@@ -98,7 +98,6 @@ export function addClassicHistogramFractionBucket(
   groups: Map<string, ClassicFractionGroup>,
   sample: FloatSample,
   delayedNameRemoval: boolean,
-  dropTypeAndUnitLabels: boolean,
 ): void {
   const boundText = getLabel(sample.labels, 'le');
   if (boundText === undefined) {return;}
@@ -108,7 +107,7 @@ export function addClassicHistogramFractionBucket(
   const key = labelsFingerprint(bucketLabels);
   const labels = normalizeLabels(delayedNameRemoval
     ? bucketLabels
-    : removeMetricName(bucketLabels, dropTypeAndUnitLabels));
+    : removeMetricName(bucketLabels));
   const group = groups.get(key) ?? { labels, buckets: [] };
   group.buckets.push({ upperBound, count: sample.value });
   groups.set(key, group);

@@ -42,28 +42,114 @@ function context(): PromQLQueryContext {
   return { checkTimeout: vi.fn() } as unknown as PromQLQueryContext;
 }
 
+function selectorNames(expression: Expression): string[] {
+  switch (expression.kind) {
+    case 'selector':
+      return [expression.name ?? ''];
+    case 'subquery':
+    case 'unary':
+      return selectorNames(expression.expression);
+    case 'call':
+      return expression.arguments.flatMap(selectorNames);
+    case 'aggregate':
+      return [
+        ...(expression.parameter ? selectorNames(expression.parameter) : []),
+        ...selectorNames(expression.expression),
+      ];
+    case 'binary':
+      return [
+        ...selectorNames(expression.left), ...selectorNames(expression.right),
+      ];
+    default:
+      return [];
+  }
+}
+
+// Mirrors TestDetectHistogramStatsDecoding from Prometheus v3.17.0.
 test('selects histogram statistics only when buckets are unnecessary', () => {
-  const cases: readonly [string, readonly string[]][] = [
-    ['a', []],
-    ['histogram_count(a + b)', ['a', 'b']],
-    ['histogram_count(a == b)', []],
-    ['histogram_sum(a != b)', []],
-    ['histogram_count(a + (b </ c))', ['a']],
-    ['histogram_avg(a + (b >/ c))', ['a']],
-    ['histogram_count(sum by(job)(a))', ['a']],
-    ['histogram_count(topk(2, a))', ['a']],
-    ['histogram_count(count_values("v", a))', []],
-    ['histogram_count(sum_over_time(a[5m]))', ['a']],
-    ['histogram_count(last_over_time(a[5m:1m]))', []],
-    ['histogram_count(changes(a[5m]))', []],
-    ['histogram_count(histogram_quantile(0.5, a))', []],
-    ['timestamp(-a)', ['a']],
-    ['histogram_count(a) + histogram_quantile(0.5, b)', ['a']],
-  ];
-  for (const [query, names] of cases) {
-    const selectors = collectHistogramStatsSelectors(parsePromQL(query));
-    expect([...selectors].map((selector) => selector.name), query)
-      .toEqual(names);
+  const cases: readonly [string, boolean, Readonly<Record<string, boolean>>?][]
+    = [
+      ['metric', false],
+      ['histogram_count(metric)', true],
+      ['histogram_sum(metric)', true],
+      ['histogram_avg(metric)', true],
+      ['histogram_count(rate(metric[1m]))', true],
+      ['histogram_count(sum(rate(metric[1m])))', true],
+      ['histogram_avg(sum by (job) (increase(metric[5m] @ 100)))', true],
+      ['histogram_count(-metric * 2 / 3)', true],
+      ['histogram_count((metric or other) unless third)', true],
+      ['histogram_count(label_replace(last_over_time(metric[5m]), '
+        + '"x", "$1", "y", "(.*)"))', true],
+      ['histogram_count(limitk(1, avg_over_time(metric[5m])))', true],
+      ['histogram_count(metric and count_over_time(other[5m]))', true],
+      ['histogram_count(irate(metric[5m]) and delta(other[5m]) '
+        + 'unless idelta(third[5m]))', true],
+      ['histogram_count(sum_over_time(metric[5m]) '
+        + 'or first_over_time(other[5m]))', true],
+      ['histogram_count(metric and present_over_time(other[5m]) '
+        + 'unless absent_over_time(third[5m]))', true],
+      ['histogram_count(metric and ts_of_first_over_time(other[5m]) '
+        + 'and ts_of_last_over_time(third[5m]))', true],
+      ['histogram_count(sort_by_label(label_join(metric, "x", "-", "job"), '
+        + '"x") or sort_by_label_desc(other, "job"))', true],
+      ['histogram_count(avg(metric) and on() count(other) '
+        + 'and on() group(third))', true],
+      ['histogram_count(limit_ratio(0.5, metric))', true],
+      ['histogram_count(info(rate(metric[5m])))', true],
+      ['histogram_avg(info(metric, {env="prod"}))', true],
+      ['histogram_count(sort(metric))', false],
+      ['histogram_count(topk(2, metric))', false],
+      ['histogram_quantile(0.9, metric)', false],
+      ['histogram_fraction(0, 0.5, metric)', false],
+      ['timestamp(metric)', true],
+      ['start_timestamp(metric)', true],
+      ['absent(metric)', true],
+      ['histogram_stddev(metric)', false],
+      ['histogram_stdvar(metric)', false],
+      ['timestamp(histogram_stddev(metric))', false],
+      ['timestamp(histogram_stdvar(metric))', false],
+      ['histogram_count(last_over_time(metric[5m:1m]))', false],
+      ['max_over_time(histogram_count(metric)[5m:1m])', false],
+      ['histogram_count(metric == other)', false],
+      ['histogram_count(metric != other)', false],
+      ['timestamp(metric != other)', false],
+      ['absent(metric == other)', false],
+      ['histogram_count(metric + other)', false],
+      ['histogram_count(first_over_time(metric[2m]) '
+        + '- last_over_time(metric[2m]))', false],
+      ['histogram_count(metric + (other - third))', false],
+      ['timestamp(changes(metric[5m]))', false],
+      ['timestamp(count_values("value", metric))', false],
+      ['timestamp(resets(metric[5m]) > 0)', false],
+      ['absent(resets(metric[5m]) > 0)', false],
+      ['histogram_count(metric and changes(other[5m]) > 0)', true,
+        { other: false }],
+      ['histogram_count(metric and on() count_values("value", other))', true,
+        { other: false }],
+      ['histogram_count(metric) + histogram_quantile(0.9, other)', true,
+        { other: false }],
+      ['histogram_sum(metric </ 5)', false],
+      ['histogram_count(increase(metric[5m])) == 0', true],
+      ['histogram_sum(rate(metric[5m])) != 0', true],
+      ['histogram_count(metric) > 0', true],
+      ['histogram_count(metric) == histogram_count(other)', true],
+      ['histogram_count(metric) != histogram_sum(other)', true],
+      ['count_values("value", histogram_sum(metric))', true],
+      ['timestamp(metric) == 0', true],
+      ['histogram_quantile(0.9, histogram_count(metric))', true],
+    ];
+  for (const [query, skip, overrides = {}] of cases) {
+    const expression = parsePromQL(query, {
+      enableExperimentalFunctions: true,
+    });
+    const selected = new Set(
+      [...collectHistogramStatsSelectors(expression)]
+        .map((selector) => selector.name),
+    );
+    for (const name of selectorNames(expression)) {
+      expect(selected.has(name), `${query}: ${name}`)
+        .toBe(overrides[name] ?? skip);
+    }
   }
 
   const selector = parsePromQL('a');

@@ -7,11 +7,9 @@ import { type PromQLQueryContext } from './engine-query-cost.js';
 export const maxSignedInteger = 9_223_372_036_854_775_807n;
 
 const immutableLabelSets = new WeakSet<readonly Label[]>();
-const absentLabelsBySelector = new WeakMap<
-  Expression,
-  Map<boolean, readonly Label[]>
->();
-const metricNameRemovedLabelCache = new WeakMap<readonly Label[], Map<boolean, readonly Label[]>>();
+const absentLabelsBySelector = new WeakMap<Expression, readonly Label[]>();
+const metricNameRemovedLabelCache =
+  new WeakMap<readonly Label[], readonly Label[]>();
 const binaryResultLabelsCache = new WeakMap<
   readonly Label[],
   WeakMap<readonly Label[], Map<string, readonly Label[]>>
@@ -187,37 +185,37 @@ export function asString(value: PromQLValue, context: string): string {
   return value.value;
 }
 
-export function removeMetricName(labels: readonly Label[], dropTypeAndUnitLabels = false): readonly Label[] {
+// Prometheus treats __name__, __type__, and __unit__ as metadata labels and
+// always removes them together, independent of the type-and-unit feature flag.
+export function isMetadataLabel(name: string): boolean {
+  return name === '__name__' || name === '__type__' || name === '__unit__';
+}
+
+export function removeMetricName(labels: readonly Label[]): readonly Label[] {
   const cacheable = hasImmutableLabels(labels);
-  const cached = cacheable ? metricNameRemovedLabelCache.get(labels)?.get(dropTypeAndUnitLabels) : undefined;
+  const cached = cacheable
+    ? metricNameRemovedLabelCache.get(labels) : undefined;
   if (cached) {return cached;}
-  const filtered = labels.filter(({ name }) => name !== '__name__'
-    && (!dropTypeAndUnitLabels || (name !== '__type__' && name !== '__unit__')));
+  const filtered = labels.filter(({ name }) => !isMetadataLabel(name));
   if (!cacheable) {return filtered;}
   const result = Object.freeze(filtered);
-  const entries = metricNameRemovedLabelCache.get(labels) ?? new Map<boolean, readonly Label[]>();
-  entries.set(dropTypeAndUnitLabels, result);
-  metricNameRemovedLabelCache.set(labels, entries);
+  metricNameRemovedLabelCache.set(labels, result);
   return result;
 }
 
-export function labelsForAbsent(expression: Expression | undefined, dropTypeAndUnitLabels = false): readonly Label[] {
+export function labelsForAbsent(
+  expression: Expression | undefined,
+): readonly Label[] {
   if (expression?.kind !== 'selector') {return [];}
   const cacheable = Object.isFrozen(expression)
     && Object.isFrozen(expression.matchers)
     && expression.matchers.every((matcher) => Object.isFrozen(matcher));
-  const cached = cacheable
-    ? absentLabelsBySelector.get(expression)?.get(dropTypeAndUnitLabels)
-    : undefined;
+  const cached = cacheable ? absentLabelsBySelector.get(expression) : undefined;
   if (cached) {return cached;}
   const seen = new Set<string>();
   const exact = new Map<string, string>();
   for (const { name, operator, value } of expression.matchers) {
-    if (name === '__name__'
-      || (dropTypeAndUnitLabels
-        && (name === '__type__' || name === '__unit__'))) {
-      continue;
-    }
+    if (isMetadataLabel(name)) {continue;}
     if (operator === '=' && !seen.has(name)) {
       seen.add(name);
       exact.set(name, value);
@@ -228,33 +226,25 @@ export function labelsForAbsent(expression: Expression | undefined, dropTypeAndU
   const labels = normalizeLabels(
     [...exact].map(([name, value]) => ({ name, value })),
   );
-  if (cacheable) {
-    const cachedByFeature =
-      absentLabelsBySelector.get(expression) ??
-      new Map<boolean, readonly Label[]>();
-    cachedByFeature.set(dropTypeAndUnitLabels, labels);
-    absentLabelsBySelector.set(expression, cachedByFeature);
-  }
+  if (cacheable) {absentLabelsBySelector.set(expression, labels);}
   return labels;
 }
 
 export function labelsForMatching(
   labels: readonly Label[],
   matching?: VectorMatching,
-  dropTypeAndUnitLabels = false,
 ): readonly Label[] {
-  if (!matching) {return removeMetricName(labels, dropTypeAndUnitLabels);}
+  if (!matching) {return removeMetricName(labels);}
   const selected = new Set(matching.labels);
   if (matching.mode === 'on') {return labels.filter(({ name }) => selected.has(name));}
-  return labels.filter(({ name }) => name !== '__name__'
-    && (!dropTypeAndUnitLabels || (name !== '__type__' && name !== '__unit__'))
-    && !selected.has(name));
+  return labels.filter(
+    ({ name }) => !isMetadataLabel(name) && !selected.has(name),
+  );
 }
 
 export function matchingKey(
   labels: readonly Label[],
   matching?: VectorMatching,
-  dropTypeAndUnitLabels = false,
 ): string {
   if (matching?.mode === 'on') {
     if (hasImmutableLabels(labels)) {
@@ -272,7 +262,7 @@ export function matchingKey(
     }
     return labelsFingerprint(matching.labels.map((name) => ({ name, value: getLabel(labels, name) ?? '' })));
   }
-  return labelsFingerprint(labelsForMatching(labels, matching, dropTypeAndUnitLabels));
+  return labelsFingerprint(labelsForMatching(labels, matching));
 }
 
 export function resultLabels(
@@ -282,10 +272,11 @@ export function resultLabels(
   operator: string,
   useBool: boolean,
   delayedNameRemoval = false,
-  dropTypeAndUnitLabels = false,
 ): readonly Label[] {
   const canCache = hasImmutableLabels(left.labels) && hasImmutableLabels(right.labels);
-  const optionKey = `${operator}\0${Number(useBool)}\0${Number(delayedNameRemoval)}\0${Number(dropTypeAndUnitLabels)}\0${vectorMatchingResultLabelsKey(matching)}`;
+  const optionKey = `${operator}\0${Number(useBool)}\0`
+    + `${Number(delayedNameRemoval)}\0`
+    + vectorMatchingResultLabelsKey(matching);
   let resultLabelsByOption: Map<string, readonly Label[]> | undefined;
   if (canCache) {
     let labelsByRight = binaryResultLabelsCache.get(left.labels);
@@ -305,8 +296,9 @@ export function resultLabels(
   const trimming = operator === '</' || operator === '>/';
   const preserveName = (comparison || trimming) && !useBool
     && (matching?.mode !== 'on' || matching?.cardinality !== undefined);
-  const labels = new Map((preserveName || delayedNameRemoval ? base : removeMetricName(base, dropTypeAndUnitLabels))
-    .map(({ name, value }) => [name, value]));
+  const outputBase = preserveName || delayedNameRemoval
+    ? base : removeMetricName(base);
+  const labels = new Map(outputBase.map(({ name, value }) => [name, value]));
   applyVectorMatching(labels, matching);
   applyIncludedLabels(labels, includeFrom, includeNames);
   restoreComparisonMetricName(labels, right.labels, comparison, useBool, matching);

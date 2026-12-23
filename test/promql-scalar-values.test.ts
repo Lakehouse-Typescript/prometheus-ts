@@ -40,15 +40,21 @@ test('scalar ignores histograms and requires exactly one float', async () => {
   });
 });
 
+// min_of and max_of follow the min and max aggregators: NaN only results
+// when both arguments are NaN, and equal values keep the first argument.
 test.each([
-  ['min_of(NaN, 3)', Number.NaN],
-  ['min_of(3, NaN)', Number.NaN],
-  ['max_of(NaN, 3)', Number.NaN],
-  ['max_of(3, NaN)', Number.NaN],
+  ['min_of(NaN, 3)', 3],
+  ['min_of(3, NaN)', 3],
+  ['max_of(NaN, 3)', 3],
+  ['max_of(3, NaN)', 3],
+  ['min_of(NaN, NaN)', Number.NaN],
+  ['max_of(NaN, NaN)', Number.NaN],
   ['min_of(NaN, -Inf)', -Infinity],
   ['max_of(Inf, NaN)', Infinity],
-  ['min_of(0, -0)', -0],
-  ['max_of(-0, 0)', 0],
+  ['min_of(0, -0)', 0],
+  ['min_of(-0, 0)', -0],
+  ['max_of(-0, 0)', -0],
+  ['max_of(0, -0)', 0],
 ])('evaluates %s with Prometheus scalar semantics', async (query, value) => {
   const expected = { kind: 'scalar', value };
   expect(engine.evaluate(query, 1_000)).toEqual(expected);

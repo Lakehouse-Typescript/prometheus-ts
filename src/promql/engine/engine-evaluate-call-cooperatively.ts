@@ -444,7 +444,6 @@ export class PromQLCooperativeCallEvaluationService {
       result.push({
         labels: removeMetricName(
           item.labels,
-          this.runtime.state.enableTypeAndUnitLabels,
         ),
         timestamp,
         value,
@@ -538,7 +537,6 @@ export class PromQLCooperativeCallEvaluationService {
           rangeModifier,
           context.lookbackDeltaMs,
           this.runtime.state.enableDelayedNameRemoval,
-          this.runtime.state.enableTypeAndUnitLabels,
           name === 'integral'
             ? argumentPosition(expression, 1) : rangePosition(expression),
         );

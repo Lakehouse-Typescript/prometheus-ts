@@ -50,7 +50,7 @@ function* evaluateRangeFunctionSeriesSteps(
   if (!(yield* validateExtendedHistogramRange(options, data))) {return null;}
   const dropsName = rangeFunctionDropsMetricName(options, data);
   const labels = dropsName && !options.delayedNameRemoval
-    ? removeMetricName(data.series.labels, options.dropTypeAndUnitLabels)
+    ? removeMetricName(data.series.labels)
     : data.series.labels;
   const basic = yield* evaluateBasicRangeFunctionSteps(options, data, progress);
   if (basic !== undefined) {return finalizeRangeFunctionSample(options, data, basic, dropsName);}
@@ -117,7 +117,7 @@ function finalizeRangeFunctionSample(
   const finalizedSample = dropsName && !options.delayedNameRemoval
     ? Object.freeze({
       ...sample,
-      labels: removeMetricName(sample.labels, options.dropTypeAndUnitLabels),
+      labels: removeMetricName(sample.labels),
     })
     : sample;
   if ((options.name === 'rate' || options.name === 'increase') && !isNativeHistogramSample(sample)) {

@@ -3,6 +3,7 @@ import type { AggregateExpression } from '../ast.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { type FloatSample } from '../../model/sample.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
+import { isMetadataLabel } from './engine-label-matching.js';
 
 const emptyAggregatedLabels: readonly Label[] = Object.freeze([]);
 type AggregateGrouping = NonNullable<AggregateExpression['grouping']>;
@@ -15,7 +16,7 @@ type AggregateLabelCacheEntry = Readonly<{
 const immutableLabelSets = new WeakSet<readonly Label[]>();
 const aggregateLabelCache = new WeakMap<
   readonly Label[],
-  WeakMap<object, Map<boolean, AggregateLabelCacheEntry>>
+  WeakMap<object, AggregateLabelCacheEntry>
 >();
 
 function isImmutableLabelSet(labels: readonly Label[]): boolean {
@@ -45,15 +46,48 @@ function aggregateCacheEntryMatches(
   return true;
 }
 
+// Share normalized labels and fingerprints across series in the same group.
+const singleLabelGroups = new WeakMap<AggregateGrouping, {
+  name: string;
+  values: Map<string, readonly Label[]>;
+}>();
+
+function groupByOneLabel(
+  labels: readonly Label[],
+  grouping: AggregateGrouping,
+  name: string,
+): readonly Label[] {
+  let match: Label | undefined;
+  for (const label of labels) {
+    if (label.name !== name) {continue;}
+    if (match) {return normalizeLabels([match, label]);}
+    match = label;
+  }
+  if (!match) {return emptyAggregatedLabels;}
+  let groups = singleLabelGroups.get(grouping);
+  if (groups?.name !== name) {
+    groups = { name, values: new Map() };
+    singleLabelGroups.set(grouping, groups);
+  }
+  const cached = groups.values.get(match.value);
+  if (cached) {return cached;}
+  const result = normalizeLabels([match]);
+  // Bound retention for high-cardinality labels on reusable expressions.
+  if (groups.values.size < 1_024) {groups.values.set(match.value, result);}
+  return result;
+}
+
 export function aggregateLabels(
   labels: readonly Label[],
   grouping: AggregateExpression['grouping'],
-  dropTypeAndUnitLabels = false,
 ): readonly Label[] {
   if (!grouping) {return emptyAggregatedLabels;}
   const cacheable = isImmutableLabelSet(labels);
+  if (cacheable && grouping.mode === 'by' && grouping.labels.length === 1) {
+    return groupByOneLabel(labels, grouping, grouping.labels[0]!);
+  }
   const cached = cacheable
-    ? aggregateLabelCache.get(labels)?.get(grouping)?.get(dropTypeAndUnitLabels)
+    ? aggregateLabelCache.get(labels)?.get(grouping)
     : undefined;
   if (cached && aggregateCacheEntryMatches(cached, grouping)) {
     return cached.result;
@@ -61,21 +95,17 @@ export function aggregateLabels(
   const selected = new Set(grouping.labels);
   const result = grouping.mode === 'by'
     ? normalizeLabels(labels.filter(({ name }) => selected.has(name)))
-    : normalizeLabels(labels.filter(({ name }) => name !== '__name__'
-      && (!dropTypeAndUnitLabels || (name !== '__type__' && name !== '__unit__'))
+    : normalizeLabels(labels.filter(({ name }) => !isMetadataLabel(name)
       && !selected.has(name)));
   if (cacheable) {
     const byGrouping =
       aggregateLabelCache.get(labels) ??
-      new WeakMap<object, Map<boolean, AggregateLabelCacheEntry>>();
-    const entries =
-      byGrouping.get(grouping) ?? new Map<boolean, AggregateLabelCacheEntry>();
-    entries.set(dropTypeAndUnitLabels, {
+      new WeakMap<object, AggregateLabelCacheEntry>();
+    byGrouping.set(grouping, {
       mode: grouping.mode,
       labels: [...grouping.labels],
       result,
     });
-    byGrouping.set(grouping, entries);
     aggregateLabelCache.set(labels, byGrouping);
   }
   return result;

@@ -143,8 +143,8 @@ export class PromQLRangeCachePreparationService {
       for (const item of cached.series) {
         const inputLabels = this.runtime.state.enableDelayedNameRemoval
           ? item.labels
-          : removeMetricName(item.labels, this.runtime.state.enableTypeAndUnitLabels);
-        const labels = aggregateLabels(inputLabels, node.grouping, this.runtime.state.enableTypeAndUnitLabels);
+          : removeMetricName(item.labels);
+        const labels = aggregateLabels(inputLabels, node.grouping);
         labelPlan.set(inputLabels, { labels, key: labelsFingerprint(labels) });
       }
       return labelPlan;

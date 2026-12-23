@@ -1,7 +1,7 @@
 # PromQL performance comparison
 
 This benchmark compares the TypeScript query engine with the upstream Prometheus
-Go query engine from `v3.16.0` (`e2e28adeee2c5883d000fc82aca6008cfbf7e96d`). Its
+Go query engine from `v3.17.0` (`09044a3c117f4690a75518ae0ef591a9c7181939`). Its
 workloads cover instant selectors, label matchers, range functions,
 aggregations, label functions, vector joins, and classic histogram queries. They
 follow Prometheus query benchmark categories.
@@ -21,7 +21,7 @@ node benchmarks/promql/run-compare.mjs
 ```
 
 The runner fetches the pinned upstream tag into a temporary directory. Set
-`PROMETHEUS_GO_DIR` to a local `v3.16.0` checkout to reuse it across runs.
+`PROMETHEUS_GO_DIR` to a local `v3.17.0` checkout to reuse it across runs.
 
 Use `PROMQL_BENCH_TARGET_MS` to set the target duration for each trial and
 `PROMQL_BENCH_TRIALS` to change the trial count. For example:
@@ -39,13 +39,13 @@ per-workload latencies for focused profiling.
 
 ## Upstream compatibility suite
 
-Run the pinned Prometheus v3.16.0 query fixtures with
+Run the pinned Prometheus v3.17.0 query fixtures with
 
 ```sh
 npm run test:promql-upstream
 ```
 
-The pinned fixtures are available in `test/fixtures/promql-upstream-v3.16.0`.
+The pinned fixtures are available in `test/fixtures/promql-upstream-v3.17.0`.
 The runner verifies each SHA-256 checksum against `upstream-manifest.json`.
 Set `PROMQL_UPSTREAM_DIR` to use another directory of verified fixtures.
 The same cases run in the test suite and contribute to coverage.

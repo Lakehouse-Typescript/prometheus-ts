@@ -63,14 +63,12 @@ export class PromQLCooperativeVectorBinaryService {
     const leftByKey = await buildVectorMatchIndexCooperatively(
       left.samples,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
     );
     const rightByKey = await buildVectorMatchIndexCooperatively(
       right.samples,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
     );
@@ -81,7 +79,6 @@ export class PromQLCooperativeVectorBinaryService {
       leftByKey,
       rightByKey,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
     );
@@ -94,7 +91,6 @@ export class PromQLCooperativeVectorBinaryService {
       rightByKey,
       cardinality,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
     );
@@ -175,7 +171,6 @@ export class PromQLCooperativeVectorBinaryService {
       rightByKey,
       cardinality,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       context,
       progress,
       appendPair,
@@ -186,7 +181,6 @@ export class PromQLCooperativeVectorBinaryService {
       leftByKey,
       rightByKey,
       vectorMatching,
-      this.runtime.state.enableTypeAndUnitLabels,
       timestamp,
       context,
       progress,
@@ -228,7 +222,6 @@ export class PromQLCooperativeVectorBinaryService {
       const key = vectorMatchKey(
         leftSample.labels,
         vectorMatching,
-        this.runtime.state.enableTypeAndUnitLabels,
         context,
       );
       if (
@@ -236,7 +229,6 @@ export class PromQLCooperativeVectorBinaryService {
           vectorMatchKey(
             rightSample.labels,
             vectorMatching,
-            this.runtime.state.enableTypeAndUnitLabels,
             context,
           ) ||
         seen.has(key)
@@ -303,7 +295,6 @@ export class PromQLCooperativeVectorBinaryService {
       resultKeys,
       position,
       delayedNameRemoval: this.runtime.state.enableDelayedNameRemoval,
-      enableTypeAndUnitLabels: this.runtime.state.enableTypeAndUnitLabels,
     });
   }
 
@@ -327,7 +318,6 @@ export class PromQLCooperativeVectorBinaryService {
       resultKeys,
       position,
       delayedNameRemoval: this.runtime.state.enableDelayedNameRemoval,
-      enableTypeAndUnitLabels: this.runtime.state.enableTypeAndUnitLabels,
     });
   }
 }

@@ -16,10 +16,9 @@ export function scalarFromVector(input: PromQLVector): number {
 export function scalarExtrema(
   name: 'min_of' | 'max_of', left: number, right: number,
 ): number {
+  // Match the min and max aggregators: NaN only results when both are NaN.
   if (name === 'min_of') {
-    if (left === -Infinity || right === -Infinity) {return -Infinity;}
-    return Math.min(left, right);
+    return left > right || Number.isNaN(left) ? right : left;
   }
-  if (left === Infinity || right === Infinity) {return Infinity;}
-  return Math.max(left, right);
+  return left < right || Number.isNaN(left) ? right : left;
 }

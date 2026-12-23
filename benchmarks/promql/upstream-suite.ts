@@ -36,14 +36,14 @@ export async function runFile(
   name: string, source: string, execution: 'sync' | 'async' = 'sync',
 ) {
   let storage = new UpstreamStorage();
-  let engine = createEngine(storage, name);
+  let engine = createEngine(storage);
   let passed = 0;
   const failures: string[] = [];
   for (const { line, command, body } of commands(source)) {
     try {
       if (command === 'clear') {
         storage = new UpstreamStorage();
-        engine = createEngine(storage, name);
+        engine = createEngine(storage);
         continue;
       }
       const load = /^load(_with_nhcb)?\s+(\S+)$/u.exec(command);
@@ -196,14 +196,13 @@ export async function runFile(
   return { passed, failures };
 }
 
-function createEngine(
-  storage: UpstreamStorage, name: string,
-): PromQLQueryEngine {
+// Match the engine options of the upstream promqltest harness, which leaves
+// the type-and-unit labels feature disabled for every fixture.
+function createEngine(storage: UpstreamStorage): PromQLQueryEngine {
   return new PromQLQueryEngine(storage, {
     enableExperimentalFunctions: true,
     enableUnquotedUTF8Names: true,
     enablePromQLBinopFillModifiers: true,
-    enableTypeAndUnitLabels: name === 'type_and_unit.test',
     enableDelayedNameRemoval: true,
   });
 }

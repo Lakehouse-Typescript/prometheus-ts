@@ -72,7 +72,7 @@ try {
   if (!goSourceDirectory) {
     goSourceDirectory = join(temporaryDirectory, 'prometheus-go');
     await run('git', [
-      'clone', '--filter=blob:none', '--depth=1', '--branch=v3.16.0',
+      'clone', '--filter=blob:none', '--depth=1', '--branch=v3.17.0',
       'https://github.com/prometheus/prometheus.git', goSourceDirectory,
     ], repositoryRoot, environment, false);
   }

@@ -274,7 +274,7 @@ export class PromQLCachedRegressionRangeService {
       } else {
         const labels = this.runtime.state.enableDelayedNameRemoval
           ? series.labels
-          : removeMetricName(series.labels, this.runtime.state.enableTypeAndUnitLabels);
+          : removeMetricName(series.labels);
         result.push(withDropMetricNameMarker({ labels, timestamp, value }, this.runtime.state.enableDelayedNameRemoval));
       }
     }

@@ -234,11 +234,7 @@ describe('cached PromQL range bounds coverage', () => {
     );
     expect(safe).toMatchObject({
       groupedRateSafe: true,
-      outputLabels: [
-        { name: '__type__', value: 'counter' },
-        { name: '__unit__', value: 'requests' },
-        { name: 'job', value: 'api' },
-      ],
+      outputLabels: [{ name: 'job', value: 'api' }],
     });
     expect(
       cached.subject.createCachedRateRangeSeries(labels, [], context()),

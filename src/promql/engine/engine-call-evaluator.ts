@@ -243,7 +243,6 @@ export class PromQLCallEvaluationService {
           {
             labels: labelsForAbsent(
               argument,
-              this.runtime.state.enableTypeAndUnitLabels,
             ),
             timestamp,
             value: 1,
@@ -295,7 +294,6 @@ export class PromQLCallEvaluationService {
           {
             labels: labelsForAbsent(
               argument,
-              this.runtime.state.enableTypeAndUnitLabels,
             ),
             timestamp,
             value: 1,
@@ -435,7 +433,7 @@ export class PromQLCallEvaluationService {
   metricOutputLabels(labels: readonly Label[]): readonly Label[] {
     return this.runtime.state.enableDelayedNameRemoval
       ? labels
-      : removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels);
+      : removeMetricName(labels);
   }
 
   evaluateRangeCount(
@@ -740,7 +738,6 @@ export class PromQLCallEvaluationService {
       metadata.rangeModifier,
       context.lookbackDeltaMs,
       this.runtime.state.enableDelayedNameRemoval,
-      this.runtime.state.enableTypeAndUnitLabels,
       name === 'integral'
         ? argumentPosition(expression, 1) : rangePosition(expression),
     );
@@ -789,7 +786,6 @@ export class PromQLCallEvaluationService {
       timestamp,
       parameters,
       this.runtime.state.enableDelayedNameRemoval,
-      this.runtime.state.enableTypeAndUnitLabels,
       context.step === 0,
     );
   }

@@ -191,7 +191,8 @@ evaluateVectorVectorBinary(
     if (vectorMatching?.cardinality && isSetOperator(operator)) {
       throw new TypeError('Set operators do not accept group_left or group_right');
     }
-    const matchKey = (labels: readonly Label[]): string => matchingKey(labels, vectorMatching, this.runtime.state.enableTypeAndUnitLabels);
+    const matchKey = (labels: readonly Label[]): string =>
+      matchingKey(labels, vectorMatching);
     const cardinality = vectorMatching?.cardinality ?? 'one-to-one';
     if (!isSetOperator(operator)
       && cardinality !== 'many-to-one'
@@ -237,7 +238,10 @@ evaluateVectorVectorBinary(
       leftByKey, rightByKey, cardinality, vectorMatching,
     );
     const pairs = buildBinaryPairs(left, right, leftByKey, rightByKey, matchKey, cardinality);
-    appendFillPairs(pairs, left, right, leftByKey, rightByKey, matchKey, vectorMatching, timestamp, this.runtime.state.enableTypeAndUnitLabels);
+    appendFillPairs(
+      pairs, left, right, leftByKey, rightByKey, matchKey, vectorMatching,
+      timestamp,
+    );
     const results: PromQLVectorSample[] = [];
     const resultKeys = new Set<string>();
     for (const pair of pairs) {
@@ -274,13 +278,13 @@ validateVectorCardinality(
   ): void {
     const validation = validateVectorMatchGroups(
       leftByKey, rightByKey, cardinality, matching,
-      this.runtime.state.enableTypeAndUnitLabels,
     );
     while (!validation.next().done) {}
   }
 
 binaryOutputLabels(labels: readonly Label[], dropName: boolean): readonly Label[] {
-    return dropName && !this.runtime.state.enableDelayedNameRemoval ? removeMetricName(labels, this.runtime.state.enableTypeAndUnitLabels) : labels;
+    return dropName && !this.runtime.state.enableDelayedNameRemoval
+      ? removeMetricName(labels) : labels;
   }
 
 markBinaryOutput<T extends object>(sample: T, dropName: boolean, source: PromQLVectorSample): T {
@@ -337,21 +341,28 @@ function appendFillPairs(
   matchKey: (labels: readonly Label[]) => string,
   vectorMatching: VectorMatching | undefined,
   timestamp: number,
-  enableTypeAndUnitLabels: boolean,
 ): void {
   const fillValues = vectorMatching?.fillValues;
   if (fillValues?.right !== undefined) {
     for (const leftSample of left.samples) {
       if (!rightByKey.has(matchKey(leftSample.labels))) {pairs.push({
         left: leftSample,
-        right: { labels: labelsForMatching(leftSample.labels, vectorMatching, enableTypeAndUnitLabels), timestamp, value: fillValues.right },
+        right: {
+          labels: labelsForMatching(leftSample.labels, vectorMatching),
+          timestamp,
+          value: fillValues.right,
+        },
       });}
     }
   }
   if (fillValues?.left !== undefined) {
     for (const rightSample of right.samples) {
       if (!leftByKey.has(matchKey(rightSample.labels))) {pairs.push({
-        left: { labels: labelsForMatching(rightSample.labels, vectorMatching, enableTypeAndUnitLabels), timestamp, value: fillValues.left },
+        left: {
+          labels: labelsForMatching(rightSample.labels, vectorMatching),
+          timestamp,
+          value: fillValues.left,
+        },
         right: rightSample,
       });}
     }

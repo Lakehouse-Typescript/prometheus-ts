@@ -7,13 +7,17 @@
     "40640c64b8159cb052518d4022935ee2",
     "5357ee04aebedea519d03a505244395d"
   ],
+  "bitwise.test": [
+    "72fda467fd188ef9befbd2b6301833d2",
+    "e66930659cb2a0a14b8d1c25cc88e29f"
+  ],
   "collision.test": [
     "7d477979b45192d1aa2ba7bc1928e16c",
     "69fe8c84babe74e010f2cbc4f4b2c412"
   ],
   "duration_expression.test": [
-    "b3b177b6792c4a28ee57c605a9fba3c0",
-    "5b4c1e1b81a3bf34014b240cfe550163"
+    "6579fb62b931f2a542241358776b199f",
+    "e3f10a4d0f6d39ad4936a9f25b5b2cef"
   ],
   "extended_vectors.test": [
     "03b8988ed88c5f839e8662efaaf18529",
@@ -24,8 +28,8 @@
     "05c4edc5d0520b7cdaa89c8f802e38b3"
   ],
   "functions.test": [
-    "cd865df00476310e4d1da07512e37fe3",
-    "f7f4f79515ceb8f17080feea27b55581"
+    "b5fa83eff84f67e60e8010444d8632a6",
+    "ec207e1b196819b65d01ee9c04d5eb0e"
   ],
   "histograms.test": [
     "9b9ba67ba0c9903b6396f79d1abe6b7b",
@@ -48,8 +52,8 @@
     "639a79cb1bfba3ecb7a6a0006e6095c2"
   ],
   "native_histograms.test": [
-    "569c05e6c22394654ab3f75238225d37",
-    "ca5efd2be96557a4fec65dba166f95fb"
+    "533098f7d6c2e6cf1beed49842521704",
+    "e01608f332c2cea070770c1e3da97492"
   ],
   "operators.test": [
     "5caf8c4c26e3e492ea98fabc4f326222",

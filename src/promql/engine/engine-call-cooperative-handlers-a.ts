@@ -63,7 +63,6 @@ if (name === 'histogram_quantile') {
         timestamp,
         context,
         this.runtime.state.enableDelayedNameRemoval,
-        this.runtime.state.enableTypeAndUnitLabels,
       );
     }
     return undefined;
@@ -90,7 +89,6 @@ if (name === 'histogram_quantiles') {
           timestamp,
           context,
           this.runtime.state.enableDelayedNameRemoval,
-          this.runtime.state.enableTypeAndUnitLabels,
         );
         for (const sample of quantileResult.samples) {
           const labels = new Map(sample.labels.map(({ name: label, value }) => [label, value]));
@@ -141,7 +139,8 @@ if (name === 'histogram_fraction') {
               histogramInputPosition(input), 'fraction');
           }
           results.push(withDropMetricNameMarker({
-            labels: this.runtime.state.enableDelayedNameRemoval ? sample.labels : removeMetricName(sample.labels, this.runtime.state.enableTypeAndUnitLabels),
+            labels: this.runtime.state.enableDelayedNameRemoval
+              ? sample.labels : removeMetricName(sample.labels),
             timestamp,
             value: fraction.value,
           }, this.runtime.state.enableDelayedNameRemoval || hasDropMetricNameMarker(sample)));
@@ -186,7 +185,7 @@ if (name === 'histogram_fraction') {
     const group = groups.get(key) ?? {
       labels: normalizeLabels(this.runtime.state.enableDelayedNameRemoval
         ? bucketLabels
-        : removeMetricName(bucketLabels, this.runtime.state.enableTypeAndUnitLabels)),
+        : removeMetricName(bucketLabels)),
       buckets: [],
     };
     group.buckets.push({ upperBound, count: sample.value });
@@ -200,7 +199,11 @@ if (name === 'absent') {
       if (input.kind !== 'vector') {throw new TypeError('absent expects an instant vector');}
       return input.samples.length > 0
         ? vector([])
-        : vector([{ labels: labelsForAbsent(expression.arguments[0]!, this.runtime.state.enableTypeAndUnitLabels), timestamp, value: 1 }]);
+        : vector([{
+          labels: labelsForAbsent(expression.arguments[0]!),
+          timestamp,
+          value: 1,
+        }]);
     }
     return undefined;
   }
@@ -229,7 +232,7 @@ if (name === 'absent') {
       : await this.hasSamplesInRangeValue(argument, timestamp, context);
     return hasSamples
       ? vector([])
-      : vector([{ labels: labelsForAbsent(argument, this.runtime.state.enableTypeAndUnitLabels), timestamp, value: 1 }]);
+      : vector([{ labels: labelsForAbsent(argument), timestamp, value: 1 }]);
   }
 
   async hasSamplesInSelectorRange(

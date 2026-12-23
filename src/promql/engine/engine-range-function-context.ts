@@ -18,7 +18,6 @@ export type RangeFunctionOptions = Readonly<{
   rangeModifier: SelectorRangeModifier | undefined;
   lookbackDeltaMs: number;
   delayedNameRemoval: boolean;
-  dropTypeAndUnitLabels: boolean;
   enableTypeAndUnitLabels: boolean;
   rangePosition: string;
 }>;
@@ -60,7 +59,6 @@ export function rangeFunctionOptionsFromArguments(
     rangeModifier,
     lookbackDeltaMs = 0,
     delayedNameRemoval = false,
-    dropTypeAndUnitLabels = false,
     rangePosition = 'unknown position',
   ] = args;
   return {
@@ -76,7 +74,6 @@ export function rangeFunctionOptionsFromArguments(
     rangeModifier,
     lookbackDeltaMs,
     delayedNameRemoval,
-    dropTypeAndUnitLabels,
     enableTypeAndUnitLabels,
     rangePosition,
   };

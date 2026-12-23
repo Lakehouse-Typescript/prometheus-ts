@@ -65,7 +65,6 @@ export async function evaluateGroupedAggregateCooperatively(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
   context: PromQLQueryContext,
-  dropTypeAndUnitLabels: boolean,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
   const floating =
@@ -88,7 +87,6 @@ export async function evaluateGroupedAggregateCooperatively(
       aggregateLabels(
         sample.labels,
         expression.grouping,
-        dropTypeAndUnitLabels,
       );
     const key = prepared?.key ?? labelsFingerprint(labels);
     const group =

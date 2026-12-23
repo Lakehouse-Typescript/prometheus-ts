@@ -57,8 +57,20 @@ const durationPrecedence: Readonly<Record<DurationOperator, number>> = {
 
 const legacyMetricName = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/u;
 const legacyLabelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
+// The lexer keeps invalid UTF-8 bytes as lone surrogates U+DC80..U+DCFF.
+const invalidUtf8Bytes = /[\udc80-\udcff]/gu;
+
 function quote(value: string): string {
-  return JSON.stringify(value);
+  // Print preserved bytes back as \xNN, as Go's strconv.Quote does, so the
+  // output parses to the same value.
+  let output = '';
+  let start = 0;
+  for (const match of value.matchAll(invalidUtf8Bytes)) {
+    output += JSON.stringify(value.slice(start, match.index)).slice(1, -1);
+    output += `\\x${(match[0].charCodeAt(0) - 0xdc00).toString(16)}`;
+    start = match.index + 1;
+  }
+  return `"${output}${JSON.stringify(value.slice(start)).slice(1, -1)}"`;
 }
 
 export function formatPromQLNumber(value: number): string {
@@ -214,7 +226,11 @@ function formatOffset(
   expression: DurationExpression | undefined,
 ): string {
   if (expression) {
-    return ` offset ${formatDurationExpression(expression)}`;
+    let output = formatDurationExpression(expression);
+    if (expression.kind === 'binary' && !enclosedInParentheses(output)) {
+      output = `(${output})`;
+    }
+    return ` offset ${output}`;
   }
   if (offsetMs === 0) {
     return '';
@@ -238,10 +254,33 @@ function formatSelector(
     if (expression.rangeModifier) {
       output += ` ${expression.rangeModifier}`;
     }
+    output += formatAtModifier(expression.at);
+  } else {
+    output += formatAtModifier(expression.at);
+    if (expression.rangeModifier) {
+      output += ` ${expression.rangeModifier}`;
+    }
   }
-  output += formatAtModifier(expression.at);
   output += formatOffset(expression.offsetMs, expression.offsetExpression);
   return output;
+}
+
+function enclosedInParentheses(output: string): boolean {
+  if (!output.startsWith('(')) {
+    return false;
+  }
+  let depth = 0;
+  for (let index = 0; index < output.length; index += 1) {
+    if (output[index] === '(') {
+      depth += 1;
+    } else if (output[index] === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return index === output.length - 1;
+      }
+    }
+  }
+  return false;
 }
 
 function durationNeedsParentheses(
@@ -277,7 +316,15 @@ function formatDurationExpression(
           : formatPromQLNumber(expression.seconds);
       break;
     case 'unary': {
-      const body = formatDurationExpression(expression.expression);
+      const operand = expression.expression;
+      let body = formatDurationExpression(operand);
+      if (
+        operand.kind === 'binary' &&
+        operand.operator !== '^' &&
+        !enclosedInParentheses(body)
+      ) {
+        body = `(${body})`;
+      }
       output = expression.operator === '-' ? `-${body}` : body;
       break;
     }
@@ -311,7 +358,7 @@ function formatDurationExpression(
         ')';
       break;
   }
-  if (expression.wrapped && !output.startsWith('(')) {
+  if (expression.wrapped && !enclosedInParentheses(output)) {
     output = `(${output})`;
   }
   return output;
@@ -386,19 +433,20 @@ function formatAggregate(
   expression: AggregateExpression,
   options: PromQLFormatOptions,
 ): string {
-  const grouping = expression.grouping
-    ? ' ' +
-      `${expression.grouping.mode}` +
-      ' (' +
-      `${formatLabelList(expression.grouping.labels, options)}` +
-      ')'
-    : '';
+  // Match Go's AggregateExpr.String: `sum(x)`, `sum by (a) (x)`, and an
+  // empty `by ()` grouping is omitted while `without ()` is kept.
+  const grouping = expression.grouping;
+  const groupingText =
+    grouping &&
+    (grouping.mode === 'without' || grouping.labels.length > 0)
+      ? ` ${grouping.mode} (${formatLabelList(grouping.labels, options)}) `
+      : '';
   const args = expression.parameter
     ? `${formatExpression(expression.parameter, options)}` +
       ', ' +
       `${formatExpression(expression.expression, options)}`
     : formatExpression(expression.expression, options);
-  return `${expression.operator}${grouping} (${args})`;
+  return `${expression.operator}${groupingText}(${args})`;
 }
 
 function childNeedsParentheses(
@@ -423,6 +471,17 @@ function childNeedsParentheses(
   return side === 'right';
 }
 
+// Reports whether an expression prints with a leading sign. `^` binds tighter
+// than a unary sign, so a bare `+Inf ^ 2` or `-x ^ 2` would parse back as the
+// sign applied to the power.
+function printsWithSign(expression: Expression): boolean {
+  if (expression.kind === 'unary') {return true;}
+  return expression.kind === 'number' && (
+    expression.value < 0 || Object.is(expression.value, -0)
+    || expression.value === Infinity
+  );
+}
+
 function formatBinary(
   expression: BinaryExpression,
   options: PromQLFormatOptions,
@@ -431,7 +490,7 @@ function formatBinary(
   let right = formatExpression(expression.right, options);
   if (
     childNeedsParentheses(expression.left, expression.operator, 'left') ||
-    (expression.operator === '^' && expression.left.kind === 'unary')
+    (expression.operator === '^' && printsWithSign(expression.left))
   ) {
     left = `(${left})`;
   }

@@ -172,7 +172,6 @@ export class PromQLRangeSelectorAggregateFastPathService {
         undefined,
         timestamp,
         context,
-        this.runtime.state.enableTypeAndUnitLabels,
       );
       const appendResult = this.appendRangeValue(
         value,

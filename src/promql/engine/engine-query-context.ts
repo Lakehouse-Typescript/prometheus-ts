@@ -53,7 +53,6 @@ export function withDropMetricNameMarker<T extends object>(
 export function finalizedVectorSample(
   sample: PromQLVectorSample,
   forceDrop = false,
-  dropTypeAndUnitLabels = false,
 ): PromQLVectorSample {
   const markedForDrop = hasDropMetricNameMarker(sample);
   if (!forceDrop && !markedForDrop) {
@@ -61,7 +60,7 @@ export function finalizedVectorSample(
   }
   const drop = forceDrop || markedForDrop;
   const labels = drop
-    ? removeMetricName(sample.labels, dropTypeAndUnitLabels)
+    ? removeMetricName(sample.labels)
     : sample.labels;
   const copy = { ...sample, labels };
   return withDropMetricNameMarker(copy, false);

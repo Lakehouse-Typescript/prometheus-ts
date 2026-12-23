@@ -128,7 +128,8 @@ if (Object.hasOwn(dateFunctions, name)) {
         if (isFloatVectorSample(sample)) {
           const date = new Date(Math.floor(sample.value) * 1_000);
           output.push(withDropMetricNameMarker({
-            labels: this.runtime.state.enableDelayedNameRemoval ? sample.labels : removeMetricName(sample.labels, this.runtime.state.enableTypeAndUnitLabels),
+            labels: this.runtime.state.enableDelayedNameRemoval
+              ? sample.labels : removeMetricName(sample.labels),
             timestamp,
             value: Number.isNaN(date.getTime()) ? Number.NaN : dateFunction(date),
           }, this.runtime.state.enableDelayedNameRemoval || hasDropMetricNameMarker(sample)));
@@ -164,7 +165,8 @@ if (name === 'timestamp' || name === 'start_timestamp') {
         const sample = input.samples[index]!;
         const value = name === 'timestamp' ? sample.timestamp / 1_000 : (sample.startTimestamp ?? 0) / 1_000;
         output.push(withDropMetricNameMarker({
-          labels: this.runtime.state.enableDelayedNameRemoval ? sample.labels : removeMetricName(sample.labels, this.runtime.state.enableTypeAndUnitLabels),
+          labels: this.runtime.state.enableDelayedNameRemoval
+            ? sample.labels : removeMetricName(sample.labels),
           timestamp,
           value,
         }, this.runtime.state.enableDelayedNameRemoval || hasDropMetricNameMarker(sample)));

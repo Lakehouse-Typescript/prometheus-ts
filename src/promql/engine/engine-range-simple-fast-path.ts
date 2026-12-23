@@ -127,7 +127,7 @@ async function prepareSimpleRangeSeries(
   context: PromQLQueryContext,
 ): Promise<PreparedSimpleRangeSeries | undefined> {
   const outputLabels = cachedSeries.map((item) =>
-    removeMetricName(item.labels, runtime.state.enableTypeAndUnitLabels),
+    removeMetricName(item.labels),
   );
   const outputKeys = outputLabels.map(labelsFingerprint);
   const seenOutputKeys = new Set<string>();

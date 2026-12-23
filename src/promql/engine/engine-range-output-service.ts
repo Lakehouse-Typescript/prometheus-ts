@@ -92,7 +92,6 @@ export class PromQLRangeOutputService {
           sample,
           timestamp,
           false,
-          this.runtime.state.enableTypeAndUnitLabels,
           series,
         );
       }
@@ -120,7 +119,6 @@ export class PromQLRangeOutputService {
             sample as PromQLVectorSample,
             timestamp,
             hasDropMetricNameMarker(item),
-            this.runtime.state.enableTypeAndUnitLabels,
             series,
           );
           outputSamples += 1;
@@ -161,7 +159,6 @@ export class PromQLRangeOutputService {
           sample,
           timestamp,
           false,
-          this.runtime.state.enableTypeAndUnitLabels,
           series,
         );
         reserveRangeResultSample(outputSample);
@@ -210,7 +207,6 @@ export class PromQLRangeOutputService {
         sample,
         timestamp,
         false,
-        this.runtime.state.enableTypeAndUnitLabels,
         series,
       );
       reserveRangeResultSample(outputSample);
@@ -248,7 +244,6 @@ export class PromQLRangeOutputService {
           sample as PromQLVectorSample,
           timestamp,
           forceDrop,
-          this.runtime.state.enableTypeAndUnitLabels,
           series,
         );
         this.runtime.subqueries.consumeSamples(context, 1);

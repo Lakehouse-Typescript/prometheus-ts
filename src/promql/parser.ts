@@ -321,7 +321,16 @@ class PromQLParser extends PromQLSelectorParser {
     if (this.current().value !== '{') {
       this.fail('info expects a label selector as its second argument');
     }
+    const selectorOffset = this.current().offset;
     const selector = this.parseSelector(undefined, true);
+    if (selector.kind === 'selector' && selector.matchers.length === 0) {
+      // Prometheus 3.17 rejects `{}`; omitting the argument selects all data
+      // labels instead.
+      throw new SyntaxError(
+        'info data label selector must contain at least one label matcher ' +
+          `at offset ${selectorOffset}`,
+      );
+    }
     if (
       selector.kind !== 'selector' ||
       selector.rangeMs !== undefined

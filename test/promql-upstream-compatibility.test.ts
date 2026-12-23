@@ -5,7 +5,7 @@ import { runFile } from '../benchmarks/promql/upstream-suite.js';
 
 const benchmarkDirectory = new URL('../benchmarks/promql/', import.meta.url);
 const fixtureDirectory = new URL(
-  './fixtures/promql-upstream-v3.16.0/', import.meta.url,
+  './fixtures/promql-upstream-v3.17.0/', import.meta.url,
 );
 const manifest = JSON.parse(await readFile(
   new URL('upstream-manifest.json', benchmarkDirectory), 'utf8',

@@ -82,6 +82,23 @@ describe('PromQL statistics helpers', () => {
     );
   });
 
+  test('shares single-label groups across series and validates duplicate labels', () => {
+    const grouping = { mode: 'by' as const, labels: ['region'] };
+    const region = Object.freeze({ name: 'region', value: 'west' });
+    const first = normalizeLabels([region, { name: 'id', value: '1' }]);
+    const second = normalizeLabels([region, { name: 'id', value: '2' }]);
+    expect(aggregateLabels(first, grouping)).toBe(
+      aggregateLabels(second, grouping),
+    );
+    expect(aggregateLabels(Object.freeze([]), grouping)).toEqual([]);
+    expect(() => aggregateLabels(Object.freeze([region, region]), grouping))
+      .toThrow(/Duplicate/);
+    grouping.labels[0] = 'id';
+    expect(aggregateLabels(second, grouping)).toEqual([
+      { name: 'id', value: '2' },
+    ]);
+  });
+
   test('keeps compensated sums and means stable through overflow', () => {
     const sum = { value: 1e308, correction: 5 };
     incrementCompensatedSum(sum, 1e308);

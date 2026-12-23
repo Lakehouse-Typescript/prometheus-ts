@@ -30,7 +30,6 @@ async function applyHistogramScalarOperation(
   sample: Extract<PromQLVectorSample, { kind: 'histogram' }>,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
-  enableTypeAndUnitLabels: boolean,
 ): Promise<PromQLVectorSample | undefined> {
   const histogram = operator === '</' || operator === '>/'
     ? await trimHistogramScalar(operator, left, right, sample, context)
@@ -38,7 +37,7 @@ async function applyHistogramScalarOperation(
   if (!histogram) {return undefined;}
   const dropName = operator !== '</' && operator !== '>/';
   const labels = !dropName || delayedNameRemoval ? sample.labels
-    : removeMetricName(sample.labels, enableTypeAndUnitLabels);
+    : removeMetricName(sample.labels);
   return withDropMetricNameMarker(
     { ...sample, labels, histogram },
     delayedNameRemoval && (dropName || hasDropMetricNameMarker(sample)),
@@ -355,7 +354,6 @@ async evaluateScalarVectorBinaryCooperatively(
           sample,
           context,
           this.runtime.state.enableDelayedNameRemoval,
-          this.runtime.state.enableTypeAndUnitLabels,
         );
         appendUniqueBinaryResult(results, keys, result);
       } else {
