@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 — 2026-12-23
+
+- Tracks Prometheus 3.17.0: the pinned upstream PromQL fixtures move to
+  v3.17.0 and all 2,568 cases pass, including the new bitwise operators.
+- Drops `__type__` and `__unit__` with the metric name in PromQL results, as
+  Prometheus does whether or not type and unit labels are enabled.
+- Matches Prometheus for `min_of`/`max_of` NaN handling, histogram statistics
+  decoding, and rejecting `info(v, {})`.
+- Prints queries that parse back unchanged: parenthesized offset expressions,
+  `anchored`/`smoothed` on instant selectors, invalid UTF-8 escapes, signed
+  `^` operands, and Prometheus-style aggregations such as `sum(x)`.
+- Builds alert labels like Prometheus: group labels are templated, schema
+  labels are removed, and `alertname` always names the rule.
+- Validates static `__type__` relabel replacements and empty `labelmap`
+  replacements.
+- Keeps target metadata under post-relabel family names when
+  `metric_relabel_configs` are set, and speeds up per-sample metadata lookup.
+- Detects protobuf native histograms like Prometheus, keeps federated NHCB
+  buckets cumulative after float rounding, and keeps Hetzner Cloud servers
+  without a public IP.
+- Includes promoted resource attributes in OTLP `target_info`, skips it when
+  only identifying attributes exist, and records it as a gauge.
+
 ## 0.4.0 — 2026-12-22
 - Improves storage lock recovery, alert delivery, query resource accounting,
   and Prometheus configuration compatibility.
