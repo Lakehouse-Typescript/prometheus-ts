@@ -87,8 +87,9 @@ function retryDelay(response: Response, retryIndex: number): number {
 
 function cloudServerTarget(server: JsonRecord, networksById: ReadonlyMap<string, string>, port: number): FileTargetGroup | undefined {
   const publicNet = recordOrEmpty(server.public_net);
+  // Servers may have no public IPv4 or IPv6 address. Prometheus still
+  // discovers them, without an address, so relabeling can pick a private IP.
   const ipv4 = stringValue(recordOrEmpty(publicNet.ipv4).ip) ?? '';
-  if (ipv4.length === 0) {return undefined;}
   const ipv6Network = stringValue(recordOrEmpty(publicNet.ipv6).network) ?? '';
   const location = recordOrEmpty(server.location);
   const serverType = recordOrEmpty(server.server_type);
@@ -97,8 +98,10 @@ function cloudServerTarget(server: JsonRecord, networksById: ReadonlyMap<string,
     [`${commonLabelPrefix}server_id`]: scalarLabel(server.id),
     [`${commonLabelPrefix}server_name`]: scalarLabel(server.name),
     [`${commonLabelPrefix}server_status`]: scalarLabel(server.status),
-    [`${commonLabelPrefix}public_ipv4`]: ipv4,
-    [`${commonLabelPrefix}public_ipv6_network`]: ipv6Network,
+    ...(ipv4 === '' ? {} : { [`${commonLabelPrefix}public_ipv4`]: ipv4 }),
+    ...(ipv6Network === ''
+      ? {}
+      : { [`${commonLabelPrefix}public_ipv6_network`]: ipv6Network }),
     [`${cloudLabelPrefix}location`]: scalarLabel(location.name),
     [`${cloudLabelPrefix}location_network_zone`]: scalarLabel(location.network_zone),
     [`${cloudLabelPrefix}datacenter_location`]: scalarLabel(location.name),
@@ -138,6 +141,12 @@ function cloudServerTarget(server: JsonRecord, networksById: ReadonlyMap<string,
     labels[`${cloudLabelPrefix}label_${sanitized}`] = scalarLabel(rawValue);
   }
 
+  if (ipv4 === '') {
+    return Object.freeze({
+      targets: Object.freeze(['']),
+      labels: Object.freeze(labels),
+    });
+  }
   return targetGroup(hostPort(ipv4, port), labels);
 }
 

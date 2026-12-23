@@ -2740,6 +2740,44 @@ describe('histogram conversion and federation', () => {
     expect(orphanResult.exemplars[0]).toBe(orphanExemplar);
   });
 
+  test('federates float NHCB counts that round below their bucket total', () => {
+    // 0.1 + 0.2 exceeds 0.3, so the count alone would make +Inf decrease.
+    const nhcb = createNativeHistogramSample({
+      labels: normalizeLabels([{ name: '__name__', value: 'rounded' }]),
+      timestamp,
+      histogram: {
+        representation: 'float',
+        schema: CUSTOM_BUCKET_SCHEMA,
+        count: 0.3,
+        sum: 1,
+        zeroCount: 0,
+        zeroThreshold: 0,
+        negativeSpans: [],
+        negativeCounts: [],
+        positiveSpans: [{ offset: 0, length: 2 }],
+        positiveCounts: [0.1, 0.2],
+        customValues: [1],
+      },
+    });
+    const text = renderFederationResponse([nhcb], [], {}, undefined)
+      .body.toString();
+    expect(text).toMatch(
+      /rounded_bucket\{[^}]*le="\+Inf"\} 0\.30000000000000004 /u,
+    );
+    expect(text).toMatch(/rounded_count\{[^}]*\} 0\.30000000000000004 /u);
+    const parsed = parsePrometheusProto(
+      renderFederationResponse(
+        [nhcb],
+        [],
+        {},
+        'application/vnd.google.protobuf;proto=' +
+          'io.prometheus.client.MetricFamily;encoding=delimited',
+      ).body,
+      { timestamp },
+    );
+    expect(JSON.stringify(parsed.samples)).toContain('0.30000000000000004');
+  });
+
   test('negotiates federation formats, renders protocol payloads and parses selectors', () => {
     const sample = float('requests_total', 2, { job: 'api' });
     const exemplar = createExemplar({

@@ -114,6 +114,23 @@ function validateActionFields(
   if (['lowercase', 'uppercase'].includes(action) && replacement !== '$1') {
     throw new TypeError(`${name}.replacement is not supported for ${action}`);
   }
+  if (action === 'labelmap' && replacement === '') {
+    throw new TypeError(
+      `${name}.replacement must be a label name for labelmap`,
+    );
+  }
+  // Prometheus 3.17 rejects static __type__ values that are not metric types.
+  if (
+    action === 'replace'
+    && targetLabel === '__type__'
+    && !replacement.includes('$')
+    && replacement !== ''
+    && !METRIC_TYPES.includes(replacement as MetricType)
+  ) {
+    throw new TypeError(
+      `${name}.replacement ${JSON.stringify(replacement)} is not a metric type`,
+    );
+  }
 }
 
 function parseRelabelConfig(input: unknown, name: string): RelabelConfig {
@@ -318,6 +335,81 @@ export function findMetricMetadataForSample(
   return metadata.find(({ metricFamilyName }) => sampleName === metricFamilyName)
     ?? metadata.find(({ metricFamilyName, type }) => isSeriesPartOfFamily(sampleName, metricFamilyName, type))
     ?? unknownCandidates[0];
+}
+
+const familyNameSuffixes = [
+  '_total', '_bucket', '_sum', '_count', '_gsum', '_gcount', '_info',
+] as const;
+
+function indexFamilies(
+  metadata: readonly MetricMetadata[],
+): Map<string, number[]> {
+  const indexesByFamily = new Map<string, number[]>();
+  for (let index = 0; index < metadata.length; index += 1) {
+    const familyName = metadata[index]!.metricFamilyName;
+    const indexes = indexesByFamily.get(familyName);
+    if (indexes) {
+      indexes.push(index);
+    } else {
+      indexesByFamily.set(familyName, [index]);
+    }
+  }
+  return indexesByFamily;
+}
+
+// Gives the same result as findMetricMetadataForSample, but only checks the
+// families a sample name can belong to and remembers each name's answer.
+export function createMetricMetadataLookup(
+  metadata: readonly MetricMetadata[],
+): (sampleName: string) => MetricMetadata | undefined {
+  // Built on first use, since many scrapes never look metadata up.
+  let indexesByFamily: Map<string, number[]> | undefined;
+  const results = new Map<string, MetricMetadata | undefined>();
+  return (sampleName) => {
+    if (results.has(sampleName)) {return results.get(sampleName);}
+    indexesByFamily ??= indexFamilies(metadata);
+    const candidates = new Set(indexesByFamily.get(sampleName));
+    for (const suffix of familyNameSuffixes) {
+      if (!sampleName.endsWith(suffix)) {continue;}
+      const familyName = sampleName.slice(0, -suffix.length);
+      for (const index of indexesByFamily.get(familyName) ?? []) {
+        candidates.add(index);
+      }
+    }
+    const result = candidates.size === 0
+      ? undefined
+      : findMetricMetadataForSample(
+        sampleName,
+        [...candidates]
+          .sort((left, right) => left - right)
+          .map((index) => metadata[index]!),
+      );
+    results.set(sampleName, result);
+    return result;
+  };
+}
+
+// Prometheus keeps target metadata under post-relabel family names when
+// metric_relabel_configs are set, and only for series that were kept.
+export function metricMetadataAfterRelabeling(
+  namesBySourceName: ReadonlyMap<string, ReadonlySet<string>>,
+  metadataFor: (sampleName: string) => MetricMetadata | undefined,
+): readonly MetricMetadata[] {
+  const byFamily = new Map<string, MetricMetadata>();
+  for (const [preName, postNames] of namesBySourceName) {
+    const source = metadataFor(preName);
+    if (!source) {continue;}
+    for (const postName of postNames) {
+      const familyName = postRelabelFamilyName(
+        preName, source.metricFamilyName, postName, source.type,
+      );
+      if (familyName === '') {continue;}
+      byFamily.set(familyName, familyName === source.metricFamilyName
+        ? source
+        : createMetricMetadata({ ...source, metricFamilyName: familyName }));
+    }
+  }
+  return Object.freeze([...byFamily.values()]);
 }
 
 function postRelabelFamilyName(

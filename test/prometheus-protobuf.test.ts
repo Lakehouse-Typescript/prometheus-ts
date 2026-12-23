@@ -450,6 +450,31 @@ describe('Prometheus protobuf exposition', () => {
     ]);
   });
 
+  test('detects native histograms like Prometheus', () => {
+    // A schema field alone does not make a histogram native.
+    const schemaOnly = metric([bytes(7, Buffer.concat([
+      integer(1, 2), fixed(2, 1), signedInteger(5, 3), fixed(6, 0),
+      bytes(3, Buffer.concat([integer(1, 2), fixed(2, 0.5)])),
+    ]))]);
+    // Observations only in a zero bucket with threshold 0 are native.
+    const zeroBucketOnly = metric([bytes(7, Buffer.concat([
+      fixed(4, 2), fixed(2, 0), signedInteger(5, 0), fixed(6, 0), fixed(8, 2),
+    ]))]);
+    const parsed = parsePrometheusProto(scrape(
+      metricFamily('schema_only', 4, [schemaOnly]),
+      metricFamily('zero_bucket_only', 4, [zeroBucketOnly]),
+    ), { ...options, scrapeNativeHistograms: true } as never);
+    const names = parsed.samples.map(({ labels }) =>
+      labels.find(({ name }) => name === '__name__')?.value);
+    expect(names).toEqual([
+      'schema_only_bucket', 'schema_only_bucket', 'schema_only_sum',
+      'schema_only_count', 'zero_bucket_only',
+    ]);
+    expect(parsed.samples.at(-1)).toMatchObject({
+      histogram: { representation: 'float', count: 2, zeroCount: 2 },
+    });
+  });
+
   test('rejects malformed framing, fields, timestamps, values, and histogram combinations', () => {
     expect(() => parsePrometheusProto(scrape(Buffer.alloc(0)), options)).toThrow('missing its name');
     expect(() => parsePrometheusProto(scrape(metricFamily('x', 6, [])), options)).toThrow('Unsupported Prometheus protobuf metric type');

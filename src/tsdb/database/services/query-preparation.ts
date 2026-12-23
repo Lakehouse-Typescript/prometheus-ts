@@ -1,6 +1,6 @@
 import type { DatabaseQueryPreparationContext } from '../runtime.js';
 import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
-import { compareLabelSets, type LabelMatcher } from '../../../model/labels.js';
+import { type LabelMatcher } from '../../../model/labels.js';
 import { lowerBound } from '../options.js';
 import type { Sample } from '../../../model/sample.js';
 import type { QueryCostEstimate, QueryExecutionContext, Queryable, QuerySelectorRange, TimeRange } from '../../../storage/interfaces.js';
@@ -62,6 +62,24 @@ export class DatabaseQueryPreparationService {
     if (!Number.isSafeInteger(lookbackMs) || lookbackMs < 0) {
       throw new RangeError('lookbackMs must be non-negative');
     }
+    if (this.runtime.state.blocks.length === 0
+      && this.runtime.state.deletions.length === 0) {
+      const samples = this.runtime.headRead.latestHeadSamples(
+        matchers,
+        timestamp,
+        lookbackMs,
+        context,
+      );
+      if (context) {
+        for (const sample of samples) {
+          context.checkTimeout();
+          context.onSeriesRead?.(sample.labels);
+          context.onSampleRead?.(sample);
+        }
+        context.checkTimeout();
+      }
+      return samples;
+    }
     const result: Sample[] = [];
     const range: TimeRange = {
       start: Math.max(Number.MIN_SAFE_INTEGER, timestamp - lookbackMs),
@@ -89,9 +107,7 @@ export class DatabaseQueryPreparationService {
       }
     }
     context?.checkTimeout();
-    return result.sort((left, right) =>
-      compareLabelSets(left.labels, right.labels),
-    );
+    return result;
   }
 
   async prepareQuery(

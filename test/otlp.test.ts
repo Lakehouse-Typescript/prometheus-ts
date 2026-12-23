@@ -760,7 +760,8 @@ describe('OTLP translation', () => {
         type,
       ]),
     ).toEqual([
-      ['target_info', 'info'],
+      // Prometheus records target_info as a gauge.
+      ['target_info', 'gauge'],
       ['temperature_celsius', 'gauge'],
       ['requests_bytes_per_second', 'counter'],
       ['latency_seconds', 'histogram'],
@@ -793,6 +794,7 @@ describe('OTLP translation', () => {
       instance: 'gateway-1',
       host_name: 'node-a',
     });
+    expect(names(byName.get('target_info')!)).not.toHaveProperty('__type__');
     expect(
       result.samples.some(
         (sample) =>
@@ -812,6 +814,36 @@ describe('OTLP translation', () => {
     expect(result.exemplars[0]?.labels).toContainEqual({
       name: 'trace_id',
       value: '00112233445566778899aabbccddeeff',
+    });
+  });
+
+  test('builds target_info from resource attributes like Prometheus', () => {
+    const metric: OtlpMetric = {
+      name: 'up',
+      description: '',
+      unit: '',
+      data: { kind: 'gauge', dataPoints: [numberPoint(1)] },
+    };
+    const targetInfo = (
+      attributes: readonly OtlpAttribute[],
+      keepIdentifyingResourceAttributes: boolean,
+    ) => translateOtlpMetrics(
+      request([metric], attributes),
+      { ...config, keepIdentifyingResourceAttributes },
+    ).samples.find((sample) => names(sample).__name__ === 'target_info');
+    // Promoted attributes stay on target_info as well as on the samples.
+    expect(names(targetInfo(resourceAttributes, false)!)).toMatchObject({
+      cloud_region: 'eu-west-1',
+      host_name: 'node-a',
+      job: 'payments/gateway',
+    });
+    // With only identifying attributes, target_info adds nothing.
+    const identifyingOnly = resourceAttributes.slice(0, 3);
+    expect(targetInfo(identifyingOnly, false)).toBeUndefined();
+    expect(names(targetInfo(identifyingOnly, true)!)).toMatchObject({
+      service_name: 'gateway',
+      job: 'payments/gateway',
+      instance: 'gateway-1',
     });
   });
 

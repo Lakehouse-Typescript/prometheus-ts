@@ -229,6 +229,65 @@ describe('rule manager alert state and templates', () => {
     });
   });
 
+  test('builds alert labels like Prometheus, without schema labels', async () => {
+    const writes: Sample[] = [];
+    const rule: Rule = {
+      kind: 'alerting',
+      alert: 'Typed',
+      expression: 'requests',
+      forMs: 0,
+      keepFiringForMs: 0,
+      labels: {
+        __type__: 'gauge',
+        alertname: 'Other',
+        dropped: '{{ if false }}x{{ end }}',
+        source: '{{ $labels.__name__ }}',
+      },
+      annotations: { team: '{{ $labels.team }}' },
+    };
+    const manager = new RuleManager(
+      [group([rule], { labels: { team: '{{ $labels.job }}-team' } })],
+      engine(async (_expression, timestamp) => ({
+        kind: 'vector',
+        samples: [
+          sample('requests', timestamp, 1, {
+            __type__: 'counter',
+            __unit__: 'seconds',
+            job: 'api',
+          }),
+        ],
+      })),
+      {
+        append: async (samples) => {
+          writes.push(...samples);
+        },
+      },
+    );
+    await manager.evaluateAt(1_000);
+
+    const [alert] = manager.getAlerts();
+    expect(alert?.labels).toEqual({
+      alertname: 'Typed',
+      job: 'api',
+      source: 'requests',
+      team: 'api-team',
+    });
+    // Group labels are expanded but do not feed the template's $labels.
+    expect(alert?.annotations.team).toBe('');
+    for (const name of ['ALERTS', 'ALERTS_FOR_STATE']) {
+      const series = writes.find(({ labels }) =>
+        labels.some((label) => label.name === '__name__' &&
+          label.value === name));
+      expect(series?.labels.map(({ name: label }) => label)).not.toContain(
+        '__type__',
+      );
+      expect(series?.labels).toContainEqual({
+        name: 'alertname',
+        value: 'Typed',
+      });
+    }
+  });
+
   test('stales alerts on reload, validates manual evaluations and records query failures', async () => {
     const writes: Sample[][] = [];
     const storage = {
@@ -654,8 +713,9 @@ describe('rule manager alert state and templates', () => {
     expect(manager.getAlerts()[0]?.annotations.summary).toContain(
       '<error expanding template: query backend unavailable>',
     );
+    // The group label and the annotation are both expanded.
     expect(manager.getTemplateMetrics()).toEqual({
-      expansions: 1,
+      expansions: 2,
       failures: 1,
     });
     expect(manager.getGroups()[0]?.rules[0]?.health).toBe('ok');
@@ -838,7 +898,7 @@ describe('rule manager alert state and templates', () => {
         expect.stringContaining('notification failed'),
       );
       expect(manager.getTemplateMetrics()).toEqual({
-        expansions: 1,
+        expansions: 2,
         failures: 1,
       });
     } finally {

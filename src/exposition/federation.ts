@@ -290,7 +290,20 @@ function classicHistogramBuckets(
 }
 
 function classicHistogramCount(sample: NativeHistogramSample): bigint | number {
-  return sample.histogram.count;
+  const histogram = sample.histogram;
+  if (histogram.representation === 'integer') {
+    return histogram.count;
+  }
+  // PromQL computes a float histogram's count apart from its buckets, so
+  // rounding can leave it marginally below their sum. The +Inf bucket is the
+  // count, so use the bucket sum then to keep the buckets cumulative.
+  let bucketTotal = 0;
+  for (const bucket of nativeHistogramBuckets(histogram)) {
+    if (bucket.side === 'custom') {
+      bucketTotal += Number(bucket.count);
+    }
+  }
+  return bucketTotal > histogram.count ? bucketTotal : histogram.count;
 }
 
 function exemplarTimestampMessage(timestampMs: number): Buffer {

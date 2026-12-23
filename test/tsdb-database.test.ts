@@ -1281,3 +1281,31 @@ describe('TSDB head, selectors and metadata', () => {
     await replayed.close();
   });
 });
+
+test('instant head queries seek by time, respect stale markers and report reads in label order', async () => {
+  const { db } = await database();
+  try {
+    const stale = createSample({ ...sample('b', 41, Number.NaN), stale: true });
+    await db.append([
+      ...Array.from({ length: 40 }, (_, i) => sample('b', i + 1, i)),
+      stale, sample('b', 43, 42), sample('a', 20, 100),
+    ]);
+    const reads: number[] = [];
+    expect(db.selectInstant([], 21, 2, {
+      checkTimeout() {},
+      onSampleRead: (point) => reads.push(point.timestamp),
+    }).map((point) => point.value)).toEqual([100, 20]);
+    expect(reads).toEqual([20, 21]);
+    expect(db.selectInstant([], 22, 2).map((point) => point.value))
+      .toEqual([21]);
+    expect(db.selectInstant([], 40, 0)).toEqual([]);
+    expect(db.selectInstant([], 42, 10)).toEqual([]);
+    expect(db.selectInstant([], 44, 2).map((point) => point.value))
+      .toEqual([42]);
+    expect(
+      db.selectInstant([], Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+    ).toHaveLength(2);
+  } finally {
+    await db.close();
+  }
+});

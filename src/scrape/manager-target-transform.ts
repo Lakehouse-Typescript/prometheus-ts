@@ -23,7 +23,8 @@ import { addMetricTypeAndUnitLabels } from '../model/metadata.js';
 import {
   applyMetricRelabelConfigs,
   applyRelabelConfigs,
-  findMetricMetadataForSample,
+  createMetricMetadataLookup,
+  metricMetadataAfterRelabeling,
 } from '../relabeling/index.js';
 import {
   enforceScrapeLimits,
@@ -65,6 +66,7 @@ type TransformedSamples = Readonly<{
   sourceSampleByTransformedSeries: Map<string, Sample>;
   sourceMetadataByTransformedSeries: Map<string, MetricMetadata>;
   transformedMetadata: Map<string, MetricMetadata>;
+  relabeledMetadata: readonly MetricMetadata[] | undefined;
   parsedExplicitTimestampSeries: Set<string>;
   transformedExplicitTimestampSeries: Set<string>;
   samples: Sample[];
@@ -79,9 +81,27 @@ type SampleTransformContext = {
   sourceSampleByTransformedSeries: Map<string, Sample>;
   sourceMetadataByTransformedSeries: Map<string, MetricMetadata>;
   transformedMetadata: Map<string, MetricMetadata>;
+  metadataFor: (sampleName: string) => MetricMetadata | undefined;
+  // Metric names after relabeling, by source name, for target metadata.
+  relabeledNames: Map<string, Set<string>> | undefined;
   parsedExplicitTimestampSeries: Set<string>;
   transformedExplicitTimestampSeries: Set<string>;
 };
+
+function recordRelabeledName(
+  relabeledNames: Map<string, Set<string>>,
+  source: readonly Label[],
+  relabeled: readonly Label[],
+): void {
+  const sourceName = getLabel(source, '__name__') ?? '';
+  const name = getLabel(relabeled, '__name__')!;
+  const names = relabeledNames.get(sourceName);
+  if (names) {
+    names.add(name);
+  } else {
+    relabeledNames.set(sourceName, new Set([name]));
+  }
+}
 
 export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycle {
   private readonly scrapeLabelCache = new Map<
@@ -326,11 +346,12 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       transformedExemplars,
       signal,
     );
-    const metricMetadata = await this.scrapeMetricMetadata(
-      parsed,
-      transformed.transformedMetadata,
-      signal,
-    );
+    const metricMetadata = transformed.relabeledMetadata ??
+      await this.scrapeMetricMetadata(
+        parsed,
+        transformed.transformedMetadata,
+        signal,
+      );
     return {
       samples: synthesis.samples,
       synthesisStateAfterScrape: synthesis.state,
@@ -375,6 +396,9 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       sourceSampleByTransformedSeries,
       sourceMetadataByTransformedSeries,
       transformedMetadata,
+      metadataFor: createMetricMetadataLookup(parsed.metadata),
+      relabeledNames: !this.enableMetadataRelabeling &&
+        target.job.metricRelabelConfigs.length > 0 ? new Map() : undefined,
       parsedExplicitTimestampSeries,
       transformedExplicitTimestampSeries: new Set(),
     };
@@ -396,6 +420,11 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
       sourceSampleByTransformedSeries,
       sourceMetadataByTransformedSeries,
       transformedMetadata,
+      relabeledMetadata: context.relabeledNames
+        ? metricMetadataAfterRelabeling(
+          context.relabeledNames, context.metadataFor,
+        )
+        : undefined,
       parsedExplicitTimestampSeries,
       transformedExplicitTimestampSeries:
         context.transformedExplicitTimestampSeries,
@@ -408,12 +437,11 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
     sample: Sample,
     originalFingerprint: string,
   ) {
-    const { target, parsed } = context;
+    const { target } = context;
     let sourceMetadata: MetricMetadata | undefined;
     if (this.enableMetadataRelabeling || this.enableTypeAndUnitLabels) {
-      sourceMetadata = findMetricMetadataForSample(
+      sourceMetadata = context.metadataFor(
         getLabel(sample.labels, '__name__') ?? '',
-        parsed.metadata,
       );
     }
 
@@ -497,6 +525,9 @@ export abstract class ScrapeManagerTargetTransform extends ScrapeManagerLifecycl
 
     if (context.hasExemplars) {
       context.labelsByOriginalSeries.set(originalFingerprint, relabeled);
+    }
+    if (context.relabeledNames) {
+      recordRelabeledName(context.relabeledNames, sample.labels, relabeled);
     }
     if (
       target.job.honorTimestamps &&

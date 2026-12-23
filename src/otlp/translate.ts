@@ -1,7 +1,6 @@
 import type { Exemplar } from '../model/exemplar.js';
 import { labelsFingerprint, normalizeLabels } from '../model/labels.js';
 import {
-  addMetricTypeAndUnitLabels,
   createMetricMetadata,
   type MetricMetadata,
   type MetricType,
@@ -202,7 +201,7 @@ function translateResourceAttributes(
   config: OtlpConfig,
 ): Readonly<{
   labels: OtlpResourceLabels;
-  targetInfoLabels: ReadonlyMap<string, string>;
+  targetInfoLabels: ReadonlyMap<string, string> | undefined;
 }> {
   const attributes = attributeMap(resource.resourceAttributes);
   const serviceName = attributes.get('service.name');
@@ -219,7 +218,10 @@ function translateResourceAttributes(
     identify.set('instance', serviceInstanceId);
   }
   const promoted = new Map<string, string>();
+  // As in Prometheus, target_info carries every resource attribute, promoted
+  // ones included, and the identifying ones only when asked to keep them.
   const targetInfo = new Map<string, string>();
+  let nonIdentifyingAttributes = 0;
   const specific = new Set(config.promoteResourceAttributes);
   const ignored = new Set(config.ignoreResourceAttributes);
   for (const [name, value] of attributes) {
@@ -227,22 +229,29 @@ function translateResourceAttributes(
       name === 'service.name' ||
       name === 'service.namespace' ||
       name === 'service.instance.id';
+    if (!isIdentifying) {
+      nonIdentifyingAttributes += 1;
+    }
     if (
       config.promoteAllResourceAttributes
         ? !ignored.has(name)
         : specific.has(name)
     ) {
       promoted.set(labelName(name, config), value);
-    } else if (!isIdentifying || config.keepIdentifyingResourceAttributes) {
+    }
+    if (!isIdentifying || config.keepIdentifyingResourceAttributes) {
       targetInfo.set(labelName(name, config), value);
     }
   }
   for (const [name, value] of identify) {
     targetInfo.set(name, value);
   }
+  // With only job and instance to offer, target_info is not useful.
+  const emitTargetInfo = attributes.size > 0 &&
+    (nonIdentifyingAttributes > 0 || config.keepIdentifyingResourceAttributes);
   return Object.freeze({
     labels: { promoted, identifying: identify },
-    targetInfoLabels: targetInfo,
+    targetInfoLabels: emitTargetInfo ? targetInfo : undefined,
   });
 }
 
@@ -307,9 +316,11 @@ function addTargetInfo(
   resource: OtlpResourceMetrics,
   latestTime: bigint,
   config: OtlpConfig,
-  enableTypeAndUnitLabels: boolean,
 ): void {
   const { targetInfoLabels } = translateResourceAttributes(resource, config);
+  if (!targetInfoLabels) {
+    return;
+  }
   const job = targetInfoLabels.get('job');
   const instance = targetInfoLabels.get('instance');
   if (!job && !instance) {
@@ -319,18 +330,17 @@ function addTargetInfo(
   for (const [name, value] of targetInfoLabels) {
     labels.set(name, value);
   }
+  // Prometheus records target_info as a gauge and gives it no __type__ or
+  // __unit__ labels.
   const entry = createMetricMetadata({
     metricFamilyName: 'target_info',
-    type: 'info',
+    type: 'gauge',
     help: 'Target metadata',
     unit: '',
   });
-  const normalized = parseOtlpInput(() =>
+  const outputLabels = parseOtlpInput(() =>
     normalizeLabels([...labels].map(([name, value]) => ({ name, value }))),
   );
-  const outputLabels = enableTypeAndUnitLabels
-    ? addMetricTypeAndUnitLabels(normalized, entry)
-    : normalized;
   const timestamp = parseOtlpInput(() =>
     timestampMilliseconds(latestTime, 'OTLP target_info timestamp'),
   );
@@ -434,7 +444,6 @@ export function translateOtlpMetrics(
         resource,
         latestTime,
         config,
-        enableTypeAndUnitLabels,
       );
     }
     for (const scope of resource.scopeMetrics) {

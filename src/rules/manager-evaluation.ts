@@ -647,34 +647,37 @@ export class RuleManager extends RuleManagerStatus {
       | 'keepFiringSince'
     >
   > {
-    const sampleLabelEntries = sample.labels.map(
-      ({ name, value }) => [name, value] as const,
+    const sampleLabels = Object.fromEntries(
+      sample.labels.map(({ name, value }) => [name, value] as const),
     );
-    const sourceLabels = Object.fromEntries(
-      sampleLabelEntries.filter(([name]) => name !== '__name__'),
-    );
-    const labelContext = mergeRecord(sourceLabels, group.labels);
     const templateData: AlertTemplateData = {
-      Labels: mergeRecord(Object.fromEntries(sampleLabelEntries), group.labels),
+      Labels: sampleLabels,
       ExternalLabels: this.externalLabels,
       ExternalURL: this.externalUrl,
       Value: sample.value,
     };
-    const renderedRuleLabels: Record<string, string> = {};
-    for (const [name, value] of Object.entries(rule.labels)) {
-      renderedRuleLabels[name] = await this.renderAlertField(
+    // As in Prometheus, group labels join the rule labels and both are
+    // expanded as templates; an empty result removes the label.
+    const alertLabels = new Map(Object.entries(sampleLabels));
+    const ruleLabels = mergeRecord(group.labels, rule.labels);
+    for (const [name, value] of Object.entries(ruleLabels)) {
+      alertLabels.set(name, await this.renderAlertField(
         value,
         templateData,
         timestamp,
         rule.alert,
         'label ' + name,
-      );
+      ));
     }
-    const labels = mergeRecord(
-      labelContext,
-      { alertname: rule.alert },
-      renderedRuleLabels,
-    );
+    // Reserved schema labels never reach alerts, and alertname always names
+    // the rule.
+    for (const name of ['__name__', '__type__', '__unit__']) {
+      alertLabels.delete(name);
+    }
+    alertLabels.set('alertname', rule.alert);
+    const labels = Object.freeze(Object.fromEntries(
+      [...alertLabels].filter(([, value]) => value !== ''),
+    ));
     const annotations: Record<string, string> = {};
     for (const [name, value] of Object.entries(rule.annotations)) {
       annotations[name] = await this.renderAlertField(

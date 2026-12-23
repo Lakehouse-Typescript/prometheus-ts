@@ -154,3 +154,51 @@ test('shares label sets across scrapes when the label cache is disabled', async 
   expect(second.samples[0]!.labels).toBe(first.samples[0]!.labels);
   expect(second.samples[0]!.timestamp).toBe(2_000);
 });
+
+test('keeps target metadata under relabeled family names', async () => {
+  const config = parsePrometheusConfig({ scrape_configs: [{
+    job_name: 'services', static_configs: [{ targets: ['service:80'] }],
+    metric_relabel_configs: [
+      { source_labels: ['__name__'], regex: 'old_(.*)',
+        target_label: '__name__', replacement: 'new_$1' },
+      { source_labels: ['__name__'], regex: 'dropped', action: 'drop' },
+    ],
+  }] });
+  const target = createTargetLists(config).activeTargets[0]!;
+  const manager = new ScrapeManager(config, { append: async () => undefined });
+  const sample = (name: string) => createSample({
+    labels: normalizeLabels([{ name: '__name__', value: name }]),
+    timestamp: 1_000, value: 1,
+  });
+  const metadata = (name: string, type: 'counter' | 'gauge') =>
+    createMetricMetadata({
+      metricFamilyName: name, type, help: name, unit: '',
+    });
+  const samples = [sample('old_requests_total'), sample('dropped'),
+    sample('kept')];
+  const parsed: ParsedPrometheusText = {
+    samples,
+    exemplars: [],
+    metadata: [metadata('old_requests', 'counter'),
+      metadata('dropped', 'gauge'), metadata('kept', 'gauge'),
+      metadata('unseen', 'gauge')],
+    explicitTimestampSeries: [],
+  };
+  const transform = manager as unknown as {
+    transformParsedScrape(
+      target: Target, parsed: ParsedPrometheusText,
+      converted: ParsedPrometheusText, signal: AbortSignal,
+    ): Promise<{ metricMetadata: unknown[] }>;
+  };
+  // Like Prometheus, only kept series contribute, under their new names.
+  for (let scrape = 0; scrape < 2; scrape += 1) {
+    const result = await transform.transformParsedScrape(
+      target, parsed, parsed, new AbortController().signal,
+    );
+    expect(result.metricMetadata).toEqual([
+      { ...metadata('old_requests', 'counter'),
+        metricFamilyName: 'new_requests' },
+      metadata('kept', 'gauge'),
+    ]);
+  }
+});

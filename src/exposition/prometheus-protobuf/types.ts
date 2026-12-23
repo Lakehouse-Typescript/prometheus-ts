@@ -64,7 +64,6 @@ export type RawHistogram = Readonly<{
   countFloat: number;
   sum: number;
   buckets: readonly RawClassicBucket[];
-  native: boolean;
   schema: number;
   zeroThreshold: number;
   zeroCount: bigint;

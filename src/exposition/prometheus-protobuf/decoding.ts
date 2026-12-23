@@ -73,8 +73,18 @@ export function histogramInput(histogram: RawHistogram, familyType: MetricType):
     };
 }
 
+// Matches Prometheus: spans, a positive zero threshold or zero-bucket
+// observations mark a native histogram; other fields alone do not.
+function isNativeHistogram(histogram: RawHistogram): boolean {
+  return histogram.positiveSpans.length > 0
+    || histogram.negativeSpans.length > 0
+    || histogram.zeroThreshold > 0
+    || histogram.zeroCount > 0n
+    || histogram.zeroCountFloat > 0;
+}
+
 export function histogramMode(histogram: RawHistogram, options: PrometheusProtoOptions): HistogramMode {
-  if (!histogram.native) {return 'classic';}
+  if (!isNativeHistogram(histogram)) {return 'classic';}
   if (options.scrapeNativeHistograms) {
     const hasClassicBuckets = histogram.buckets.some((bucket) => bucket.upperBound !== Infinity);
     if (!hasClassicBuckets) {return 'native';}

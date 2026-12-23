@@ -125,6 +125,29 @@ hasSampleInRange(series: MutableSeries, range: TimeRange): boolean {
     }
   }
 
+  latestHeadSamples(
+    matchers: readonly LabelMatcher[],
+    timestamp: number,
+    lookbackMs: number,
+    context?: QueryExecutionContext,
+  ): Sample[] {
+    const result: Sample[] = [];
+    const { headState } = this.runtime;
+    for (const series of this.iterateMatchingSeries(matchers, context)) {
+      // Seek directly to the last sample at or before the evaluation time.
+      const end = timestamp === Number.MAX_SAFE_INTEGER
+        ? headState.headSeriesSampleCount(series)
+        : headState.lowerBoundHeadSeries(series, timestamp + 1);
+      if (end === 0) {continue;}
+      const sample = headState.headSeriesSampleAt(series, end - 1)!;
+      if (!sample.stale && timestamp - sample.timestamp < lookbackMs) {
+        result.push(sample);
+      }
+    }
+    return result.sort((left, right) =>
+      compareLabelSets(left.labels, right.labels));
+  }
+
 querySeries(
     matchers: readonly LabelMatcher[],
     range: TimeRange,

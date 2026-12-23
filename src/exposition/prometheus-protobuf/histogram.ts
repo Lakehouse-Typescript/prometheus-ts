@@ -12,7 +12,6 @@ export type RawHistogramBuilder = {
   zeroCount: bigint;
   zeroCountFloat: number;
   createdTimestamp: RawTimestamp | undefined;
-  native: boolean;
   buckets: RawClassicBucket[];
   negativeSpans: HistogramSpan[];
   negativeDeltas: bigint[];
@@ -42,7 +41,6 @@ export function newRawHistogramBuilder(): RawHistogramBuilder {
     zeroCount: 0n,
     zeroCountFloat: 0,
     createdTimestamp: undefined,
-    native: false,
     buckets: [],
     negativeSpans: [],
     negativeDeltas: [],
@@ -69,46 +67,36 @@ export const histogramFieldHandlers: Readonly<Record<number, HistogramFieldHandl
   5: (state, bytes, cursor, field) => {
     requireWireType(field, 0);
     state.schema = readSInt32(bytes, cursor, 'Prometheus protobuf histogram schema');
-    state.native = true;
   },
   6: (state, bytes, cursor, field) => {
     state.zeroThreshold = readDoubleField(bytes, cursor, field, 'Prometheus protobuf histogram zero threshold');
-    state.native = true;
   },
   7: (state, bytes, cursor, field) => {
     requireWireType(field, 0);
     state.zeroCount = readVarint(bytes, cursor, 'Prometheus protobuf histogram zero count');
-    state.native = true;
   },
   8: (state, bytes, cursor, field) => {
     state.zeroCountFloat = readDoubleField(bytes, cursor, field, 'Prometheus protobuf histogram float zero count');
-    state.native = true;
   },
   9: (state, bytes, cursor, field) => {
     requireWireType(field, 2);
     state.negativeSpans.push(readBucketSpan(readLengthDelimited(bytes, cursor, 'Prometheus protobuf negative bucket span')));
-    state.native = true;
   },
   10: (state, bytes, cursor, field) => {
     appendVarints(bytes, cursor, field, state.negativeDeltas, 'Prometheus protobuf negative bucket delta', decodeZigZag);
-    state.native = true;
   },
   11: (state, bytes, cursor, field) => {
     appendDoubles(bytes, cursor, field, state.negativeCounts, 'Prometheus protobuf negative bucket count');
-    state.native = true;
   },
   12: (state, bytes, cursor, field) => {
     requireWireType(field, 2);
     state.positiveSpans.push(readBucketSpan(readLengthDelimited(bytes, cursor, 'Prometheus protobuf positive bucket span')));
-    state.native = true;
   },
   13: (state, bytes, cursor, field) => {
     appendVarints(bytes, cursor, field, state.positiveDeltas, 'Prometheus protobuf positive bucket delta', decodeZigZag);
-    state.native = true;
   },
   14: (state, bytes, cursor, field) => {
     appendDoubles(bytes, cursor, field, state.positiveCounts, 'Prometheus protobuf positive bucket count');
-    state.native = true;
   },
   15: (state, bytes, cursor, field) => {
     requireWireType(field, 2);
@@ -119,7 +107,6 @@ export const histogramFieldHandlers: Readonly<Record<number, HistogramFieldHandl
     const exemplar = readExemplar(readLengthDelimited(bytes, cursor, 'Prometheus protobuf native histogram exemplar'));
     state.exemplars.push(exemplar);
     if (state.exemplars.length > maxBucketsPerSide) {throw new RangeError('Prometheus protobuf histogram has too many exemplars');}
-    state.native = true;
   },
 };
 

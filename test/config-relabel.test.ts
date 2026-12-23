@@ -14,6 +14,7 @@ import { createMetricMetadata } from '../src/model/metadata.js';
 import {
   applyMetricRelabelConfigs,
   applyRelabelConfigs,
+  createMetricMetadataLookup,
   findMetricMetadataForSample,
   parseRelabelConfigs,
 } from '../src/relabeling/index.js';
@@ -277,6 +278,27 @@ describe('relabeling', () => {
     expect(() => parseRelabelConfigs([{ source_labels: [''] }], 'relabel')).toThrow('non-empty string');
   });
 
+  test('validates static __type__ and labelmap replacements like Prometheus', () => {
+    const typeRule = (replacement: string): unknown => ({
+      target_label: '__type__',
+      replacement,
+    });
+    expect(() => parseRelabelConfigs([typeRule('countr')], 'relabel')).toThrow(
+      'replacement "countr" is not a metric type',
+    );
+    const allowed = ['counter', 'gaugehistogram', 'unknown', '', '$1'];
+    for (const replacement of allowed) {
+      expect(() => parseRelabelConfigs([typeRule(replacement)], 'relabel'))
+        .not.toThrow();
+    }
+    expect(() => parseRelabelConfigs([
+      { target_label: 'kind', replacement: 'countr' },
+    ], 'relabel')).not.toThrow();
+    expect(() => parseRelabelConfigs([
+      { action: 'labelmap', replacement: '' },
+    ], 'relabel')).toThrow('replacement must be a label name for labelmap');
+  });
+
   test('validates malformed relabel mappings and optional fields', () => {
     expect(parseRelabelConfigs(undefined, 'relabel')).toEqual([]);
     for (const input of [null, [], 1, 'rule']) {
@@ -363,6 +385,37 @@ describe('relabeling', () => {
       name: 'bad\u0000name',
       value: 'api',
     });
+  });
+
+  test('indexes metadata lookups with the same results as a full scan', () => {
+    const types = ['unknown', 'counter', 'gauge', 'histogram',
+      'gaugehistogram', 'summary', 'info'] as const;
+    const stems = ['a', 'a_total', 'a_info', 'a_g', 'a_count', 'b'];
+    const suffixes = ['', '_total', '_info', '_bucket', '_sum', '_count',
+      '_gsum', '_gcount', '_created', '_total_total'];
+    let seed = 7;
+    const next = (limit: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % limit;
+    };
+    for (let round = 0; round < 200; round += 1) {
+      const metadata = Array.from({ length: 1 + next(6) }, () =>
+        createMetricMetadata({
+          metricFamilyName: stems[next(stems.length)]!,
+          type: types[next(types.length)]!,
+          help: String(next(3)),
+          unit: '',
+        }));
+      const lookup = createMetricMetadataLookup(metadata);
+      for (const stem of stems) {
+        for (const suffix of suffixes) {
+          const name = stem + suffix;
+          expect(lookup(name), name).toBe(
+            findMetricMetadataForSample(name, metadata),
+          );
+        }
+      }
+    }
   });
 
   test('covers metadata lookup precedence and unknown family candidates', () => {

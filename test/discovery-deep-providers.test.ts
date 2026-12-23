@@ -331,7 +331,15 @@ describe('Hetzner discovery', () => {
 
     const targets = await discovery.read(signal());
 
-    expect(targets).toHaveLength(2);
+    // Like Prometheus 3.17, a server without a public IP is kept with no
+    // address or public IP labels, so relabeling can choose a private IP.
+    expect(targets).toHaveLength(3);
+    expect(targets[1]?.targets).toEqual(['']);
+    expect(targets[1]?.labels).toMatchObject({ __meta_hetzner_server_id: '3' });
+    expect(Object.keys(targets[1]?.labels ?? {})).not.toEqual(
+      expect.arrayContaining(['__address__']),
+    );
+    expect(targets[1]?.labels.__meta_hetzner_public_ipv4).toBeUndefined();
     expect(targets[0]).toMatchObject({
       targets: ['198.51.100.1:9100'],
       labels: {
@@ -435,7 +443,11 @@ describe('Hetzner discovery', () => {
         : { networks: [] }));
     });
     const cloudTargets = await cloud.read(signal());
-    expect(cloudTargets).toHaveLength(1);
+    expect(cloudTargets.map(({ targets }) => targets)).toEqual([
+      ['192.0.2.20:9100'], [''],
+    ]);
+    expect(cloudTargets[0]?.labels.__meta_hetzner_public_ipv6_network)
+      .toBeUndefined();
     expect(cloudTargets[0]?.labels).toMatchObject({
       __meta_hetzner_server_id: '',
       __meta_hetzner_hcloud_memory_size_gb: '',
