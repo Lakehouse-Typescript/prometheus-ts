@@ -8,6 +8,7 @@ import {
 import type { Expression } from '../promql/ast.js';
 import { parseDuration } from '../util/duration.js';
 import { resolveFilePatterns } from '../util/glob.js';
+import { log } from '../util/logger.js';
 import { validateMetricName } from '../model/labels.js';
 import { METRIC_TYPES, type MetricType } from '../model/metadata.js';
 
@@ -160,6 +161,9 @@ export async function resolveRuleFiles(
     const matches = await resolveFilePatterns(baseDirectory, [pattern]);
     const isPattern = ['*', '?', '[', '{'].some((character) =>
       pattern.includes(character));
+    if (matches.length === 0 && options.allowMissing) {
+      log('warn', `Rule file pattern ${JSON.stringify(pattern)} matched no files`);
+    }
     if (matches.length === 0 && !isPattern && !options.allowMissing) {
       throw new TypeError(
         `Rule file ${JSON.stringify(pattern)} does not exist`,
