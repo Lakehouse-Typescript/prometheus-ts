@@ -59,6 +59,18 @@ skipped while processing or waiting. See
 - [Storage and capacity planning](docs/architecture.md#capacity-planning)
 - [Command-line tools](docs/tools.md) and [supported features](docs/feature-status.md)
 
+## Decide when to retry a PromQL query
+
+| Error | What to change |
+| --- | --- |
+| `PromQLQuerySampleLimitError` | Reduce evaluation samples with a shorter range or a larger step. |
+| `PromQLQueryCostLimitError` | Inspect `limitName` and `limit`. Narrow selectors for `max_series` or reduce the read window for `max_samples_read`. |
+| `PromQLQueryResourceLimitError` | Shared capacity is busy. Retry with backoff when other queries finish, within the caller's deadline. |
+| `PromQLQueryTimeoutError` | Check `reason` and `timeoutMs`. Reduce work before retrying a query that regularly hits its deadline. |
+
+For example, `maxSamplesPerQuery` bounds the evaluation sample budget.
+An identical retry with the same input and budget will face the same ceiling.
+
 ## Development
 
 Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`,
