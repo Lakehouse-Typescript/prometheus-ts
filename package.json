@@ -110,7 +110,6 @@
     "console_libraries",
     "rules",
     "prometheus.yml.example",
-    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {

@@ -8,7 +8,7 @@ A TypeScript monitoring server for Node.js. It scrapes metrics, stores them on
 disk, and lets you query them with PromQL. It can record query results as new
 metrics and send alerts to Alertmanager.
 
-[Quick start](#quick-start) · [Guides](#guides) ·
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/prometheus-ts/blob/main/FEATURES.md) · [Guides](#guides) ·
 [Development](#development) · [License](#license)
 
 ## Install
@@ -78,7 +78,6 @@ skipped while processing or waiting. See
 
 ## Guides
 
-- [Changelog](CHANGELOG.md)
 - [Server configuration](docs/configuration.md) and [service discovery](docs/discovery.md)
 - [HTTP and TypeScript APIs](docs/api.md)
 - [Recording and alerting rules](docs/rules.md)
