@@ -1,7 +1,7 @@
 {
   "name": "prometheus-ts",
   "version": "0.5.0",
-  "description": "A TypeScript monitoring server for Node.js with PromQL, service discovery, alerting, and durable local time-series storage.",
+  "description": "Collect Prometheus metrics, run PromQL queries, and send alerts in TypeScript.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/prometheus-ts.git"
@@ -17,7 +17,9 @@
     "promql",
     "tsdb",
     "typescript",
-    "node"
+    "node",
+    "alerting",
+    "time-series"
   ],
   "license": "Apache-2.0",
   "type": "module",
@@ -102,6 +104,7 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
     "docs",
     "consoles",
     "console_libraries",
@@ -120,7 +123,7 @@
     "lint:code": "oxlint . --disable-nested-config",
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
-    "prepack": "npm run clean && npm run build",
+    "prepack": "npm run clean && npm run build -- --sourceMap false --declarationMap false",
     "pretest": "node scripts/install-provider-test-dependencies.mjs",
     "test": "vitest run",
     "test:promql-upstream": "tsx benchmarks/promql/run-upstream.ts",

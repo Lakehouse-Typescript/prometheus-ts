@@ -2,6 +2,8 @@
 
 [![Build](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml/badge.svg)](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml)
 
+Node.js 22.19+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 A TypeScript monitoring server for Node.js. It scrapes metrics, stores them on
 disk, and lets you query them with PromQL. It can record query results as new
 metrics and send alerts to Alertmanager.
@@ -67,3 +69,6 @@ Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`
 ## License
 
 [Apache License 2.0](LICENSE)
+
+[lh-pkg]: https://www.npmjs.com/package/prometheus-ts
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
