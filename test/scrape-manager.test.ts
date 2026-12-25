@@ -1411,13 +1411,12 @@ describe('scrape manager', () => {
     const manager = new ScrapeManager(config, database);
     try {
       await manager.start();
-      const deadline = Date.now() + 3_000;
-      while (manager.getTargets()[0]?.health !== 'up' && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      expect(manager.getTargets()[0]?.health).toBe('up');
       const matcher = [{ name: '__name__', operator: '=', value: 'reload_metric' }] as const;
-      expect(database.selectInstant(matcher, Date.now(), 5 * 60_000)).toHaveLength(1);
+      // The initial scrape is staggered. Wait for its committed sample before removing the target.
+      await vi.waitFor(() => {
+        expect(manager.getTargets()[0]?.health).toBe('up');
+        expect(database.selectInstant(matcher, Date.now(), 5 * 60_000)).toHaveLength(1);
+      }, { timeout: 10_000, interval: 50 });
 
       await manager.reload(parsePrometheusConfig({}));
 
