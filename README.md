@@ -24,6 +24,32 @@ configuration and data tools.
 
 ## Quick start
 
+### Evaluate PromQL in process
+
+This tiny store returns the current sample for a single metric. The engine limits evaluation to 100 samples per query. A larger range or finer step can use more of that budget.
+
+```ts
+import { PromQLQueryEngine } from 'prometheus-ts/promql';
+import { createSample, matchesLabels } from 'prometheus-ts/model';
+import type { Queryable } from 'prometheus-ts/storage';
+
+const sample = createSample({
+  labels: [{ name: '__name__', value: 'queue_depth' }], timestamp: 1000, value: 12,
+});
+const storage: Queryable = {
+  selectInstant(matchers, time, lookback) {
+    return matchesLabels(sample.labels, matchers) && sample.timestamp <= time && sample.timestamp > time - lookback
+      ? [sample] : [];
+  },
+  selectRange: () => [], selectSeries: () => [], labelNames: () => [], labelValues: () => [],
+};
+const engine = new PromQLQueryEngine(storage, { maxSamplesPerQuery: 100 });
+console.log(await engine.query({ kind: 'instant', query: 'scalar(queue_depth) * 2', timestampMs: 1000 }));
+// { kind: 'scalar', value: 24 }
+```
+
+### Run the monitoring server
+
 Create `prometheus.yml`. This example scrapes the server's own metrics every 15
 seconds.
 
