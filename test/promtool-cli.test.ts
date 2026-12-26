@@ -106,7 +106,9 @@ describe('promtool command dispatch', () => {
     );
 
     expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
     expect(result.stderr).toContain('Unknown command');
+    expect(result.stderr).toContain('promtool --help');
 
     const previousArgv = [...process.argv];
     const previousExitCode = process.exitCode;

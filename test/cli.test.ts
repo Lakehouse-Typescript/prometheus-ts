@@ -243,13 +243,13 @@ describe('server command-line arguments', () => {
     const output = capture(process.stdout);
     try {
       await runCli(['--help']);
-      expect(output.output()).toContain('prometheus-ts');
+      expect(output.output()).toContain('prometheus');
       expect(output.output()).toContain('--web.enable-admin-api');
       output.restore();
       const version = capture(process.stdout);
       try {
         await runCli(['--version']);
-        expect(version.output()).toMatch(/^prometheus-ts \d+\.\d+\.\d+\n$/u);
+        expect(version.output()).toMatch(/^prometheus \d+\.\d+\.\d+\n$/u);
       } finally {
         version.restore();
       }
@@ -259,7 +259,7 @@ describe('server command-line arguments', () => {
   });
 
   test('closes startup resources when the configured database path is a file', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-startup-error-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-startup-error-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     const storagePath = join(directory, 'not-a-directory');
@@ -274,7 +274,7 @@ describe('server command-line arguments', () => {
   });
 
   test('closes runtime services when a manager fails before the maintenance timer starts', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-manager-start-error-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-manager-start-error-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     await writeFile(configFile, 'scrape_configs: []\n');
@@ -288,7 +288,7 @@ describe('server command-line arguments', () => {
   });
 
   test('starts the HTTP server, scrapes a target, serves a query, and shuts down cleanly', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-runtime-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-runtime-'));
     directories.push(directory);
     const metrics = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
@@ -412,7 +412,7 @@ describe('server command-line arguments', () => {
   });
 
   test('starts and shuts down in Agent mode with the restricted query surface', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-agent-runtime-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-agent-runtime-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     await writeFile(configFile, 'scrape_configs: []\n');
@@ -450,7 +450,7 @@ describe('server command-line arguments', () => {
       }
       if (startupError !== undefined) {throw startupError;}
       expect(ready).toBe(true);
-      expect(output.output()).toContain('prometheus-ts listening on');
+      expect(output.output()).toContain('prometheus listening on');
       expect((await fetch(`${baseUrl}/api/v1/query?query=vector(1)`)).status).toBe(404);
       process.emit('SIGHUP');
       const reloadDeadline = Date.now() + 5_000;
@@ -469,7 +469,7 @@ describe('server command-line arguments', () => {
   });
 
   test('starts with retention overrides, query limits, exemplars, and HTTPS', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-https-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-https-'));
     directories.push(directory);
     const port = await unusedPort();
     const configFile = join(directory, 'prometheus.yml');
@@ -499,11 +499,11 @@ describe('server command-line arguments', () => {
     ]).then(() => { settled = true; }, (error: unknown) => { startupError = error; settled = true; });
     try {
       const deadline = Date.now() + 8_000;
-      while (!settled && !output.output().includes('prometheus-ts listening on') && Date.now() < deadline) {
+      while (!settled && !output.output().includes('prometheus listening on') && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       if (startupError !== undefined) {throw startupError;}
-      expect(output.output()).toContain(`prometheus-ts listening on https://127.0.0.1:${port}`);
+      expect(output.output()).toContain(`prometheus listening on https://127.0.0.1:${port}`);
       const flagsBody = await new Promise<string>((resolve, reject) => {
         const request = httpsRequest(`https://127.0.0.1:${port}/api/v1/status/flags`, {
           rejectUnauthorized: false,
@@ -536,7 +536,7 @@ describe('server command-line arguments', () => {
   });
 
   test('cleans up initialized services when startup wiring fails', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-wiring-error-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-wiring-error-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     await writeFile(configFile, 'scrape_configs: []\n');
@@ -560,7 +560,7 @@ describe('server command-line arguments', () => {
   });
 
   test('reports aggregated errors when reload rollback fails across services', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-rollback-errors-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-rollback-errors-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     const rulesFile = join(directory, 'rules.yml');
@@ -584,11 +584,11 @@ describe('server command-line arguments', () => {
       '--web.listen-address=127.0.0.1:0',
     ]).then(() => { settled = true; }, (error: unknown) => { startupError = error; settled = true; });
     const readyDeadline = Date.now() + 8_000;
-    while (!settled && !output.output().includes('prometheus-ts listening on') && Date.now() < readyDeadline) {
+    while (!settled && !output.output().includes('prometheus listening on') && Date.now() < readyDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     if (startupError !== undefined) {throw startupError;}
-    expect(output.output()).toContain('prometheus-ts listening on');
+    expect(output.output()).toContain('prometheus listening on');
 
     const notifierReloadError = new Error('notifier rollback failed');
     const remoteWriteReloadError = new Error('remote write rollback failed');
@@ -635,7 +635,7 @@ describe('server command-line arguments', () => {
   });
 
   test('covers early rollback exits and missing retention-size configuration', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-early-rollback-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-early-rollback-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     const initialConfig = [
@@ -659,11 +659,11 @@ describe('server command-line arguments', () => {
     ]).then(() => { settled = true; }, (error: unknown) => { startupError = error; settled = true; });
     try {
       const startDeadline = Date.now() + 8_000;
-      while (!settled && !output.output().includes('prometheus-ts listening on') && Date.now() < startDeadline) {
+      while (!settled && !output.output().includes('prometheus listening on') && Date.now() < startDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       if (startupError !== undefined) {throw startupError;}
-      expect(output.output()).toContain('prometheus-ts listening on');
+      expect(output.output()).toContain('prometheus listening on');
 
       await writeFile(configFile, initialConfig.replace('honor_labels: false', 'honor_labels: true'));
       const scrapeReload = vi.spyOn(ScrapeManager.prototype, 'reload')
@@ -730,7 +730,7 @@ describe('server command-line arguments', () => {
   });
 
   test('skips scraper rollback when remote-read reload fails first', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-read-first-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-read-first-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     await writeFile(configFile, 'scrape_configs: []\n');
@@ -745,7 +745,7 @@ describe('server command-line arguments', () => {
     ]).then(() => { settled = true; }, (error: unknown) => { startupError = error; settled = true; });
     try {
       const startDeadline = Date.now() + 8_000;
-      while (!settled && !output.output().includes('prometheus-ts listening on') && Date.now() < startDeadline) {
+      while (!settled && !output.output().includes('prometheus listening on') && Date.now() < startDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       if (startupError !== undefined) {throw startupError;}
@@ -769,7 +769,7 @@ describe('server command-line arguments', () => {
   });
 
   test('reports web-config reload and tracing shutdown failures', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-callbacks-'));
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-callbacks-'));
     directories.push(directory);
     const configFile = join(directory, 'prometheus.yml');
     const webConfigFile = join(directory, 'web.yml');
@@ -857,7 +857,7 @@ describe('server command-line arguments', () => {
     ];
 
     for (const scenario of scenarios) {
-      const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-cli-maintenance-'));
+      const directory = await mkdtemp(join(tmpdir(), 'prometheus-cli-maintenance-'));
       directories.push(directory);
       const configFile = join(directory, 'prometheus.yml');
       await writeFile(configFile, 'scrape_configs: []\n');
@@ -886,11 +886,11 @@ describe('server command-line arguments', () => {
       ]).then(() => { settled = true; }, (error: unknown) => { startupError = error; settled = true; });
       try {
         const deadline = Date.now() + 8_000;
-        while (!settled && !output.output().includes('prometheus-ts listening on') && Date.now() < deadline) {
+        while (!settled && !output.output().includes('prometheus listening on') && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
         if (startupError !== undefined) {throw startupError;}
-        expect(output.output()).toContain('prometheus-ts listening on');
+        expect(output.output()).toContain('prometheus listening on');
         expect(maintenanceCallback).toBeDefined();
         for (const message of scenario.messages.slice(0, 2)) {
           const replayDeadline = Date.now() + 3_000;

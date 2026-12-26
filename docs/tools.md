@@ -5,7 +5,7 @@ Examples use the installed commands. From a built checkout, use the paths below.
 
 | Entry point | From a checkout | Installed binary |
 | --- | --- | --- |
-| Server | `node dist/main.js --help` | `prometheus-ts --help` |
+| Server | `node dist/main.js --help` | `prometheus --help` |
 | Tools | `node dist/promtool.js --help` | `promtool --help` |
 
 On this page

@@ -13,13 +13,15 @@ metrics and send alerts to Alertmanager.
 
 ## Install
 
+The installed command is `prometheus`. Its aliases are `prometheus-ts` and `prometheus-typescript`.
+
 Install the package in your project with Node.js 22.19 or later:
 
 ```sh
 npm install prometheus-ts
 ```
 
-The package provides the `prometheus-ts` server command and the `promtool`
+The package provides the `prometheus` server command and the `promtool`
 configuration and data tools.
 
 ## Quick start
@@ -67,7 +69,7 @@ Check the configuration and start the server with the package commands.
 
 ```sh
 npx promtool check config prometheus.yml
-npx prometheus-ts --config.file=prometheus.yml --web.listen-address=127.0.0.1:9090
+npx prometheus --config.file=prometheus.yml --web.listen-address=127.0.0.1:9090
 ```
 
 Run `up{job="prometheus"}` on the [query page](http://127.0.0.1:9090/query).

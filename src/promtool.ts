@@ -42,7 +42,10 @@ function help(): void {
   process.stdout.write(
     'promtool ' +
       `${PROMETHEUS_TS_VERSION}` +
-      '\n\nCommands:\n  promtool check config ' +
+      '\n\nUsage: promtool <command> [options]\n' +
+      '  -h, --help  Show this help\n' +
+      '  --version   Print the version\n' +
+      '\nCommands:\n  promtool check config ' +
       '[FILE] [--enable-feature=openmetrics2]\n' +
       '  promtool check service-discovery ' +
       'CONFIG JOB [--timeout DURATION] ' +
@@ -517,10 +520,9 @@ export async function runPromtool(args: readonly string[]): Promise<void> {
   if (command === 'query' && (await handleQueryCommand(subcommand, rest))) {
     return;
   }
-  help();
+  const name = [command, subcommand].filter(Boolean).join(' ');
   throw new TypeError(
-    'Unknown command ' +
-      `${JSON.stringify([command, subcommand].filter(Boolean).join(' '))}`,
+    `Unknown command ${JSON.stringify(name)}\nRun promtool --help for usage.`,
   );
 }
 

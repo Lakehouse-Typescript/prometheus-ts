@@ -29,7 +29,9 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
+    "prometheus": "dist/main.js",
     "prometheus-ts": "dist/main.js",
+    "prometheus-typescript": "dist/main.js",
     "promtool": "dist/promtool.js"
   },
   "exports": {

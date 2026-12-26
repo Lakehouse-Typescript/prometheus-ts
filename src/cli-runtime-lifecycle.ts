@@ -1,3 +1,4 @@
+import { cliName } from './cli-name.js';
 import { closeHttpServer } from './server/http.js';
 import { SHUTTING_DOWN_NOTIFICATION, STARTING_UP_NOTIFICATION } from './server/notifications.js';
 import { formatListenAddress } from './cli-options.js';
@@ -87,7 +88,7 @@ function printListeningAddresses(runtime: CliRuntimeContext): void {
   const addresses = runtime.options.listenAddresses
     .map((address) => `${scheme}://${formatListenAddress(address)}`)
     .join(', ');
-  process.stdout.write(`prometheus-ts listening on ${addresses}\n`);
+  process.stdout.write(`${cliName} listening on ${addresses}\n`);
 }
 
 async function finishRuntime(

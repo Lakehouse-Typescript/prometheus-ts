@@ -201,7 +201,7 @@ appends, keeping metric types available across stateless request batches.
 Start a receiving server with the Remote Write endpoint enabled:
 
 ```sh
-prometheus-ts --config.file=prometheus.yml --web.enable-remote-write-receiver
+prometheus --config.file=prometheus.yml --web.enable-remote-write-receiver
 ```
 
 Set the sender's `remote_write` URL to the receiver's base URL followed by

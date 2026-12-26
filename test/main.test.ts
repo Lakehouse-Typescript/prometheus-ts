@@ -36,6 +36,10 @@ describe('CLI entrypoint', () => {
     expect(help.printCliVersion).not.toHaveBeenCalled();
     expect(help.runCli).not.toHaveBeenCalled();
 
+    const shortHelp = await runMain(['-h']);
+    expect(shortHelp.printCliHelp).toHaveBeenCalledOnce();
+    expect(shortHelp.runCli).not.toHaveBeenCalled();
+
     const regular = await runMain(['check', 'config', 'prometheus.yml']);
     expect(regular.runCli).toHaveBeenCalledOnce();
     expect(regular.runCli).toHaveBeenCalledWith(['check', 'config', 'prometheus.yml']);

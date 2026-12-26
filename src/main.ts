@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { describeCliError } from './cli-error.js';
 import { printCliHelp, printCliVersion } from './cli-info.js';
 import { log } from './util/logger.js';
 
@@ -9,7 +10,7 @@ async function main(): Promise<void> {
     printCliVersion();
     return;
   }
-  if (args.length === 1 && args[0] === '--help') {
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     printCliHelp();
     return;
   }
@@ -18,6 +19,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  log('error', error instanceof Error ? error.stack ?? error.message : String(error));
+  log('error', describeCliError(error));
   process.exitCode = 1;
 });

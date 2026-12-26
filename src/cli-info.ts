@@ -1,13 +1,14 @@
+import { cliName } from './cli-name.js';
 import { PROMETHEUS_TS_VERSION } from './version.js';
 
 export function printCliVersion(): void {
-  process.stdout.write(`prometheus-ts ${PROMETHEUS_TS_VERSION}\n`);
+  process.stdout.write(`${cliName} ${PROMETHEUS_TS_VERSION}\n`);
 }
 
 const cliHelpLines: readonly string[] = [
-      `prometheus-ts ${PROMETHEUS_TS_VERSION}`,
+      `${cliName} ${PROMETHEUS_TS_VERSION}`,
       '',
-      'A TypeScript implementation of the Prometheus monitoring system.',
+      `Usage: ${cliName} [options]`,
       '',
       'Options:',
       '  --log.level LEVEL                    ' +
@@ -196,7 +197,7 @@ const cliHelpLines: readonly string[] = [
         '        Fully anchored RE2 expression ' +
         'for allowed API origins (default: .*)',
       '  --version                                  Print version',
-      '  --help                                     Print help',
+      '  -h, --help                                 Print help',
       '',
     ];
 

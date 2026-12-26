@@ -202,7 +202,7 @@ Configure a
 `prometheus.yml`, then start the Agent:
 
 ```sh
-prometheus-ts --agent --config.file=prometheus.yml \
+prometheus --agent --config.file=prometheus.yml \
   --storage.agent.path=./data-agent
 ```
 
@@ -228,7 +228,7 @@ Shutdown allows active connections up to five seconds to finish.
 ### Serve behind a reverse proxy
 
 ```sh
-prometheus-ts \
+prometheus \
   --config.file=prometheus.yml \
   --web.external-url=https://metrics.example.net/prometheus
 ```
@@ -256,7 +256,7 @@ server:
 
 ```sh
 promtool check web-config web.yml
-prometheus-ts --config.file=prometheus.yml --web.config.file=web.yml
+prometheus --config.file=prometheus.yml --web.config.file=web.yml
 ```
 
 The server reloads TLS material, client authentication policies, credentials,

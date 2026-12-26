@@ -27,7 +27,7 @@ Check the config and start the server with the same feature flag.
 
 ```sh
 promtool check config prometheus.yml --enable-feature=openmetrics2
-prometheus-ts --config.file=prometheus.yml --enable-feature=openmetrics2
+prometheus --config.file=prometheus.yml --enable-feature=openmetrics2
 ```
 
 ## Federate or export samples
