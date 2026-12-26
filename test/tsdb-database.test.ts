@@ -208,6 +208,19 @@ describe('TSDB head, selectors and metadata', () => {
     await outOfOrder.db.close();
   });
 
+  test('bounds late samples by the global head while admitting in-order samples', async () => {
+    const { db } = await database({ blockDurationMs: 2_000, outOfOrderTimeWindowMs: 200 });
+    await db.append([sample('slow', 9_500, 1)]);
+    await db.append([sample('fast', 10_000, 1)]);
+    await expect(db.append([sample('slow', 9_400, 2)])).rejects.toBeInstanceOf(OutOfOrderSampleError);
+    await expect(db.appendWithData([sample('slow', 9_400, 2)], [], [], 'scrape')).resolves.toBe(0);
+    await db.append([sample('slow', 9_600, 3)]);
+    await db.append([sample('fast', 9_800, 4)]);
+    await expect(db.append([sample('fast', 9_799, 5)])).rejects.toBeInstanceOf(OutOfOrderSampleError);
+    expect(db.stats().samples).toBe(4);
+    await db.close();
+  });
+
   test('appends samples with metadata through the metadata convenience method', async () => {
     const { db } = await database();
     const metadata = createMetricMetadata({

@@ -286,10 +286,8 @@ export class DatabaseHeadInsertService {
     if (latest === undefined || sample.timestamp >= latest) {
       return true;
     }
-    if (
-      this.runtime.state.outOfOrderTimeWindowMs > 0 &&
-      latest - sample.timestamp <= this.runtime.state.outOfOrderTimeWindowMs
-    ) {
+    // Only the series ordering check is local. The window tracks the whole head.
+    if (withinWindow) {
       return true;
     }
     if (bestEffort) {
