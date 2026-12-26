@@ -98,15 +98,21 @@ export class DatabaseQueryPreparationStateService {
     };
   }
 
-  async prepareHeadSamples(state: PreparedQueryState): Promise<void> {
+  async prepareHeadSamples(
+    state: PreparedQueryState,
+    orderedMatches?: readonly HeadSeries[],
+  ): Promise<number> {
     let visitedSeries = 0;
     let nextYield = 4_096;
     for (const selector of state.selectors) {
       const range = selector.ranges[0]!;
-      for (const series of this.runtime.headRead.iterateMatchingSeries(
-        selector.matchers,
-        state.context,
-      )) {
+      const matching = orderedMatches ??
+        this.runtime.headRead.iterateMatchingSeries(
+          selector.matchers,
+          state.context,
+        );
+      for (const series of matching) {
+        if (orderedMatches) {state.context.checkTimeout();}
         visitedSeries += 1;
         const pending = this.prepareHeadSeries(
           state,
@@ -125,6 +131,8 @@ export class DatabaseQueryPreparationStateService {
         }
       }
     }
+    state.preparedSeriesAreLabelOrdered = orderedMatches !== undefined;
+    return visitedSeries;
   }
 
   prepareHeadSeries(
@@ -134,20 +142,16 @@ export class DatabaseQueryPreparationStateService {
     maxTime: number,
   ): Promise<void> | undefined {
     const count = this.runtime.headState.headSeriesSampleCount(series);
-    const first = this.runtime.headState.lowerBoundHeadSeries(series, minTime);
     const key = labelsFingerprint(series.labels);
     if (state.selectors.length === 1 && state.selectors[0]!.latestSampleOnly) {
-      const position = this.runtime.headState.lowerBoundHeadSeries(
-        series,
-        maxTime,
-      );
-      const exactTimestamp = this.runtime.headState.headSeriesTimestampAt(
-        series,
-        position,
-      );
-      const latest = exactTimestamp === maxTime ? position : position - 1;
-      if (latest < first || latest >= count) {
-        return;
+      if (count === 0) {return;}
+      // Most instant queries end at or after the newest scrape. Only
+      // historical queries need a seek. Check the lower bound on the sample.
+      let latest = count - 1;
+      const head = this.runtime.headState;
+      if (head.headSeriesTimestampAt(series, latest)! > maxTime) {
+        latest = head.lowerBoundHeadSeries(series, maxTime + 1) - 1;
+        if (latest < 0) {return;}
       }
       const sample = this.runtime.headState.headSeriesSampleAt(
         series,
@@ -157,19 +161,18 @@ export class DatabaseQueryPreparationStateService {
       if (sample.timestamp < minTime || this.isQueryDeleted(state, sample)) {
         return;
       }
-      const existing = state.preparedByFingerprint.get(key);
-      if (!existing) {this.recordPreparedSeries(state, series.labels);}
-      const selected = existing ?? {
-        labels: series.labels,
-        samples: [],
-      };
+      // A single selector visits each head series once, before block reads.
+      this.recordPreparedSeries(state, series.labels);
       this.recordPreparedSample(state, sample);
-      selected.samples.push(sample);
-      state.preparedByFingerprint.set(key, selected);
+      state.preparedByFingerprint.set(key, {
+        labels: series.labels,
+        samples: [sample],
+      });
       state.processedSamples += 1;
       state.processedSeries += 1;
       return;
     }
+    const first = this.runtime.headState.lowerBoundHeadSeries(series, minTime);
     const finish = (selected: MutableSeries | undefined): void => {
       if (selected) {
         if (!state.preparedByFingerprint.has(key)) {
@@ -353,7 +356,9 @@ export class DatabaseQueryPreparationStateService {
       snapshots.length === 1 &&
       state.deletionsSnapshot.length === 0 &&
       state.preparedByFingerprint.size === 0;
-    state.preparedSeriesAreLabelOrdered = canReuseBlockSamples;
+    if (snapshots.length > 0) {
+      state.preparedSeriesAreLabelOrdered = canReuseBlockSamples;
+    }
     try {
       for (const snapshot of snapshots) {
         await this.readPreparedBlock(state, snapshot, canReuseBlockSamples);
@@ -594,7 +599,7 @@ export class DatabaseQueryPreparationStateService {
   }
 }
 
-function matcherKey(matchers: readonly LabelMatcher[]): string {
+export function matcherKey(matchers: readonly LabelMatcher[]): string {
   return JSON.stringify(
     matchers.map(({ name, operator, value }) => [name, operator, value]),
   );

@@ -98,3 +98,59 @@ test('merges overlapping prepared ranges without duplicate samples', async () =>
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('reuses ordered matches but reads current samples and charges each query',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'prometheus-ts-matches-'));
+    const database = await TimeSeriesDatabase.open({ directory });
+    const sample = (instance: string, timestamp: number, value: number) =>
+      createSample({
+        labels: normalizeLabels([
+          { name: '__name__', value: 'requests' },
+          { name: 'instance', value: instance },
+        ]),
+        timestamp, value,
+      });
+    const matchers: LabelMatcher[] = [
+      { name: 'instance', operator: '=~', value: 'api-.*' },
+    ];
+    const read = async (start: number, end: number) => {
+      const onPreparedSeries = vi.fn();
+      const onPreparedSampleUnits = vi.fn();
+      const prepared = await database.prepareQuery([
+        { matchers, start, end, latestSampleOnly: true },
+      ], { checkTimeout: vi.fn(), onPreparedSeries, onPreparedSampleUnits });
+      const samples = prepared.selectInstant(matchers, end, end - start + 1);
+      if (samples.length) {
+        expect(onPreparedSeries).toHaveBeenCalledWith(
+          samples.length, expect.any(Number),
+        );
+        expect(onPreparedSampleUnits).toHaveBeenCalledWith(samples.length);
+      }
+      return samples.map(({ value }) => value);
+    };
+    try {
+      await database.append([
+        sample('api-b', 10, 2), sample('api-a', 20, 1), sample('web', 15, 0),
+      ]);
+      // A narrow first window cannot establish the complete matcher set.
+      expect(await read(10, 15)).toEqual([2]);
+      expect(await read(10, 20)).toEqual([1, 2]);
+      expect(await read(11, 21)).toEqual([1]);
+      await database.append([sample('api-b', 30, 4)]);
+      expect(await read(10, 30)).toEqual([1, 4]);
+      expect(await read(10, 29)).toEqual([1, 2]);
+      expect(await read(31, 32)).toEqual([]);
+      await database.append([sample('api-c', 31, 3)]);
+      expect(await read(10, 32)).toEqual([1, 4, 3]);
+      const range = { start: 10, end: 31 };
+      const prepared = await database.prepareQuery([{ ...range, matchers }],
+        { checkTimeout: vi.fn() });
+      expect(prepared.selectRange(matchers, range)
+        .map(({ samples }) => samples.map(({ value }) => value)))
+        .toEqual([[1], [2, 4], [3]]);
+    } finally {
+      await database.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });

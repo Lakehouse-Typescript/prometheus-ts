@@ -1,14 +1,17 @@
 import type { DatabaseQueryPreparationContext } from '../runtime.js';
 import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
-import { type LabelMatcher } from '../../../model/labels.js';
+import { labelsFingerprint, type LabelMatcher } from '../../../model/labels.js';
 import { lowerBound } from '../options.js';
 import type { Sample } from '../../../model/sample.js';
 import type { QueryCostEstimate, QueryExecutionContext, Queryable, QuerySelectorRange, TimeRange } from '../../../storage/interfaces.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { estimateQueryCostFromSeries } from '../query-cost.js';
 import type { HeadSampleStore } from '../../head-sample-store.js';
-import type { MutableSeries } from '../early.js';
-import type { PreparedQueryState } from './query-preparation-state.js';
+import type { HeadSeries, MutableSeries } from '../early.js';
+import {
+  matcherKey,
+  type PreparedQueryState,
+} from './query-preparation-state.js';
 
 const maxCachedPreparedQuerySamples = 262_144;
 
@@ -46,7 +49,20 @@ function preparedSelectorKey(selectors: readonly QuerySelectorRange[]): string {
   );
 }
 
+// Non-agent heads only add series in place. Rebuilds replace the entire
+// map, so a weak key also lets the old sample store be collected.
+type HeadMatches = {
+  size: number;
+  byMatcher: Map<string, readonly HeadSeries[]>;
+};
+
+const maxCachedMatchers = 8;
+const maxSeriesPerMatcher = 32_768;
+
 export class DatabaseQueryPreparationService {
+  private readonly headMatches = new WeakMap<
+    Map<string, HeadSeries>, HeadMatches
+  >();
   private cachedHeadPreparedQuery: CachedHeadPreparedQuery | undefined;
 
   constructor(private readonly runtime: DatabaseQueryPreparationContext) {}
@@ -159,7 +175,15 @@ export class DatabaseQueryPreparationService {
       return this.runtime.queryPreparationOutput.createPreparedQueryable(state);
     }
     this.cachedHeadPreparedQuery = undefined;
-    await this.runtime.queryPreparationState.prepareHeadSamples(state);
+    const head = this.runtime.state.series;
+    const key = snapshot && selectors.length === 1
+      ? matcherKey(selectors[0]!.matchers) : undefined;
+    const cache = this.headMatches.get(head);
+    const ordered = key !== undefined && cache?.size === head.size
+      ? cache.byMatcher.get(key) : undefined;
+    const visited = await this.runtime.queryPreparationState.prepareHeadSamples(
+      state, ordered,
+    );
     await this.runtime.queryPreparationState.prepareBlockSamples(state);
     this.runtime.queryPreparationState.flushPreparedSampleReservations(state);
     this.runtime.queryPreparationState.flushPreparedSeries(state);
@@ -175,6 +199,9 @@ export class DatabaseQueryPreparationService {
       !state.hasNativeHistograms &&
       this.isHeadSnapshotCurrent(snapshot)
     ) {
+      if (!ordered && key !== undefined) {
+        this.rememberHeadMatches(head, key, visited, state);
+      }
       this.cachedHeadPreparedQuery = {
         selectorKey,
         ...snapshot,
@@ -188,16 +215,48 @@ export class DatabaseQueryPreparationService {
     return this.runtime.queryPreparationOutput.createPreparedQueryable(state);
   }
 
+  private rememberHeadMatches(
+    head: Map<string, HeadSeries>,
+    key: string,
+    visited: number,
+    state: PreparedQueryState,
+  ): void {
+    // A narrow time window can omit matching series. Only reuse the
+    // ordering when every match contributed to this query.
+    const matching = state.preparedSeriesByMatcherKey.get(key);
+    if (
+      !matching || matching.length !== visited ||
+      visited > maxSeriesPerMatcher || key.length > 4_096
+    ) {return;}
+    const ordered: HeadSeries[] = [];
+    for (const series of matching) {
+      const entry = head.get(labelsFingerprint(series.labels));
+      if (!entry) {return;}
+      ordered.push(entry);
+      if (ordered.length % 1_024 === 0) {state.context.checkTimeout();}
+    }
+    state.context.checkTimeout(true);
+    let cache = this.headMatches.get(head);
+    if (!cache || cache.size !== head.size) {
+      cache = { size: head.size, byMatcher: new Map() };
+      this.headMatches.set(head, cache);
+    }
+    if (cache.byMatcher.size >= maxCachedMatchers) {
+      cache.byMatcher.delete(cache.byMatcher.keys().next().value!);
+    }
+    cache.byMatcher.set(key, ordered);
+  }
+
   async replayPreparedSampleReservations(
     state: PreparedQueryState,
   ): Promise<void> {
     const { context } = state;
-    if (state.preparedByFingerprint.size > 0) {
+    if (context.onPreparedSeries && state.preparedByFingerprint.size > 0) {
       let bytes = 0;
       for (const series of state.preparedByFingerprint.values()) {
         bytes += estimateLabelSetBytes(series.labels);
       }
-      context.onPreparedSeries?.(state.preparedByFingerprint.size, bytes);
+      context.onPreparedSeries(state.preparedByFingerprint.size, bytes);
     }
     if (!context.onSamplePrepared && !context.onPreparedSampleUnits) {
       return;
