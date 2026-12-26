@@ -1,4 +1,6 @@
-# Prometheus features
+# Prometheus TypeScript features
+
+[Quick start](README.md#quick-start) · [prometheus-ts](README.md)
 
 ## Collect metrics
 

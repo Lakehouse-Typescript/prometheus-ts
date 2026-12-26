@@ -1,12 +1,10 @@
-# prometheus-ts
+# Prometheus TypeScript — Metrics, PromQL, and alerts
+
+Scrape Prometheus metrics, run PromQL queries, and send alerts to Alertmanager from a TypeScript server. Store time series on disk in Node.js and record query results as new metrics.
 
 [![Build](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml/badge.svg)](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml)
 
-Node.js 22.19+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
-
-A TypeScript monitoring server for Node.js. It scrapes metrics, stores them on
-disk, and lets you query them with PromQL. It can record query results as new
-metrics and send alerts to Alertmanager.
+Node.js 22.19+ · [`prometheus-ts` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/prometheus-ts/blob/main/FEATURES.md) · [Guides](#guides) ·
 [Development](#development) · [License](#license)
