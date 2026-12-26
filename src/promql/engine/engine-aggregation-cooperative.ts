@@ -44,6 +44,7 @@ import {
   stableSortCooperatively,
   quantileCooperatively,
   TopKIndexSelector,
+  useTopKHeap,
 } from './engine-statistics.js';
 import {
   hasDropMetricNameMarker,
@@ -175,6 +176,13 @@ async function evaluateTopKCooperatively(
     (expression.grouping.mode === 'by' &&
       expression.grouping.labels.length === 0)
   ) {
+    if (useTopKHeap(count, samples.length)) {
+      const results: PromQLVectorSample[] = [];
+      await appendTopKIndicesCooperatively(
+        samples, results, expression.operator, count, context, progress,
+      );
+      return vector(results);
+    }
     const groupSamples: FloatSample[] = [];
     for (const sample of samples) {
       if (yieldIfNeeded(progress, context)) {
@@ -227,6 +235,38 @@ async function evaluateTopKCooperatively(
   return vector(results);
 }
 
+async function appendTopKIndicesCooperatively(
+  samples: readonly PromQLVectorSample[],
+  results: PromQLVectorSample[],
+  operator: string,
+  count: number,
+  context: PromQLQueryContext,
+  progress: CooperativeProgress,
+): Promise<void> {
+  const direction = operator === 'topk' ? -1 : 1;
+  const selector = new TopKIndexSelector(
+    samples, count, direction,
+    (labels) => annotateIgnoredHistogram(context, operator, labels),
+  );
+  for (let index = 0; index < samples.length; index += 1) {
+    if (yieldIfNeeded(progress, context)) {
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    selector.add(index);
+  }
+  const indices = count < 1_024
+    ? selector.selectedIndices(context.start === context.end)
+    : await selector.selectedIndicesCooperatively(context);
+  for (const index of indices) {
+    if (yieldIfNeeded(progress, context)) {
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    results.push(samples[index]!);
+  }
+}
+
 async function appendTopKGroupCooperatively(
   samples: FloatSample[],
   results: FloatSample[],
@@ -236,36 +276,10 @@ async function appendTopKGroupCooperatively(
   progress: CooperativeProgress,
 ): Promise<void> {
   const direction = operator === 'topk' ? -1 : 1;
-  if (count * 4 < samples.length) {
-    const selector = new TopKIndexSelector(samples, count, direction);
-    for (let index = 0; index < samples.length; index += 1) {
-      if (yieldIfNeeded(progress, context)) {
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-      selector.add(index);
-    }
-    const selectedIndices = selector.selectedIndices();
-    if (context.start === context.end) {
-      for (const index of selectedIndices) {
-        if (yieldIfNeeded(progress, context)) {
-          await yieldToEventLoop();
-          context.checkTimeout();
-        }
-        results.push(samples[index]!);
-      }
-      return;
-    }
-    const selected = new Uint8Array(samples.length);
-    for (const index of selectedIndices) {selected[index] = 1;}
-    for (let index = 0; index < samples.length; index += 1) {
-      if (yieldIfNeeded(progress, context)) {
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-      if (selected[index]) {results.push(samples[index]!);}
-    }
-    return;
+  if (useTopKHeap(count, samples.length)) {
+    return appendTopKIndicesCooperatively(
+      samples, results, operator, count, context, progress,
+    );
   }
   const sorted = await stableSortCooperatively(samples, (left, right) => compareFloatSamples(left, right, direction), context, context.start !== context.end);
   const selected = sorted.slice(0, count);

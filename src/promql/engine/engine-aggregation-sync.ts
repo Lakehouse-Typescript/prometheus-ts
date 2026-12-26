@@ -6,7 +6,11 @@ import { annotateIgnoredHistogram, annotateInvalidQuantile, addQueryAnnotation, 
 import { cooperativeAggregationNames, prometheusLabelsHash, xxHash64Mask } from './engine-duration-hash.js';
 import { asVector, asScalar, vector, asString, stringValue } from './engine-label-matching.js';
 import { aggregationKCount, limitRatioParameter } from './engine-function-helpers.js';
-import { aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVariance, addCompensatedVarianceSample, compensatedPopulationVariance, selectTopKIndices, type CompensatedSum, type CompensatedVariance } from './engine-statistics.js';
+import {
+  aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVariance,
+  addCompensatedVarianceSample, compensatedPopulationVariance,
+  selectTopKIndices, useTopKHeap, type CompensatedSum, type CompensatedVariance,
+} from './engine-statistics.js';
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { combineNativeHistograms } from './engine-histogram-operations.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
@@ -130,6 +134,15 @@ function evaluateTopK(
     (expression.grouping.mode === 'by' &&
       expression.grouping.labels.length === 0)
   ) {
+    if (useTopKHeap(count, samples.length)) {
+      const indices = selectTopKIndices(
+        samples, count, direction, instant,
+        (labels) => annotateIgnoredHistogram(
+          context, expression.operator, labels,
+        ),
+      );
+      return vector(indices.map((index) => samples[index]!));
+    }
     const groupSamples: FloatSample[] = [];
     for (const sample of samples) {
       if (isNativeHistogramSample(sample)) {
@@ -168,17 +181,9 @@ function appendTopKGroupResults(
   direction: number,
   instant: boolean,
 ): void {
-  if (count * 4 < samples.length) {
-    const selectedIndexes = selectTopKIndices(samples, count, direction);
-    if (instant) {
-      for (const index of selectedIndexes) {results.push(samples[index]!);}
-      return;
-    }
-    const selected = new Uint8Array(samples.length);
-    for (const index of selectedIndexes) {selected[index] = 1;}
-    for (let index = 0; index < samples.length; index += 1) {
-      if (selected[index]) {results.push(samples[index]!);}
-    }
+  if (useTopKHeap(count, samples.length)) {
+    const indices = selectTopKIndices(samples, count, direction, instant);
+    for (const index of indices) {results.push(samples[index]!);}
     return;
   }
   const selected = [...samples]
