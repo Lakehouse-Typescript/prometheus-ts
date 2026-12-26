@@ -1,5 +1,4 @@
 import type { DatabaseQueryPreparationContext } from '../runtime.js';
-import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
 import { labelsFingerprint, type LabelMatcher } from '../../../model/labels.js';
 import { lowerBound } from '../options.js';
 import type { Sample } from '../../../model/sample.js';
@@ -25,8 +24,7 @@ type CachedHeadPreparedQuery = Readonly<{
   preparedByFingerprint: Map<string, MutableSeries>;
   preparedSeriesByMatcherKey: Map<string, readonly MutableSeries[]>;
   preparedSeriesAreLabelOrdered: boolean;
-  processedSamples: number;
-  processedSeries: number;
+  preparedSampleUnits: number;
 }>;
 
 type HeadPreparedQuerySnapshot = Pick<
@@ -168,9 +166,9 @@ export class DatabaseQueryPreparationService {
       );
       state.preparedSeriesAreLabelOrdered =
         cached.preparedSeriesAreLabelOrdered;
-      state.processedSamples = cached.processedSamples;
-      state.processedSeries = cached.processedSeries;
-      await this.replayPreparedSampleReservations(state);
+      await this.replayPreparedSampleReservations(
+        state, cached.preparedSampleUnits,
+      );
       context.checkTimeout(true);
       return this.runtime.queryPreparationOutput.createPreparedQueryable(state);
     }
@@ -208,8 +206,8 @@ export class DatabaseQueryPreparationService {
         preparedByFingerprint: state.preparedByFingerprint,
         preparedSeriesByMatcherKey: state.preparedSeriesByMatcherKey,
         preparedSeriesAreLabelOrdered: state.preparedSeriesAreLabelOrdered,
-        processedSamples: state.processedSamples,
-        processedSeries: state.processedSeries,
+        // Normalization work counts towards yields, never the sample budget.
+        preparedSampleUnits: state.preparedSampleUnits,
       };
     }
     return this.runtime.queryPreparationOutput.createPreparedQueryable(state);
@@ -249,21 +247,30 @@ export class DatabaseQueryPreparationService {
 
   async replayPreparedSampleReservations(
     state: PreparedQueryState,
+    preparedSampleUnits: number,
   ): Promise<void> {
     const { context } = state;
-    if (context.onPreparedSeries && state.preparedByFingerprint.size > 0) {
-      let bytes = 0;
+    if (context.onPreparedSeries) {
+      // Label bytes round up per batch. Use the same boundaries on cache hits.
+      let visited = 0;
       for (const series of state.preparedByFingerprint.values()) {
-        bytes += estimateLabelSetBytes(series.labels);
+        this.runtime.queryPreparationState.recordPreparedSeries(
+          state, series.labels,
+        );
+        visited += 1;
+        if (visited % 4_096 === 0) {
+          await yieldToEventLoop();
+          context.checkTimeout();
+        }
       }
-      context.onPreparedSeries(state.preparedByFingerprint.size, bytes);
+      this.runtime.queryPreparationState.flushPreparedSeries(state);
     }
     if (!context.onSamplePrepared && !context.onPreparedSampleUnits) {
       return;
     }
     if (context.onPreparedSampleUnits) {
-      if (state.processedSamples > 0) {
-        context.onPreparedSampleUnits(state.processedSamples);
+      if (preparedSampleUnits > 0) {
+        context.onPreparedSampleUnits(preparedSampleUnits);
       }
       context.checkTimeout();
       return;

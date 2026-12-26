@@ -31,7 +31,8 @@ export class DatabaseQueryPreparationOutputService {
     return Object.assign(
       {
         instantSeriesAreLabelOrdered: true,
-        instantSeriesCountHint: state.preparedByFingerprint.size,
+        instantSeriesCountHint: state.singleBlockSeries?.length ??
+          state.preparedByFingerprint.size,
       } as Queryable,
       this.createPreparedCostOperations(state),
       this.createPreparedIterationOperations(state),

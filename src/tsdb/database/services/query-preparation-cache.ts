@@ -23,7 +23,9 @@ export class DatabaseQueryPreparationCacheService {
     const cached = state.preparedSeriesByMatcherKey.get(key);
     if (cached) {return cached;}
     const matching: MutableSeries[] = [];
-    for (const series of state.preparedByFingerprint.values()) {
+    const candidates = state.singleBlockSeries ??
+      state.preparedByFingerprint.values();
+    for (const series of candidates) {
       context?.checkTimeout();
       if (matchesLabels(series.labels, matchers)) {matching.push(series);}
     }
@@ -43,7 +45,9 @@ export class DatabaseQueryPreparationCacheService {
     if (cached) {return cached;}
     const matching: MutableSeries[] = [];
     let scanned = 0;
-    for (const series of state.preparedByFingerprint.values()) {
+    const candidates = state.singleBlockSeries ??
+      state.preparedByFingerprint.values();
+    for (const series of candidates) {
       context.checkTimeout();
       if (matchesLabels(series.labels, matchers)) {matching.push(series);}
       scanned += 1;

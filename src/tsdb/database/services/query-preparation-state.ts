@@ -25,7 +25,7 @@ import {
   type PrometheusBlockSelector,
 } from '../../prometheus-block.js';
 import { sortByTimestamp, sortCooperatively } from '../../../util/sort.js';
-import type { DeletionRecord } from '../options.js';
+import { lowerBound, type DeletionRecord } from '../options.js';
 import type { HeadSeries, MutableSeries } from '../early.js';
 import { estimateLabelSetBytes } from '../../../storage/query-memory.js';
 
@@ -34,6 +34,8 @@ export type PreparedQueryState = {
   selectors: readonly PrometheusBlockSelector[];
   deletionsSnapshot: DeletionRecord[];
   preparedByFingerprint: Map<string, MutableSeries>;
+  // A single block can supply an ordered result without a fingerprint map.
+  singleBlockSeries?: readonly MutableSeries[];
   seriesNeedingNormalization: Set<MutableSeries>;
   preparedSeriesByMatcherKey: Map<string, readonly MutableSeries[]>;
   preparedSeriesAreLabelOrdered: boolean;
@@ -45,6 +47,7 @@ export type PreparedQueryState = {
   pendingPreparationReservationUnits: number;
   pendingPreparedSeries: number;
   pendingPreparedSeriesBytes: number;
+  preparedSampleUnits: number;
   processedSamples: number;
   processedSeries: number;
   hasNativeHistograms: boolean;
@@ -62,10 +65,7 @@ export class DatabaseQueryPreparationStateService {
     selectors: readonly QuerySelectorRange[],
     context: QueryExecutionContext,
   ): PreparedQueryState {
-    const latestSampleOnly =
-      selectors.length === 1 &&
-      selectors[0]!.latestSampleOnly === true &&
-      this.runtime.state.deletions.length === 0;
+    const hasDeletions = this.runtime.state.deletions.length > 0;
     const preparedSelectors = selectors.map((selector) => {
       this.runtime.storageState.validateRange({
         start: selector.start,
@@ -76,7 +76,8 @@ export class DatabaseQueryPreparationStateService {
         ranges: Object.freeze([
           { minTime: selector.start, maxTime: selector.end },
         ]),
-        ...(latestSampleOnly ? { latestSampleOnly: true } : {}),
+        ...(!hasDeletions && selector.latestSampleOnly
+          ? { latestSampleOnly: true } : {}),
       });
     });
     return {
@@ -92,6 +93,7 @@ export class DatabaseQueryPreparationStateService {
       pendingPreparationReservationUnits: 0,
       pendingPreparedSeries: 0,
       pendingPreparedSeriesBytes: 0,
+      preparedSampleUnits: 0,
       processedSamples: 0,
       processedSeries: 0,
       hasNativeHistograms: false,
@@ -104,7 +106,17 @@ export class DatabaseQueryPreparationStateService {
   ): Promise<number> {
     let visitedSeries = 0;
     let nextYield = 4_096;
-    for (const selector of state.selectors) {
+    let selectors = state.selectors;
+    if (selectors.length > 1) {
+      // Read full ranges by start time, then individual points by end time.
+      // Keep the original selector order for block reads and matcher indexes.
+      const ordered = [...selectors];
+      await sortCooperatively(
+        ordered, compareHeadSelectors, state.context.checkTimeout,
+      );
+      selectors = ordered;
+    }
+    for (const selector of selectors) {
       const range = selector.ranges[0]!;
       const matching = orderedMatches ??
         this.runtime.headRead.iterateMatchingSeries(
@@ -119,6 +131,7 @@ export class DatabaseQueryPreparationStateService {
           series,
           range.minTime,
           range.maxTime,
+          selector.latestSampleOnly === true,
         );
         if (pending) {
           await pending;
@@ -140,39 +153,25 @@ export class DatabaseQueryPreparationStateService {
     series: HeadSeries,
     minTime: number,
     maxTime: number,
+    latestSampleOnly = state.selectors[0]?.latestSampleOnly === true,
   ): Promise<void> | undefined {
     const count = this.runtime.headState.headSeriesSampleCount(series);
+    if (count === 0) {return;}
     const key = labelsFingerprint(series.labels);
-    if (state.selectors.length === 1 && state.selectors[0]!.latestSampleOnly) {
-      if (count === 0) {return;}
-      // Most instant queries end at or after the newest scrape. Only
-      // historical queries need a seek. Check the lower bound on the sample.
-      let latest = count - 1;
-      const head = this.runtime.headState;
-      if (head.headSeriesTimestampAt(series, latest)! > maxTime) {
-        latest = head.lowerBoundHeadSeries(series, maxTime + 1) - 1;
-        if (latest < 0) {return;}
-      }
-      const sample = this.runtime.headState.headSeriesSampleAt(
-        series,
-        latest,
-        false,
-      )!;
-      if (sample.timestamp < minTime || this.isQueryDeleted(state, sample)) {
-        return;
-      }
-      // A single selector visits each head series once, before block reads.
-      this.recordPreparedSeries(state, series.labels);
-      this.recordPreparedSample(state, sample);
-      state.preparedByFingerprint.set(key, {
-        labels: series.labels,
-        samples: [sample],
-      });
-      state.processedSamples += 1;
-      state.processedSeries += 1;
+    const previous = state.selectors.length > 1
+      ? state.preparedByFingerprint.get(key) : undefined;
+    if (latestSampleOnly) {
+      this.prepareLatestHeadSample(
+        state, series, key, previous, count, minTime, maxTime,
+      );
       return;
     }
-    const first = this.runtime.headState.lowerBoundHeadSeries(series, minTime);
+    // Earlier ranges began at or before this one. Any overlap through
+    // the last retained timestamp has already been read and reserved.
+    const last = previous?.samples.at(-1);
+    if (last && last.timestamp >= maxTime) {return;}
+    const start = last ? Math.max(last.timestamp + 1, minTime) : minTime;
+    const first = this.runtime.headState.lowerBoundHeadSeries(series, start);
     const finish = (selected: MutableSeries | undefined): void => {
       if (selected) {
         if (!state.preparedByFingerprint.has(key)) {
@@ -203,6 +202,47 @@ export class DatabaseQueryPreparationStateService {
       maxTime,
       undefined,
     ).then(finish);
+  }
+
+  private prepareLatestHeadSample(
+    state: PreparedQueryState,
+    series: HeadSeries,
+    key: string,
+    previous: MutableSeries | undefined,
+    count: number,
+    minTime: number,
+    maxTime: number,
+  ): void {
+    const head = this.runtime.headState;
+    let latest = count - 1;
+    if (head.headSeriesTimestampAt(series, latest)! > maxTime) {
+      latest = head.lowerBoundHeadSeries(series, maxTime + 1) - 1;
+      if (latest < 0) {return;}
+    }
+    const sample = head.headSeriesSampleAt(series, latest, false)!;
+    if (sample.timestamp < minTime || this.isQueryDeleted(state, sample)) {
+      return;
+    }
+    if (!previous) {
+      this.recordPreparedSeries(state, series.labels);
+      this.recordPreparedSample(state, sample);
+      state.preparedByFingerprint.set(key, {
+        labels: series.labels,
+        samples: [sample],
+      });
+    } else {
+      const { samples } = previous;
+      const last = samples.at(-1)!;
+      if (last.timestamp === sample.timestamp) {return;}
+      // An offset or @ modifier can fall inside or before a full range.
+      const index = last.timestamp < sample.timestamp
+        ? samples.length : lowerBound(samples, sample.timestamp);
+      if (samples[index]?.timestamp === sample.timestamp) {return;}
+      this.recordPreparedSample(state, sample);
+      samples.splice(index, 0, sample);
+    }
+    state.processedSamples += 1;
+    state.processedSeries += 1;
   }
 
   private collectSmallHeadSeriesSamples(
@@ -291,6 +331,7 @@ export class DatabaseQueryPreparationStateService {
     }
     const { context } = state;
     if (!context.onPreparedSampleUnits) {
+      state.preparedSampleUnits += sampleReadUnits(sample);
       context.onSamplePrepared?.(sample);
       return;
     }
@@ -324,6 +365,7 @@ export class DatabaseQueryPreparationStateService {
     const units = state.pendingPreparationReservationUnits;
     state.pendingPreparationReservationUnits = 0;
     if (units > 0) {
+      state.preparedSampleUnits += units;
       state.context.onPreparedSampleUnits?.(units);
     }
   }
@@ -440,9 +482,9 @@ export class DatabaseQueryPreparationStateService {
     const selector =
       snapshot.selectors.length === 1 ? snapshot.selectors[0] : undefined;
     if (canReuseBlockSamples && selector && state.selectors.length === 1) {
+      state.singleBlockSeries = series as unknown as readonly MutableSeries[];
       state.preparedSeriesByMatcherKey.set(
-        matcherKey(selector.matchers),
-        series as unknown as readonly MutableSeries[],
+        matcherKey(selector.matchers), state.singleBlockSeries,
       );
       for (const item of series) {
         state.processedSamples += item.samples.length;
@@ -597,6 +639,18 @@ export class DatabaseQueryPreparationStateService {
     }
     return result;
   }
+}
+
+function compareHeadSelectors(
+  left: PrometheusBlockSelector,
+  right: PrometheusBlockSelector,
+): number {
+  if (left.latestSampleOnly !== right.latestSampleOnly) {
+    return left.latestSampleOnly ? 1 : -1;
+  }
+  const a = left.ranges[0]!;
+  const b = right.ranges[0]!;
+  return left.latestSampleOnly ? a.maxTime - b.maxTime : a.minTime - b.minTime;
 }
 
 export function matcherKey(matchers: readonly LabelMatcher[]): string {

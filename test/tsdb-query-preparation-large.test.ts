@@ -17,7 +17,9 @@ function state(checkTimeout: () => void): PreparedQueryState {
     preparedByFingerprint: new Map(), seriesNeedingNormalization: new Set(),
     preparedSeriesByMatcherKey: new Map(), preparedSeriesAreLabelOrdered: false,
     instantSampleCursors: new WeakMap(), checkHeadOrdering: true,
-    pendingPreparationReservationUnits: 0, processedSamples: 0,
+    pendingPreparationReservationUnits: 0, preparedSampleUnits: 0,
+    pendingPreparedSeries: 0, pendingPreparedSeriesBytes: 0,
+    processedSamples: 0,
     processedSeries: 0, hasNativeHistograms: false,
   };
 }

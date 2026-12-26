@@ -26,7 +26,9 @@ function state(items: MutableSeries[]): PreparedQueryState {
     seriesNeedingNormalization: new Set(),
     preparedSeriesByMatcherKey: new Map(), preparedSeriesAreLabelOrdered: false,
     instantSampleCursors: new WeakMap(), checkHeadOrdering: false,
-    pendingPreparationReservationUnits: 0, processedSamples: 0,
+    pendingPreparationReservationUnits: 0, preparedSampleUnits: 0,
+    pendingPreparedSeries: 0, pendingPreparedSeriesBytes: 0,
+    processedSamples: 0,
     processedSeries: 0, hasNativeHistograms: false,
   };
 }
