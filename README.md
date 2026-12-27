@@ -120,6 +120,16 @@ Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`
 `npm run dev -- --config.file=prometheus.yml`. See the
 [architecture guide](docs/architecture.md) for the source layout.
 
+### Check range query limits
+
+Query a rotated exemplar buffer and combine overlapping label matchers. The
+range tests check cancellation during a large read and count unique series
+when applying the limit.
+
+```sh
+npx --no-install vitest run test/tsdb-range-queries.test.ts
+```
+
 ## License
 
 [Apache License 2.0](LICENSE)
