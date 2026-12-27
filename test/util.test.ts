@@ -119,6 +119,9 @@ describe('protobuf primitives', () => {
     const fieldCursor: ProtobufCursor = { offset: 0 };
     expect(readField(Buffer.from([0x12]), fieldCursor)).toEqual({ number: 2, wireType: 2 });
     const stringCursor: ProtobufCursor = { offset: 0 };
+    const field = Buffer.from([4, 0xef, 0xbb, 0xbf, 0x61]);
+    expect(readString(field, { offset: 0 }, 'label')).toBe('\uFEFFa');
+
     expect(readString(Buffer.from([3, 0x68, 0x69, 0x21]), stringCursor, 'name')).toBe('hi!');
     const numberCursor: ProtobufCursor = { offset: 0 };
     expect(readSafeInt64(Buffer.from([0x2a]), numberCursor, 'time')).toBe(42);

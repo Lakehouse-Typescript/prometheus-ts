@@ -3121,19 +3121,19 @@ describe('OTLP protobuf decoding and receiving', () => {
       string(3, '1'),
       bytes(5, bytes(1, point)),
     ]);
-    const scope = Buffer.concat([string(1, 'sdk'), string(2, '1')]);
+    const scope = Buffer.concat([string(1, '\uFEFFsdk'), string(2, '1')]);
     const scopeMetrics = Buffer.concat([bytes(1, scope), bytes(2, metric)]);
-    const resource = bytes(1, attribute('service.name', 'api'));
+    const resource = bytes(1, attribute('service.name', '\uFEFFapi'));
     const resourceMetrics = Buffer.concat([
       bytes(1, resource),
       bytes(2, scopeMetrics),
     ]);
     const decoded = decodeOtlpMetricsRequestProtobuf(bytes(1, resourceMetrics));
     expect(decoded.resourceMetrics[0]).toMatchObject({
-      resourceAttributes: [{ key: 'service.name', value: 'api' }],
+      resourceAttributes: [{ key: 'service.name', value: '\uFEFFapi' }],
       scopeMetrics: [
         {
-          scope: { name: 'sdk', version: '1' },
+          scope: { name: '\uFEFFsdk', version: '1' },
           metrics: [
             {
               name: 'requests',

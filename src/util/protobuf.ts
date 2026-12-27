@@ -1,6 +1,6 @@
 export type ProtobufCursor = { offset: number };
 
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function readVarint(bytes: Buffer, cursor: ProtobufCursor, context: string): bigint {
   let value = 0n;

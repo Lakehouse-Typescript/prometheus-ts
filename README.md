@@ -30,6 +30,11 @@ Save this as `queue.mts` and run `node --experimental-strip-types queue.mts`.
 At 1,000 milliseconds the store returns a queue depth of 12. The query
 converts the one-sample vector to a scalar and doubles it to 24.
 
+The storage callback uses milliseconds. For an instant query it accepts a
+sample at the evaluation time and excludes one exactly a lookback window
+earlier. With several samples per series, return the newest matching sample
+in that interval.
+
 The engine limits evaluation to 100 samples per query. A larger range or
 finer step can use more of that budget.
 

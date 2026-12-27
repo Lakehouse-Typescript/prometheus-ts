@@ -20,6 +20,8 @@ import type {
   OtlpExponentialHistogramPoint,
 } from './types.js';
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 type ProtoValue = bigint | Buffer;
 type ProtoFields = ReadonlyMap<number, readonly Readonly<{ wireType: number; value: ProtoValue }>[]>;
 
@@ -77,7 +79,7 @@ function stringField(fields: ProtoFields, number: number, context: string, fallb
   if (!entry) {return fallback;}
   if (entry.wireType !== 2 || !Buffer.isBuffer(entry.value)) {throw new TypeError(`${context} must be a string`);}
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(entry.value);
+    return utf8Decoder.decode(entry.value);
   } catch (error) {
     throw new TypeError(`${context} is not valid UTF-8`, { cause: error });
   }
@@ -184,7 +186,7 @@ function parseAnyValue(bytes: Buffer): unknown {
   switch (number) {
     case 1: {
       if (!Buffer.isBuffer(entry.value)) {throw new TypeError('OTLP AnyValue string must be length-delimited');}
-      return new TextDecoder('utf-8', { fatal: true }).decode(entry.value);
+      return utf8Decoder.decode(entry.value);
     }
     case 2:
       if (typeof entry.value !== 'bigint') {throw new TypeError('OTLP AnyValue bool must be a varint');}
