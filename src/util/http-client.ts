@@ -296,26 +296,25 @@ export function jwtAssertion(config: HttpOAuth2Config, key: string): string {
   return `${unsigned}.${signer.sign(createPrivateKey(key)).toString('base64url')}`;
 }
 
-export function readHttpResponseText(response: Response, byteLimit: number): Promise<string> {
-  return (async () => {
-    if (!response.body) {return '';}
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let remaining = byteLimit;
-    try {
-      while (remaining > 0) {
-        const { done, value } = await reader.read();
-        if (done) {break;}
-        const chunk = Buffer.from(value.subarray(0, remaining));
-        chunks.push(chunk);
-        remaining -= chunk.byteLength;
-        if (value.byteLength > chunk.byteLength) {break;}
-      }
-    } finally {
-      await reader.cancel().catch(() => undefined);
+export async function readHttpResponseText(response: Response, byteLimit: number): Promise<string> {
+  if (!response.body) {return '';}
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let text = '';
+  let remaining = Math.trunc(byteLimit);
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) {break;}
+      const chunk = value.byteLength <= remaining ? value : value.subarray(0, remaining);
+      text += decoder.decode(chunk, { stream: true });
+      remaining -= chunk.byteLength;
     }
-    return Buffer.concat(chunks).toString('utf8');
-  })();
+    return text + decoder.decode();
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 export { HttpClient } from './http-client-class.js';

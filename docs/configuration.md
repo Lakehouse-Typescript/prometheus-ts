@@ -47,6 +47,14 @@ Validate and reload the file, then look for `node` on the **Targets** page or
 query `up{job="node"}`. A value of `1` means the last scrape succeeded.
 [Reload instructions](#reload-and-check-readiness)
 
+To monitor a local Marquez server, add a second job using the same structure.
+Set `job_name` to `marquez` and the target to `127.0.0.1:5001`, the default
+admin listener. Prometheus reads `/metrics` over HTTP. After reloading, check
+`up{job="marquez"}`. Once Marquez has received an OpenLineage event, query
+`marquez_lineage_events_total{job="marquez"}` for counts by event type and result.
+
+### Configure each target
+
 - **Where targets come from**. `static_configs` for known addresses or a
   [service discovery provider](discovery.md).
 - **The endpoint to scrape**. `scheme: https` for HTTPS and `metrics_path` to

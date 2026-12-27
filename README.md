@@ -6,7 +6,7 @@ Scrape Prometheus metrics, run PromQL queries, and send alerts to Alertmanager f
 
 Node.js 22.19+ · [`prometheus-ts` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/prometheus-ts/blob/main/FEATURES.md) · [Guides](#guides) ·
+[Quick start](#quick-start) · [Query retries](#decide-when-to-retry-a-promql-query) · [Features](https://github.com/Lakehouse-Typescript/prometheus-ts/blob/main/FEATURES.md) · [Guides](#guides) ·
 [Development](#development) · [License](#license)
 
 ## Install
@@ -19,8 +19,9 @@ Install the package in your project with Node.js 22.19 or later:
 npm install prometheus-ts
 ```
 
-The package provides the `prometheus` server command and the `promtool`
-configuration and data tools.
+Use `prometheus` to run the server and `promtool` to check configuration
+and data. To evaluate PromQL over your own samples, follow the
+[embedded query example](#quick-start).
 
 ## Quick start
 

@@ -94,6 +94,35 @@ describe('HTTP client cleanup paths', () => {
     });
 
     await expect(readHttpResponseText(new Response(body), 1)).resolves.toBe('a');
+    expect(body.locked).toBe(false);
+  });
+
+  test('releases the reader after decoding a partially consumed UTF-8 response', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(0xe2));
+        controller.enqueue(Uint8Array.of(0x82, 0xac, 97));
+      },
+      cancel: () => new Promise<void>(() => {}),
+    });
+    await expect(readHttpResponseText(new Response(body), 3)).resolves.toBe('€');
+    expect(body.locked).toBe(false);
+  });
+
+  test('decodes each buffer before a transport reuses it and preserves the BOM', async () => {
+    const chunk = new Uint8Array(1);
+    const bytes = Buffer.from('\uFEFFabc€');
+    let offset = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunk[0] = bytes[offset++]!;
+        controller.enqueue(chunk);
+      },
+    }, { highWaterMark: 0 });
+    const limit = bytes.length - 1;
+    await expect(readHttpResponseText(new Response(body), limit)).resolves.toBe('\uFEFFabc�');
+    expect(offset).toBe(limit);
+    expect(body.locked).toBe(false);
   });
 
   test('preserves redirect validation and limit errors when body cancellation fails', async () => {
