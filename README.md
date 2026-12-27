@@ -26,7 +26,12 @@ configuration and data tools.
 
 ### Evaluate PromQL in process
 
-This tiny store returns the current sample for a single metric. The engine limits evaluation to 100 samples per query. A larger range or finer step can use more of that budget.
+Save this as `queue.mts` and run `node --experimental-strip-types queue.mts`.
+At 1,000 milliseconds the store returns a queue depth of 12. The query
+converts the one-sample vector to a scalar and doubles it to 24.
+
+The engine limits evaluation to 100 samples per query. A larger range or
+finer step can use more of that budget.
 
 ```ts
 import { PromQLQueryEngine } from 'prometheus-ts/promql';
