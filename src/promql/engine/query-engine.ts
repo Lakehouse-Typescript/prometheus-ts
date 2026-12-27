@@ -11,6 +11,7 @@ import { composePromQLQueryEngine } from './engine-composition.js';
 import type { PromQLQueryEngineRuntime } from './engine-runtime.js';
 import { createPromQLQueryEngineState } from './engine-constructor.js';
 import type { Expression, PromQLValue } from '../ast.js';
+import { expressionType, validatePromQLExpression } from '../translate.js';
 
 export class PromQLQueryEngine {
   private readonly runtime: PromQLQueryEngineRuntime;
@@ -54,6 +55,22 @@ export class PromQLQueryEngine {
   get defaultSubqueryStepMs(): number {return this.runtime.state.defaultSubqueryStepMs;}
 
   get useStartTimestamps(): boolean {return this.runtime.state.useStartTimestamps;}
+
+  validateQuery(query: string, kind: 'instant' | 'range'): void {
+    const expression = this.runtime.queryCost.parseQuery(query);
+    validatePromQLExpression(expression, {
+      enableExperimentalFunctions: this.enableExperimentalFunctions,
+      enableBinopFillModifiers: this.enablePromQLBinopFillModifiers,
+    });
+    if (kind === 'range') {
+      const type = expressionType(expression);
+      if (type !== 'vector' && type !== 'scalar') {
+        throw new TypeError(
+          'A range query requires a scalar or instant vector expression',
+        );
+      }
+    }
+  }
 
   query(request: PromQLInstantQueryRequest): Promise<PromQLQueryRequestResult<PromQLInstantQueryRequest>>;
   query(request: PromQLRangeQueryRequest): Promise<PromQLQueryRequestResult<PromQLRangeQueryRequest>>;

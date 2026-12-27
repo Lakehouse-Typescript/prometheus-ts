@@ -2,34 +2,39 @@ import { labelsFingerprint } from '../../model/labels.js';
 import { type Sample } from '../../model/sample.js';
 import { compareUtf8Strings } from '../../util/utf8.js';
 
-export class BoundedStringSet {
-  private readonly heap: string[] = [];
+export class BoundedSet<T> {
+  private readonly heap: T[] = [];
   private readonly valuesSet = new Set<string>();
 
-  constructor(private readonly maximumSize: number) {
+  constructor(
+    private readonly maximumSize: number,
+    private readonly key: (value: T) => string,
+    private readonly compare: (left: T, right: T) => number,
+  ) {
     if (!Number.isSafeInteger(maximumSize) || maximumSize <= 0) {
-      throw new RangeError('The bounded string set size must be a positive safe integer');
+      throw new RangeError('Bounded set size must be a positive safe integer');
     }
   }
 
-  add(value: string): void {
-    if (this.valuesSet.has(value)) {return;}
+  add(value: T): void {
+    const key = this.key(value);
+    if (this.valuesSet.has(key)) {return;}
     if (this.heap.length < this.maximumSize) {
-      this.valuesSet.add(value);
+      this.valuesSet.add(key);
       this.heap.push(value);
       this.siftUp(this.heap.length - 1);
       return;
     }
 
     const largest = this.heap[0];
-    if (largest === undefined || compareUtf8Strings(value, largest) >= 0) {return;}
-    this.valuesSet.delete(largest);
-    this.valuesSet.add(value);
+    if (largest === undefined || this.compare(value, largest) >= 0) {return;}
+    this.valuesSet.delete(this.key(largest));
+    this.valuesSet.add(key);
     this.heap[0] = value;
     this.siftDown(0);
   }
 
-  toArray(): string[] {
+  toArray(): T[] {
     return [...this.heap];
   }
 
@@ -37,7 +42,7 @@ export class BoundedStringSet {
     let current = index;
     while (current > 0) {
       const parent = Math.floor((current - 1) / 2);
-      if (compareUtf8Strings(this.heap[parent]!, this.heap[current]!) >= 0) {return;}
+      if (this.compare(this.heap[parent]!, this.heap[current]!) >= 0) {return;}
       [this.heap[parent], this.heap[current]] = [this.heap[current]!, this.heap[parent]!];
       current = parent;
     }
@@ -49,16 +54,24 @@ export class BoundedStringSet {
       const left = current * 2 + 1;
       const right = left + 1;
       let largest = current;
-      if (left < this.heap.length && compareUtf8Strings(this.heap[left]!, this.heap[largest]!) > 0) {
+      if (left < this.heap.length &&
+        this.compare(this.heap[left]!, this.heap[largest]!) > 0) {
         largest = left;
       }
-      if (right < this.heap.length && compareUtf8Strings(this.heap[right]!, this.heap[largest]!) > 0) {
+      if (right < this.heap.length &&
+        this.compare(this.heap[right]!, this.heap[largest]!) > 0) {
         largest = right;
       }
       if (largest === current) {return;}
       [this.heap[current], this.heap[largest]] = [this.heap[largest]!, this.heap[current]!];
       current = largest;
     }
+  }
+}
+
+export class BoundedStringSet extends BoundedSet<string> {
+  constructor(maximumSize: number) {
+    super(maximumSize, (value) => value, compareUtf8Strings);
   }
 }
 

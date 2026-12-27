@@ -37,6 +37,28 @@ test('accounts for repeated windows and per-step sample statistics', () => {
   });
 });
 
+test('counts out-of-order reads once per logical selector and series', () => {
+  const tracker = new PromQLQueryCostTracker({}, vi.fn(), true, true);
+  const frozen = Object.freeze(matchers.map((item) => Object.freeze(item)));
+  const other = normalizeLabels([...labels, { name: 'zone', value: 'a' }]);
+  const sample = createSample({ labels, timestamp: 100, value: 1 });
+  tracker.recordInstant(frozen, [sample, sample, { ...sample, labels: other }]);
+  tracker.setStep(1);
+  tracker.recordInstant(frozen, [
+    { ...sample, timestamp: 300 }, { ...sample, timestamp: 200 }, sample,
+  ]);
+  tracker.recordInstant([...frozen].reverse(), [{ ...sample, timestamp: 300 }]);
+  const matcher = { ...matchers[1], value: 'api' };
+  const mutable = Object.freeze([matcher]);
+  tracker.recordInstant(mutable, [sample]);
+  matcher.value = 'other';
+  tracker.recordInstant(mutable, [sample]);
+  expect(tracker.statisticsSnapshot()).toMatchObject({
+    seriesTouched: 4, samplesRead: 6, totalQueryableSamples: 9,
+    samplesReadPerStep: [2, 4], totalQueryableSamplesPerStep: [3, 6],
+  });
+});
+
 test('enforces query limits and reports the specific rejection', () => {
   const rejected = vi.fn();
   const series = new PromQLQueryCostTracker(

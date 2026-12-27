@@ -190,6 +190,7 @@ resolveEvaluationOptions(options: PromQLQueryEvaluationOptions): PromQLResolvedE
         && (options.timeoutMs === undefined || options.timeoutMs >= durationCeiling));
     return Object.freeze({
       timeoutMs,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
       timeoutReason: options.deadlineReason ?? (maxDurationIsLimit ? 'max_duration' : 'timeout'),
       ...('maxSeries' in costOptions ? { maxSeries: costOptions.maxSeries } : {}),
       ...('maxSamplesRead' in costOptions ? { maxSamplesRead: costOptions.maxSamplesRead } : {}),
@@ -359,17 +360,24 @@ async acquireQueryPermit(
       throw new PromQLQueryTimeoutError(resolved.timeoutMs, resolved.timeoutReason);
     }
     const queueStartedAt = performance.now();
+    let release: () => void;
     try {
-      const release = await this.runtime.state.queryConcurrencyLimiter.acquire(
+      release = await this.runtime.state.queryConcurrencyLimiter.acquire(
         remainingTimeoutMs,
         resolved.timeoutMs,
         resolved.timeoutReason,
         () => this.recordQueryTimeout(resolved.timeoutReason),
+        resolved.signal,
       );
+    } catch (error) {
+      onExecutionQueueTime?.((performance.now() - queueStartedAt) / 1_000);
+      throw error;
+    }
+    try {
       onExecutionQueueTime?.((performance.now() - queueStartedAt) / 1_000);
       return release;
     } catch (error) {
-      onExecutionQueueTime?.((performance.now() - queueStartedAt) / 1_000);
+      release();
       throw error;
     }
   }

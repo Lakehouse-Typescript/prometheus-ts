@@ -61,7 +61,7 @@ test('groups large exemplar responses and observes cancellation', async () => {
   const exemplars = Array.from({ length: 4_104 }, (_, index) => {
     const labels = normalizeLabels([
       { name: '__name__', value: 'requests' },
-      { name: 'instance', value: String(index % 513) },
+      { name: 'instance', value: String(Math.floor(index / 8)) },
     ]);
     return createExemplar({
       seriesLabels: labels,
@@ -71,7 +71,7 @@ test('groups large exemplar responses and observes cancellation', async () => {
   });
   const options = {
     queryEngine: { enableUnquotedUTF8Names: false },
-    database: { selectExemplarsAsync: async () => exemplars },
+    database: { selectExemplarsForMatchersAsync: async () => exemplars },
   } as unknown as PrometheusHttpServerOptions;
   const url = new URL('/api/v1/query_exemplars?query=requests',
     'http://localhost');

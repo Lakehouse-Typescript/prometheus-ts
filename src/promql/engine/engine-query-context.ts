@@ -148,14 +148,12 @@ export function queryLogTimestamp(timestamp: number): string | number {
 
 export type QueryConcurrencyWaiter = {
   resolve: (release: () => void) => void;
-  reject: (error: Error) => void;
-  deadline: number;
-  timeout: ReturnType<typeof setTimeout> | undefined;
+  cleanup: () => void;
 };
 
 export class PromQLQueryConcurrencyLimiter {
   private activeQueries = 0;
-  private readonly waiters: QueryConcurrencyWaiter[] = [];
+  private readonly waiters = new Set<QueryConcurrencyWaiter>();
 
   constructor(readonly maxConcurrentQueries: number) {
     if (
@@ -173,7 +171,11 @@ export class PromQLQueryConcurrencyLimiter {
     queryTimeoutMs: number,
     timeoutReason: 'timeout' | 'max_duration',
     onTimeout: () => void,
+    signal?: AbortSignal,
   ): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason);
+    }
     if (this.activeQueries < this.maxConcurrentQueries) {
       this.activeQueries += 1;
       return Promise.resolve(this.createRelease());
@@ -191,34 +193,37 @@ export class PromQLQueryConcurrencyLimiter {
       );
     }
     return new Promise((resolve, reject) => {
+      let timeout: ReturnType<typeof setTimeout>;
+      const cancel = () => {
+        if (this.waiters.delete(waiter)) {
+          waiter.cleanup();
+          reject(signal!.reason);
+        }
+      };
       const waiter: QueryConcurrencyWaiter = {
         resolve,
-        reject,
-        deadline,
-        timeout: undefined,
+        cleanup: () => {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', cancel);
+        },
       };
       const expire = () => {
-        const index = this.waiters.indexOf(waiter);
-        if (index < 0) {
+        if (!this.waiters.has(waiter)) {
           return;
         }
-        const remainingMs = waiter.deadline - Date.now();
+        const remainingMs = deadline - Date.now();
         if (remainingMs > 0) {
-          waiter.timeout = setTimeout(
-            expire,
-            Math.min(remainingMs, 2_147_483_647),
-          );
+          timeout = setTimeout(expire, Math.min(remainingMs, 2_147_483_647));
           return;
         }
-        this.waiters.splice(index, 1);
+        this.waiters.delete(waiter);
+        waiter.cleanup();
         onTimeout();
         reject(new PromQLQueryTimeoutError(queryTimeoutMs, timeoutReason));
       };
-      waiter.timeout = setTimeout(
-        expire,
-        Math.min(waitTimeoutMs, 2_147_483_647),
-      );
-      this.waiters.push(waiter);
+      timeout = setTimeout(expire, Math.min(waitTimeoutMs, 2_147_483_647));
+      this.waiters.add(waiter);
+      signal?.addEventListener('abort', cancel, { once: true });
     });
   }
 
@@ -229,9 +234,10 @@ export class PromQLQueryConcurrencyLimiter {
         return;
       }
       released = true;
-      const waiter = this.waiters.shift();
+      const waiter = this.waiters.values().next().value;
       if (waiter) {
-        clearTimeout(waiter.timeout!);
+        this.waiters.delete(waiter);
+        waiter.cleanup();
         waiter.resolve(this.createRelease());
       } else {
         this.activeQueries -= 1;
@@ -340,6 +346,7 @@ export type PromQLResolvedEvaluationOptions = PromQLQueryCostLimits &
   Readonly<{
     timeoutMs: number;
     timeoutReason: 'timeout' | 'max_duration';
+    signal?: AbortSignal;
   }>;
 
 export function selectorMatchersKey(
@@ -386,9 +393,15 @@ export function expressionUsesInfo(expression: Expression): boolean {
   }
 }
 
+type SelectorReads = {
+  series: Set<string>;
+  timestamps: Map<string, number | Set<number>>;
+};
+
 export class PromQLQueryCostTracker {
-  private readonly seriesBySelector = new Map<string, Set<string>>();
-  private readonly seenSamples = new Map<string, number>();
+  private readonly selectors = new Map<string, SelectorReads>();
+  private readonly cachedSelectors =
+    new WeakMap<SelectorExpression['matchers'], SelectorReads>();
   private seriesTouched = 0;
   private samplesRead = 0;
   private statsSamplesRead = 0;
@@ -467,15 +480,30 @@ export class PromQLQueryCostTracker {
     this.statsSamplesRead += uniqueSamplesRead;
   }
 
+  private readsFor(matchers: SelectorExpression['matchers']): SelectorReads {
+    const cached = this.cachedSelectors.get(matchers);
+    if (cached) {
+      return cached;
+    }
+    const key = selectorMatchersKey(matchers);
+    let reads = this.selectors.get(key);
+    if (!reads) {
+      reads = { series: new Set(), timestamps: new Map() };
+      this.selectors.set(key, reads);
+    }
+    if (Object.isFrozen(matchers) && matchers.every(Object.isFrozen)) {
+      this.cachedSelectors.set(matchers, reads);
+    }
+    return reads;
+  }
+
   recordSeries(
     matchers: SelectorExpression['matchers'],
     labels: readonly Label[],
   ): void {
-    const selectorKey = selectorMatchersKey(matchers);
-    const seen = this.seriesBySelector.get(selectorKey) ?? new Set<string>();
+    const seen = this.readsFor(matchers).series;
     const previousCount = seen.size;
     seen.add(labelsFingerprint(labels));
-    this.seriesBySelector.set(selectorKey, seen);
     this.seriesTouched += seen.size - previousCount;
     this.checkSeriesLimit();
   }
@@ -495,19 +523,27 @@ export class PromQLQueryCostTracker {
         this.totalQueryableSamplesPerStep[this.currentStep]! + units;
     }
 
-    const sampleKey = JSON.stringify([
-      selectorMatchersKey(matchers),
-      labelsFingerprint(sample.labels),
-      sample.timestamp,
-    ]);
-    const previousStep = this.seenSamples.get(sampleKey);
-    if (previousStep === undefined) {
-      this.statsSamplesRead += units;
-      if (this.collectPerStepStats) {
-        this.samplesReadPerStep[this.currentStep] =
-          this.samplesReadPerStep[this.currentStep]! + units;
+    const timestamps = this.readsFor(matchers).timestamps;
+    const series = labelsFingerprint(sample.labels);
+    const seen = timestamps.get(series);
+    // Instant queries usually read just one timestamp per series.
+    if (seen === undefined) {
+      timestamps.set(series, sample.timestamp);
+    } else if (typeof seen === 'number') {
+      if (seen === sample.timestamp) {
+        return;
       }
-      this.seenSamples.set(sampleKey, this.currentStep);
+      timestamps.set(series, new Set([seen, sample.timestamp]));
+    } else {
+      if (seen.has(sample.timestamp)) {
+        return;
+      }
+      seen.add(sample.timestamp);
+    }
+    this.statsSamplesRead += units;
+    if (this.collectPerStepStats) {
+      this.samplesReadPerStep[this.currentStep] =
+        this.samplesReadPerStep[this.currentStep]! + units;
     }
   }
 

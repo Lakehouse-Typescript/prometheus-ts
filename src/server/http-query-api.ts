@@ -2,7 +2,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
-  formatPrometheusFloat,
   labelsFingerprint,
   labelsToObject,
 } from '../model/index.js';
@@ -27,8 +26,8 @@ import {
   parseStep,
   queryEvaluationOptions,
   serializeExemplar,
-  serializeInstantAsync,
-  serializeTimeSeriesAsync,
+  serializeInstant,
+  streamTimeSeries,
   truncateQueryResults,
 } from './http-query-utils.js';
 import { requestQueryContext } from './http-secured-server.js';
@@ -150,7 +149,7 @@ async function handleQueryCostRoute(
   if (!options.queryEngine.enableQueryCost) {
     return false;
   }
-  const params = await parameters(request, url);
+  const params = await parameters(request, url, true);
   const query = queryText(params);
   const startText = params.get('start');
   const endText = params.get('end');
@@ -162,6 +161,11 @@ async function handleQueryCostRoute(
     ? start
     : requiredRangeTimestamp(startText, endText, stepText, 'end');
   const step = isInstantCost ? 0 : parseStep(stepText!);
+  parseHttpInput(() =>
+    options.queryEngine.validateQuery(
+      query, isInstantCost ? 'instant' : 'range',
+    ),
+  );
   const requestOptions = queryEvaluationOptions(
     params,
     request,
@@ -211,7 +215,7 @@ async function handleFormatQueryRoute(
   ) {
     return false;
   }
-  const params = await parameters(request, url);
+  const params = await parameters(request, url, true);
   const query = queryText(params);
   const parserOptions = {
     allowUnquotedUTF8Names: options.queryEngine.enableUnquotedUTF8Names,
@@ -243,9 +247,12 @@ async function handleInstantQueryRoute(
   if (url.pathname !== '/api/v1/query') {
     return false;
   }
-  const params = await parameters(request, url);
+  const params = await parameters(request, url, true);
   const query = queryText(params);
   const timestamp = parseOptionalTime(params.get('time'), Date.now());
+  parseHttpInput(() =>
+    options.queryEngine.validateQuery(query, 'instant'),
+  );
   const requestOptions = queryEvaluationOptions(
     params,
     request,
@@ -301,7 +308,7 @@ async function handleInstantQueryRoute(
         },
       },
     });
-    const serialized = await serializeInstantAsync(
+    const serialized = serializeInstant(
       value,
       timestamp,
       requestOptions.resultLimit,
@@ -312,6 +319,8 @@ async function handleInstantQueryRoute(
       queryStats,
       (performance.now() - queryStartedAt) / 1_000,
       executionQueueTimeSeconds,
+      timestamp,
+      0,
     );
     await sendJsonAsync(
       response,
@@ -348,7 +357,7 @@ async function handleExemplarsQueryRoute(
   if (url.pathname !== '/api/v1/query_exemplars') {
     return false;
   }
-  const params = await parameters(request, url);
+  const params = await parameters(request, url, true);
   const query = queryText(params);
   const start = parseOptionalTime(params.get('start'), Number.MIN_SAFE_INTEGER);
   const end = parseOptionalTime(params.get('end'), Date.now());
@@ -363,48 +372,12 @@ async function handleExemplarsQueryRoute(
     ),
   );
   const context = requestQueryContext(signal);
-  const exemplars = await collectQueryExemplars(
-    options,
-    selectors,
-    { start, end },
-    context,
+  const exemplars = await options.database.selectExemplarsForMatchersAsync(
+    selectors, { start, end }, context,
   );
   const result = await serializeExemplarGroups(exemplars, context);
   await sendJsonAsync(response, 200, statusResponse(result), signal);
   return true;
-}
-
-async function collectQueryExemplars(
-  options: PrometheusHttpServerOptions,
-  selectors: readonly (readonly import('../model/labels.js').LabelMatcher[])[],
-  range: Readonly<{ start: number; end: number }>,
-  context: ReturnType<typeof requestQueryContext>,
-): Promise<Exemplar[]> {
-  const exemplars = new Map<string, Exemplar>();
-  let processed = 0;
-  for (const matchers of selectors) {
-    const selected = await options.database.selectExemplarsAsync(
-      matchers,
-      range,
-      context,
-    );
-    for (const exemplar of selected) {
-      const key = JSON.stringify([
-        labelsFingerprint(exemplar.seriesLabels),
-        exemplar.timestamp,
-        labelsFingerprint(exemplar.labels),
-        formatPrometheusFloat(exemplar.value),
-      ]);
-      exemplars.set(key, exemplar);
-      processed += 1;
-      if (processed % 4_096 === 0) {
-        context.checkTimeout();
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-    }
-  }
-  return [...exemplars.values()];
 }
 
 async function serializeExemplarGroups(
@@ -418,53 +391,43 @@ async function serializeExemplarGroups(
     }>
   >
 > {
-  const grouped = new Map<
-    string,
-    { seriesLabels: Exemplar['seriesLabels']; exemplars: Exemplar[] }
-  >();
-  for (const exemplar of exemplars) {
+  type Group = {
+    seriesLabels: Record<string, string>;
+    exemplars: ReturnType<typeof serializeExemplar>[];
+  };
+  const result: Group[] = [];
+  let previousSeries: string | undefined;
+  let previousTimestamp: number | undefined;
+  const seenAtTimestamp = new Set<string>();
+  for (let index = 0; index < exemplars.length; index += 1) {
+    const exemplar = exemplars[index]!;
+    // The storage scan returns the union in series and timestamp order.
     const key = labelsFingerprint(exemplar.seriesLabels);
-    const group = grouped.get(key) ?? {
-      seriesLabels: exemplar.seriesLabels,
-      exemplars: [],
-    };
-    group.exemplars.push(exemplar);
-    grouped.set(key, group);
-  }
-  const result: Array<
-    Readonly<{
-      seriesLabels: Record<string, string>;
-      exemplars: readonly ReturnType<typeof serializeExemplar>[];
-    }>
-  > = [];
-  let processed = 0;
-  for (const group of grouped.values()) {
-    const values: ReturnType<typeof serializeExemplar>[] = [];
-    for (const exemplar of group.exemplars) {
-      values.push(serializeExemplar(exemplar));
-      processed += 1;
-      if (processed % 4_096 === 0) {
-        await yieldAndCheck(context);
-      }
+    if (key !== previousSeries) {
+      result.push({
+        seriesLabels: labelsToObject(exemplar.seriesLabels), exemplars: [],
+      });
+      previousSeries = key;
+      previousTimestamp = undefined;
     }
-    result.push({
-      seriesLabels: labelsToObject(group.seriesLabels),
-      exemplars: values,
-    });
-    if (result.length % 512 === 0) {
-      await yieldAndCheck(context);
+    if (previousTimestamp !== exemplar.timestamp) {
+      seenAtTimestamp.clear();
+      previousTimestamp = exemplar.timestamp;
+    }
+    const value = serializeExemplar(exemplar);
+    const identity = labelsFingerprint(exemplar.labels) + ':' + value.value;
+    if (!seenAtTimestamp.has(identity)) {
+      result.at(-1)!.exemplars.push(value);
+      seenAtTimestamp.add(identity);
+    }
+    if ((index + 1) % 4_096 === 0) {
+      context.checkTimeout();
+      await yieldToEventLoop();
+      context.checkTimeout();
     }
   }
   context.checkTimeout();
   return result;
-}
-
-async function yieldAndCheck(
-  context: ReturnType<typeof requestQueryContext>,
-): Promise<void> {
-  context.checkTimeout();
-  await yieldToEventLoop();
-  context.checkTimeout();
 }
 
 async function handleRangeQueryRoute(
@@ -477,7 +440,7 @@ async function handleRangeQueryRoute(
   if (url.pathname !== '/api/v1/query_range') {
     return false;
   }
-  const params = await parameters(request, url);
+  const params = await parameters(request, url, true);
   const query = queryText(params);
   const startText = params.get('start');
   const endText = params.get('end');
@@ -491,6 +454,9 @@ async function handleRangeQueryRoute(
   if (Math.floor((end - start) / step) > 11_000) {
     throw badRequest('Range query exceeds the 11000 step limit');
   }
+  parseHttpInput(() =>
+    options.queryEngine.validateQuery(query, 'range'),
+  );
   const requestOptions = queryEvaluationOptions(
     params,
     request,
@@ -552,7 +518,7 @@ async function handleRangeQueryRoute(
       result.series,
       requestOptions.resultLimit,
     );
-    const serializedSeries = await serializeTimeSeriesAsync(
+    const serializedSeries = streamTimeSeries(
       limitedSeries.values,
       requestQueryContext(signal),
     );
@@ -565,6 +531,8 @@ async function handleRangeQueryRoute(
       queryStats,
       (performance.now() - queryStartedAt) / 1_000,
       executionQueueTimeSeconds,
+      start,
+      step,
     );
     await sendJsonAsync(
       response,

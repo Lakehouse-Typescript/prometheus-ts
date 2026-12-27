@@ -6,6 +6,7 @@ import { type Sample, type TimeSeries } from '../../../model/sample.js';
 import type { QueryExecutionContext, TimeRange } from '../../../storage/interfaces.js';
 import { sortCooperatively } from '../../../util/sort.js';
 import { lowerBound } from '../options.js';
+import { BoundedSet } from '../bounded-set.js';
 import { checkAbortSignal } from '../early.js';
 
 export class DatabaseRangeQueryService {
@@ -78,12 +79,22 @@ selectExemplars(matchers: readonly LabelMatcher[], range: TimeRange): readonly E
         || left.timestamp - right.timestamp);
   }
 
-async selectExemplarsAsync(
+  selectExemplarsAsync(
     matchers: readonly LabelMatcher[],
     range: TimeRange,
     context?: QueryExecutionContext,
   ): Promise<readonly Exemplar[]> {
+    return this.selectExemplarsForMatchersAsync([matchers], range, context);
+  }
+
+  async selectExemplarsForMatchersAsync(
+    matcherSets: readonly (readonly LabelMatcher[])[],
+    range: TimeRange,
+    context?: QueryExecutionContext,
+  ): Promise<readonly Exemplar[]> {
     this.runtime.storageState.validateRange(range);
+    context?.checkTimeout();
+    if (!matcherSets.length) {return [];}
     const result: Exemplar[] = [];
     let processed = 0;
     const rotate = this.runtime.state.exemplars.length >= this.runtime.state.maxExemplars && this.runtime.state.exemplarCursor !== 0;
@@ -94,7 +105,8 @@ async selectExemplarsAsync(
         && exemplar.timestamp >= range.start
         && exemplar.timestamp <= range.end
         && !this.runtime.storageState.isDeletedExemplar(exemplar)
-        && matchesLabels(exemplar.seriesLabels, matchers)) {
+        && matcherSets.some((set) => matchesLabels(exemplar.seriesLabels, set))
+      ) {
         result.push(exemplar);
       }
       processed += 1;
@@ -122,15 +134,25 @@ async selectSeriesLabels(
       throw new RangeError('The series selection limit must be a positive safe integer');
     }
     if (matcherSets.length === 0) {return Object.freeze([]);}
-    const labelsByFingerprint = new Map<string, readonly Label[]>();
-    await this.runtime.labelQuery.visitMatchingSeriesLabels(matcherSets, range, signal, (labels) => {
-      labelsByFingerprint.set(labelsFingerprint(labels), labels);
-      return maxSeries !== undefined && labelsByFingerprint.size >= maxSeries;
-    });
-    const sorted = [...labelsByFingerprint.entries()];
-    await sortCooperatively(sorted, ([, left], [, right]) => compareLabelSets(left, right), () =>
-      checkAbortSignal(signal, 'Series selection'));
+    // Multiple selectors merge in label order before applying the limit.
+    const bounded = maxSeries !== undefined && matcherSets.length > 1
+      ? new BoundedSet(maxSeries, labelsFingerprint, compareLabelSets)
+      : undefined;
+    const distinct = new Map<string, readonly Label[]>();
+    await this.runtime.labelQuery.visitMatchingSeriesLabels(
+      matcherSets, range, signal, (labels) => {
+        if (bounded) {
+          bounded.add(labels);
+          return false;
+        }
+        distinct.set(labelsFingerprint(labels), labels);
+        return maxSeries !== undefined && distinct.size >= maxSeries;
+      },
+    );
+    const sorted = bounded?.toArray() ?? [...distinct.values()];
+    await sortCooperatively(sorted, compareLabelSets,
+      () => checkAbortSignal(signal, 'Series selection'));
     checkAbortSignal(signal, 'Series selection');
-    return Object.freeze(sorted.map(([, labels]) => labels));
+    return Object.freeze(sorted);
   }
 }

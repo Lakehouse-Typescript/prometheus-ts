@@ -424,6 +424,14 @@ export class TimeSeriesDatabase implements Storage {
     return this.runtime.rangeQuery.selectExemplarsAsync(...args);
   }
 
+  selectExemplarsForMatchersAsync(
+    ...args: Parameters<
+      DatabaseRuntime['rangeQuery']['selectExemplarsForMatchersAsync']
+    >
+  ) {
+    return this.runtime.rangeQuery.selectExemplarsForMatchersAsync(...args);
+  }
+
   selectSeriesLabels(...args: Parameters<DatabaseRuntime['rangeQuery']['selectSeriesLabels']>): ReturnType<DatabaseRuntime['rangeQuery']['selectSeriesLabels']> {
     return this.runtime.rangeQuery.selectSeriesLabels(...args);
   }

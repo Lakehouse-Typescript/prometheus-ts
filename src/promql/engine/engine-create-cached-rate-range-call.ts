@@ -17,6 +17,7 @@ import { incrementCompensatedSum } from './engine-statistics.js';
 import { withDropMetricNameMarker } from './engine-query-context.js';
 import { vector } from './engine-label-matching.js';
 import { rangePosition } from '../expression-position.js';
+import { floatSampleHasCounterReset } from './engine-histogram-counter.js';
 import {
   annotateStartTimeOverlap, hasOverlapInWindow,
 } from './engine-start-time-annotations.js';
@@ -443,7 +444,10 @@ evaluateAlignedCachedRateAggregate(
     if (sampleCount >= 2) {
       const previous = samples[series.endIndex - 2]!;
       const last = samples[series.endIndex - 1]!;
-      const delta = last.value < previous.value ? last.value : last.value - previous.value;
+      const reset = floatSampleHasCounterReset(
+        previous, last, context.useStartTimestamps,
+      );
+      const delta = reset ? last.value : last.value - previous.value;
       const value = delta / ((last.timestamp - previous.timestamp) / 1_000);
       const groupIndex = aggregate.groupIndexes[seriesIndex]!;
       const group = aggregate.groups[groupIndex]!;

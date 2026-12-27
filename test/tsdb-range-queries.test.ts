@@ -62,6 +62,12 @@ test('selects unique series labels across matcher sets with limits', async () =>
       .toEqual(labels.slice(0, 2));
     expect(await db.selectSeriesLabels(sets, range, undefined, 1))
       .toEqual([labels[0]]);
+    const reversed = [
+      [{ name: '__name__', operator: '=', value: 'c' }],
+      sets[1], sets[1], sets[0],
+    ] as const;
+    expect(await db.selectSeriesLabels(reversed, undefined, undefined, 2))
+      .toEqual(labels.slice(0, 2));
     expect(await db.selectSeriesLabels([], range)).toEqual([]);
     await expect(db.selectSeriesLabels(sets, range, undefined, 0))
       .rejects.toThrow('selection limit');

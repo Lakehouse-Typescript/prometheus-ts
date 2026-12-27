@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -4791,6 +4792,49 @@ describe('PromQL query execution', () => {
       vi.fn(),
     );
     release();
+  });
+
+  test('cancels queued panel queries before the active query finishes', async () => {
+    const limiter = new PromQLQueryConcurrencyLimiter(1);
+    const release = await limiter.acquire(1_000, 1_000, 'timeout', vi.fn());
+    const engine = new PromQLQueryEngine(database, {
+      queryConcurrencyLimiter: limiter, enableQueryCost: true,
+    });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const reason = new Error('Panel was closed');
+    const queued = Promise.allSettled([
+      engine.evaluateAsync('up', 0, { signal }),
+      engine.evaluateRangeAsync('up', 0, 1, 1, { signal }),
+      engine.estimateQueryCostAsync('up', 0, 0, 0, { signal }),
+    ]);
+    const next = limiter.acquire(5_000, 5_000, 'timeout', vi.fn());
+    try {
+      expect(getEventListeners(signal, 'abort')).toHaveLength(3);
+      controller.abort(reason);
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+      const tick = new Promise((resolve) => setImmediate(resolve));
+      expect(await Promise.race([queued, tick])).toEqual(
+        Array(3).fill({ status: 'rejected', reason }),
+      );
+    } finally {
+      release();
+      (await next)();
+    }
+    await expect(engine.evaluateAsync('up', 0, { signal }))
+      .rejects.toBe(reason);
+  });
+
+  test('releases the permit if the queue observer throws', async () => {
+    const limiter = new PromQLQueryConcurrencyLimiter(1);
+    const engine = new PromQLQueryEngine(database, {
+      queryConcurrencyLimiter: limiter,
+    });
+    const onExecutionQueueTime = vi.fn(() => {throw new Error('Observer');});
+    await expect(engine.evaluateAsync('up', 0, { onExecutionQueueTime }))
+      .rejects.toThrow('Observer');
+    expect(onExecutionQueueTime).toHaveBeenCalledOnce();
+    (await limiter.acquire(0, 1_000, 'timeout', vi.fn()))();
   });
 
   test('expires queued queries at their deadline and records the timeout callback', async () => {

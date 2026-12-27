@@ -98,8 +98,13 @@ async visitHeadSeriesLabels(
   }
 
 headSeriesOverlapsRange(series: import('../early.js').HeadSeries, range: TimeRange): boolean {
-    const sample = this.runtime.headState.headSeriesSampleAt(series, this.runtime.headState.lowerBoundHeadSeries(series, range.start));
-    return sample !== undefined && sample.timestamp <= range.end;
+    const head = this.runtime.headState;
+    const last = head.latestHeadSeriesTimestamp(series);
+    if (last === undefined || last < range.start) {return false;}
+    if (last <= range.end) {return true;}
+    const index = head.lowerBoundHeadSeries(series, range.start);
+    const timestamp = head.headSeriesTimestampAt(series, index);
+    return timestamp !== undefined && timestamp <= range.end;
   }
 
 async visitBlockSeriesLabels(

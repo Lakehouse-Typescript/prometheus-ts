@@ -14,6 +14,7 @@ import {
   ruleGroupNextToken,
   sendJsonAsync,
   statusResponse,
+  streamJsonArray,
 } from './http-response.js';
 import type { PrometheusHttpServerOptions } from './http.js';
 import {
@@ -38,7 +39,7 @@ export async function handleSeriesSelectionApiRoute(
   requestSignal: AbortSignal,
 ): Promise<boolean> {
   if (url.pathname === '/api/v1/labels') {
-    const params = await parameters(request, url);
+    const params = await parameters(request, url, true);
     const matcherSets = parseMatcherSets(
       params,
       options.queryEngine.enableUnquotedUTF8Names,
@@ -62,7 +63,9 @@ export async function handleSeriesSelectionApiRoute(
       response,
       200,
       statusResponse(
-        namesTruncated ? sortedNames.slice(0, limit) : sortedNames,
+        streamJsonArray(
+          sortedNames, (name) => name, namesTruncated ? limit : undefined,
+        ),
         warnings,
       ),
       requestSignal,
@@ -74,7 +77,7 @@ export async function handleSeriesSelectionApiRoute(
     /^\/api\/v1\/label\/([^/]+)\/values$/u,
   );
   if (labelValuesMatch?.[1]) {
-    const params = await parameters(request, url);
+    const params = await parameters(request, url, true);
     let name: string;
     try {
       name = decodeEscapedName(
@@ -109,7 +112,9 @@ export async function handleSeriesSelectionApiRoute(
       response,
       200,
       statusResponse(
-        valuesTruncated ? sortedValues.slice(0, limit) : sortedValues,
+        streamJsonArray(
+          sortedValues, (value) => value, valuesTruncated ? limit : undefined,
+        ),
         warnings,
       ),
       requestSignal,
@@ -118,41 +123,23 @@ export async function handleSeriesSelectionApiRoute(
   }
 
   if (url.pathname === '/api/v1/series') {
-    const params = await parameters(request, url);
+    const params = await parameters(request, url, true);
     const matcherSets = parseRequiredMatcherSets(
       params,
       options.queryEngine.enableUnquotedUTF8Names,
     );
     const range = metadataTimeRange(params);
     const limit = parseQueryResultLimit(params.get('limit'));
-    const { series, truncated } = await withRequestQueryTimeout(
+    const selected = await withRequestQueryTimeout(
       options.queryEngine,
       requestSignal,
-      async (context) => {
-        const selectedLabels = await options.database.selectSeriesLabels(
-          matcherSets,
-          range,
-          context.signal,
-          metadataResultSelectionLimit(limit),
-        );
-        const truncated = limit > 0 && selectedLabels.length > limit;
-        const labelsForResponse = truncated
-          ? selectedLabels.slice(0, limit)
-          : selectedLabels;
-        const series: Record<string, string>[] = [];
-        for (let index = 0; index < labelsForResponse.length; index += 1) {
-          const labels = labelsForResponse[index];
-          if (labels) {
-            series.push(labelsToObject(labels));
-          }
-          if (index > 0 && index % 4_096 === 0) {
-            context.checkTimeout();
-            await yieldToEventLoop();
-            context.checkTimeout();
-          }
-        }
-        return Object.freeze({ series, truncated });
-      },
+      (context) => options.database.selectSeriesLabels(
+        matcherSets, range, context.signal, metadataResultSelectionLimit(limit),
+      ),
+    );
+    const truncated = limit > 0 && selected.length > limit;
+    const series = streamJsonArray(
+      selected, labelsToObject, truncated ? limit : undefined,
     );
     await sendJsonAsync(
       response,

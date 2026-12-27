@@ -19,11 +19,11 @@ import {
 } from '../promql/engine.js';
 import type {
   Expression,
-  PromQLMatrix,
   PromQLValue,
   PromQLVector,
 } from '../promql/ast.js';
-import { parsePromQL } from '../promql/parser.js';
+import { parseMetricSelector } from '../promql/parser.js';
+import { StreamedJson, streamJsonArray } from './http-response.js';
 import { parseRequestUrl } from './http-request-url.js';
 import {
   badRequest,
@@ -100,23 +100,11 @@ export function parseMatcherSets(
   if (selectors.length === 0) {
     return [[]];
   }
-  const result: (readonly LabelMatcher[])[] = [];
-  for (const selector of selectors) {
-    const expression = parseHttpInput(() =>
-      parsePromQL(selector, { allowUnquotedUTF8Names }),
-    );
-    if (
-      expression.kind !== 'selector' ||
-      expression.rangeMs !== undefined ||
-      expression.offsetExpression !== undefined
-    ) {
-      throw badRequest(
-        `Expected a label selector, received ${JSON.stringify(selector)}`,
-      );
-    }
-    result.push(expression.matchers);
-  }
-  return result;
+  return selectors.map((selector) =>
+    parseHttpInput(() => parseMetricSelector(selector, {
+      allowUnquotedUTF8Names,
+    })),
+  );
 }
 
 export function parseRequiredMatcherSets(
@@ -162,17 +150,13 @@ export function parseRelabelLabels(
 export function metadataTimeRange(
   parameters: URLSearchParams,
 ): Readonly<{ start: number; end: number }> | undefined {
-  const hasStart = parameters.has('start');
-  const hasEnd = parameters.has('end');
-  if (!hasStart && !hasEnd) {
+  const startText = parameters.get('start');
+  const endText = parameters.get('end');
+  if (!startText && !endText) {
     return undefined;
   }
-  const start = hasStart
-    ? parseHttpTimestamp(parameters.get('start')!)
-    : Number.MIN_SAFE_INTEGER;
-  const end = hasEnd
-    ? parseHttpTimestamp(parameters.get('end')!)
-    : Number.MAX_SAFE_INTEGER;
+  const start = parseOptionalTime(startText, Number.MIN_SAFE_INTEGER);
+  const end = parseOptionalTime(endText, Number.MAX_SAFE_INTEGER);
   if (start > end) {
     throw badRequest('The start time must not be later than the end time');
   }
@@ -239,88 +223,89 @@ export async function histogramPairAsync(
   ];
 }
 
-export async function serializeVectorAsync(
-  value: PromQLVector,
+function streamVector(
+  samples: PromQLVector['samples'],
   timestamp: number,
   context: QueryExecutionContext,
-): Promise<readonly unknown[]> {
-  const result: unknown[] = [];
-  for (let index = 0; index < value.samples.length; index += 1) {
-    const sample = value.samples[index]!;
-    result.push(
-      isNativeHistogramSample(sample)
-        ? {
-            metric: labelsToObject(sample.labels),
-            histogram: await histogramPairAsync(
-              sample,
-              timestamp,
-              context.checkTimeout,
-            ),
-          }
-        : {
-            metric: labelsToObject(sample.labels),
-            value: samplePair(timestamp, sample.value),
-          },
-    );
-    if ((index + 1) % 512 === 0) {
-      context.checkTimeout();
-      if ((index + 1) % 2_048 === 0) {
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
+): StreamedJson {
+  return streamJsonArray(samples, (sample) => {
+    const metric = labelsToObject(sample.labels);
+    if (isNativeHistogramSample(sample)) {
+      return histogramPairAsync(sample, timestamp, context.checkTimeout)
+        .then((histogram) => ({ metric, histogram }));
     }
-  }
-  return Object.freeze(result);
+    return { metric, value: samplePair(timestamp, sample.value) };
+  });
 }
 
-export async function serializeTimeSeriesAsync(
+export function streamTimeSeries(
   series: readonly TimeSeries[],
   context: QueryExecutionContext,
-): Promise<readonly unknown[]> {
-  const result: unknown[] = [];
-  let processedSamples = 0;
-  for (let seriesIndex = 0; seriesIndex < series.length; seriesIndex += 1) {
-    const item = series[seriesIndex]!;
-    const values: (readonly [number, string])[] = [];
-    const histograms: (readonly [number, unknown])[] = [];
-    for (const sample of item.samples) {
-      if (isNativeHistogramSample(sample)) {
-        histograms.push(
-          await histogramPairAsync(
-            sample,
-            sample.timestamp,
-            context.checkTimeout,
-          ),
-        );
-      } else {
-        values.push(samplePair(sample.timestamp, sample.value));
-      }
-      processedSamples += 1;
-      if (processedSamples % 4_096 === 0) {
-        context.checkTimeout();
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-    }
-    result.push({
-      metric: labelsToObject(item.labels),
-      ...(values.length > 0 ? { values } : {}),
-      ...(histograms.length > 0 ? { histograms } : {}),
-    });
-    if ((seriesIndex + 1) % 512 === 0) {
-      context.checkTimeout();
-      await yieldToEventLoop();
-      context.checkTimeout();
-    }
-  }
-  return Object.freeze(result);
+): StreamedJson {
+  return new StreamedJson(encodeTimeSeries(series, context));
 }
 
-export async function serializeMatrixAsync(
-  value: PromQLMatrix,
+async function* encodeTimeSeries(
+  series: readonly TimeSeries[],
   context: QueryExecutionContext,
-): Promise<readonly unknown[]> {
-  return serializeTimeSeriesAsync(value.series, context);
+): AsyncGenerator<string> {
+  let text = '[';
+  for (let index = 0; index < series.length; index += 1) {
+    const { labels, samples } = series[index]!;
+    if (index > 0) {text += ',';}
+    text += '{"metric":' + JSON.stringify(labelsToObject(labels));
+    let hasValues = false;
+    let firstHistogram = -1;
+    for (let i = 0; i < samples.length; i += 1) {
+      const sample = samples[i]!;
+      if (isNativeHistogramSample(sample)) {
+        if (firstHistogram < 0) {firstHistogram = i;}
+        if ((i + 1) % 4_096 === 0) {
+          await yieldToEventLoop();
+          context.checkTimeout();
+        }
+        continue;
+      }
+      text += hasValues ? ',' : ',"values":[';
+      hasValues = true;
+      // The timestamp and formatted float contain only numeric tokens,
+      // signed infinities or NaN. Labels use the native JSON string encoder.
+      text += '[' + sample.timestamp / 1_000 + ',"'
+        + formatPrometheusFloat(sample.value) + '"]';
+      if (text.length >= 32_768) {
+        yield text;
+        text = '';
+      }
+    }
+    if (hasValues) {text += ']';}
+    // Revisit only mixed or histogram series, keeping one histogram at a time.
+    if (firstHistogram >= 0) {
+      text += ',"histograms":[';
+      for (let i = firstHistogram; i < samples.length; i += 1) {
+        if ((i + 1) % 4_096 === 0) {
+          await yieldToEventLoop();
+          context.checkTimeout();
+        }
+        const sample = samples[i]!;
+        if (!isNativeHistogramSample(sample)) {continue;}
+        if (i > firstHistogram) {text += ',';}
+        text += JSON.stringify(await histogramPairAsync(
+          sample, sample.timestamp, context.checkTimeout,
+        ));
+        if (text.length >= 32_768) {
+          yield text;
+          text = '';
+        }
+      }
+      text += ']';
+    }
+    text += '}';
+    if (text.length >= 32_768 || (index + 1) % 512 === 0) {
+      yield text;
+      text = '';
+    }
+  }
+  yield text + ']';
 }
 
 export function truncateQueryResults<T>(
@@ -333,27 +318,21 @@ export function truncateQueryResults<T>(
   return Object.freeze({ values: values.slice(0, limit), truncated: true });
 }
 
-export async function serializeInstantAsync(
+export function serializeInstant(
   value: PromQLValue,
   timestamp: number,
   limit: number,
   context: QueryExecutionContext,
-): Promise<
-  Readonly<{
-    data: Readonly<{ resultType: string; result: unknown }>;
-    truncated: boolean;
-  }>
-> {
+): Readonly<{
+  data: Readonly<{ resultType: string; result: unknown }>;
+  truncated: boolean;
+}> {
   if (value.kind === 'vector') {
     const limited = truncateQueryResults(value.samples, limit);
     return Object.freeze({
       data: {
         resultType: 'vector',
-        result: await serializeVectorAsync(
-          { ...value, samples: limited.values },
-          timestamp,
-          context,
-        ),
+        result: streamVector(limited.values, timestamp, context),
       },
       truncated: limited.truncated,
     });
@@ -363,10 +342,7 @@ export async function serializeInstantAsync(
     return Object.freeze({
       data: {
         resultType: 'matrix',
-        result: await serializeMatrixAsync(
-          { ...value, series: limited.values },
-          context,
-        ),
+        result: streamTimeSeries(limited.values, context),
       },
       truncated: limited.truncated,
     });
@@ -416,6 +392,7 @@ export function collectSelectorMatchers(
     case 'selector':
       selectors.push([...expression.matchers]);
       break;
+    case 'subquery':
     case 'unary':
       collectSelectorMatchers(expression.expression, selectors);
       break;
@@ -453,34 +430,28 @@ export function serializeExemplar(exemplar: Exemplar): Readonly<{
   };
 }
 
+const secondsPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+
+function positiveQueryDuration(value: string, name: string): number {
+  // Prometheus converts numeric seconds to signed nanoseconds first.
+  const nanoseconds = secondsPattern.test(value)
+    ? Math.trunc(Number(value) * 1e9)
+    : parseHttpDuration(value) * 1e6;
+  if (nanoseconds >= 2 ** 63 || nanoseconds < 1e6) {
+    throw badRequest(`Invalid ${name}: ${JSON.stringify(value)}`);
+  }
+  return Math.trunc(nanoseconds / 1e6);
+}
+
 export function parseStep(value: string): number {
-  if (/\d+(?:\.\d+)?(?:ms|s|m|h|d|w|y)/u.test(value)) {
-    const duration = parseHttpDuration(value);
-    if (duration <= 0) {
-      throw badRequest('Query step must be positive');
-    }
-    return duration;
-  }
-  const seconds = Number(value);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    throw badRequest(`Invalid query step ${JSON.stringify(value)}`);
-  }
-  const milliseconds = Math.round(seconds * 1_000);
-  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) {
-    throw badRequest('Query step must be at least one millisecond');
-  }
-  return milliseconds;
+  return positiveQueryDuration(value, 'query step');
 }
 
 export function parseQueryTimeout(value: string | null): number | undefined {
-  if (value === null) {
+  if (value === null || value === '') {
     return undefined;
   }
-  const timeoutMs = parseHttpDuration(value);
-  if (timeoutMs <= 0) {
-    throw badRequest('The timeout parameter must be positive');
-  }
-  return timeoutMs;
+  return positiveQueryDuration(value, 'query timeout');
 }
 
 export function parseQueryLookbackDelta(
@@ -489,7 +460,6 @@ export function parseQueryLookbackDelta(
   if (value === null || value === '') {
     return undefined;
   }
-  const secondsPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
   let milliseconds: number;
   if (secondsPattern.test(value)) {
     milliseconds = Number(value) * 1_000;
@@ -676,15 +646,9 @@ export function appendQueryStats<T extends object>(
   stats: PromQLQuerySampleStats | undefined,
   elapsedSeconds: number,
   executionQueueTimeSeconds: number,
-):
-  | T
-  | (T &
-      Readonly<{
-        stats: Readonly<{
-          timings: Readonly<{ evalTotalTime: number; execQueueTime: number }>;
-          samples: PromQLQuerySampleStats;
-        }>;
-      }>) {
+  start: number,
+  step: number,
+) {
   if (!stats) {
     return result;
   }
@@ -692,6 +656,12 @@ export function appendQueryStats<T extends object>(
     0,
     Math.min(executionQueueTimeSeconds, elapsedSeconds),
   );
+  const points = (counts: readonly number[]) => counts.map(
+    (count, index) => [(start + index * step) / 1_000, count] as const,
+  );
+  const {
+    totalQueryableSamplesPerStep, samplesReadPerStep, ...totals
+  } = stats;
   return {
     ...result,
     stats: Object.freeze({
@@ -699,7 +669,15 @@ export function appendQueryStats<T extends object>(
         evalTotalTime: elapsedSeconds - execQueueTime,
         execQueueTime,
       }),
-      samples: stats,
+      samples: {
+        ...totals,
+        ...(totalQueryableSamplesPerStep && {
+          totalQueryableSamplesPerStep: points(totalQueryableSamplesPerStep),
+        }),
+        ...(samplesReadPerStep && {
+          samplesReadPerStep: points(samplesReadPerStep),
+        }),
+      },
     }),
   };
 }

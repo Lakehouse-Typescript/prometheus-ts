@@ -67,8 +67,10 @@ series has a `values` array of timestamp and value pairs. The `start` and
 `end` parameters accept Unix seconds or RFC 3339 timestamps, and `step`
 accepts seconds or a duration such as `15s`.
 
-Both endpoints also accept form-encoded `POST` requests. Query responses
-include `warnings` and `infos` when evaluation produces annotations.
+Both endpoints accept form-encoded `POST` requests. For single-value
+parameters, form fields take precedence over URL values. Set `timeout` in
+seconds or as a duration, such as `2.5` or `2500ms`. Query responses include
+`warnings` and `infos` when evaluation produces annotations.
 
 ### Find related endpoints
 
@@ -115,7 +117,8 @@ groups. Group `interval` and `queryOffset` values are expressed in seconds.
 `--enable-feature=promql-per-step-stats` to use `stats=all` for per-step
 sample counts. `totalQueryableSamplesPerStep` counts loaded samples in each
 window. `samplesReadPerStep` counts newly seen points across overlapping
-windows.
+windows. Both arrays contain `[Unix seconds, count]` pairs. Each timestamp
+identifies the evaluation step, including the first step at `start`.
 
 ## Set query limits
 

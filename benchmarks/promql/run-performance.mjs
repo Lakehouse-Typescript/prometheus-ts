@@ -24,6 +24,7 @@ const { values } = parseArgs({ options: {
     type: 'string', default: 'tiny,regex,sum,topk,count,histogram,range',
   },
   profile: { type: 'boolean', default: false },
+  stats: { type: 'boolean', default: false },
 } });
 
 function integer(name, minimum) {
@@ -41,6 +42,7 @@ const scrapeMs = integer('scrape-ms', 0);
 const timeStepMs = integer('time-step-ms', 0);
 const durationMs = integer('duration-ms', 0);
 const maxRssMiB = integer('max-rss-mib', 0);
+const queryOptions = values.stats ? { includeQueryStats: true } : {};
 if (values['gc-stages'] && !globalThis.gc) {
   throw new Error('--gc-stages requires node --expose-gc');
 }
@@ -70,20 +72,25 @@ const responseProfiling = values.profile
 
 async function profileResponse(engine, query, range, end) {
   const [queryUtils, responseUtils] = responseProfiling;
+  // Keep --build comparisons with releases that predate streaming.
+  const matrix = queryUtils.streamTimeSeries
+    ?? queryUtils.serializeTimeSeriesAsync;
+  const instant = queryUtils.serializeInstant
+    ?? queryUtils.serializeInstantAsync;
   const context = { checkTimeout() {} };
   const started = performance.now();
   const value = range
-    ? await engine.evaluateRangeAsync(query, end - 60_000, end, 2000)
-    : await engine.evaluateAsync(query, end);
+    ? await engine.evaluateRangeAsync(
+        query, end - 60_000, end, 2000, queryOptions,
+      )
+    : await engine.evaluateAsync(query, end, queryOptions);
   const evaluated = performance.now();
   const data = range
     ? {
         resultType: 'matrix',
-        result: await queryUtils.serializeTimeSeriesAsync(
-          value.series, context,
-        ),
+        result: await matrix(value.series, context),
       }
-    : (await queryUtils.serializeInstantAsync(value, end, 0, context)).data;
+    : (await instant(value, end, 0, context)).data;
   const serialized = performance.now();
   let bytes = 0;
   const sink = {
@@ -177,6 +184,10 @@ const workloads = {
       '(rate(http_request_duration_seconds_bucket[30s])))',
   ],
   range: ['rate(http_requests_total{group="tiny"}[30s])', true],
+  vector: ['http_requests_total'],
+  graph: ['http_requests_total', true],
+  rates: ['rate(http_requests_total[30s])', true],
+  grouped: ['sum by (job) (rate(http_requests_total[30s]))', true],
 };
 const selected = values.workloads.split(',');
 for (const name of selected) {
@@ -311,10 +322,13 @@ try {
       queryOffset += timeStepMs;
       if (transport === 'direct') {
         return range
-          ? engine.evaluateRangeAsync(query, end - 60_000, end, 2000)
-          : engine.evaluateAsync(query, end);
+          ? engine.evaluateRangeAsync(
+              query, end - 60_000, end, 2000, queryOptions,
+            )
+          : engine.evaluateAsync(query, end, queryOptions);
       }
       const params = new URLSearchParams({ query });
+      if (values.stats) {params.set('stats', 'true');}
       if (range) {
         params.set('start', String((end - 60_000) / 1000));
         params.set('end', String(end / 1000));
@@ -414,7 +428,8 @@ try {
     }
   }
   console.log(JSON.stringify({
-    seriesCount: labels.length, sampleCount, scrapeMs, results,
+    seriesCount: labels.length, sampleCount, scrapeMs, stats: values.stats,
+    results,
     seedMs, queryElapsedMs, cpu, scrapes, soak,
     phases: values.profile ? Object.fromEntries(phases) : undefined,
     responseProfiles: values.profile ? responseProfiles : undefined,

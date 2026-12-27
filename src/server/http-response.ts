@@ -143,6 +143,49 @@ export function sendJson(
   response.end(text);
 }
 
+// Internal encoders can emit a single JSON value incrementally. Keep the
+// surrounding envelope, backpressure and connection handling in one writer.
+export class StreamedJson {
+  constructor(readonly chunks: AsyncIterable<string>) {}
+
+  async *parts(): AsyncGenerator<string> {
+    for await (const chunk of this.chunks) {
+      // A single label or histogram may exceed the ordinary batch size.
+      let start = 0;
+      while (start + 32_768 < chunk.length) {
+        let end = start + 32_768;
+        const last = chunk.charCodeAt(end - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {end -= 1;}
+        yield chunk.slice(start, end);
+        start = end;
+      }
+      yield chunk.slice(start);
+    }
+  }
+}
+
+export function streamJsonArray<T>(
+  items: readonly T[],
+  convert: (item: T) => unknown,
+  length = items.length,
+): StreamedJson {
+  async function* encode(): AsyncGenerator<string> {
+    let text = '[';
+    for (let index = 0; index < length; index += 1) {
+      const value = convert(items[index]!);
+      if (index > 0) {text += ',';}
+      const item = value instanceof Promise ? await value : value;
+      text += JSON.stringify(item) ?? 'null';
+      if (text.length >= 32_768 || (index + 1) % 1_024 === 0) {
+        yield text;
+        text = '';
+      }
+    }
+    yield text + ']';
+  }
+  return new StreamedJson(encode());
+}
+
 type JsonSerializeTask =
   | Readonly<{ kind: 'value'; value: unknown }>
   | Readonly<{ kind: 'text'; value: string }>
@@ -396,7 +439,21 @@ async function* serializeJsonChunks(
         new DOMException('HTTP request was cancelled', 'AbortError')
       );
     }
-    processed += processJsonSerializeTask(stack.pop()!, state);
+    const task = stack.pop()!;
+    if (task.kind === 'value' && task.value instanceof StreamedJson) {
+      let parts = 0;
+      for await (const text of task.value.parts()) {
+        signal.throwIfAborted();
+        append(text);
+        if (++parts % 4 === 0 || pendingBytes >= 131_072) {
+          await yieldToEventLoop();
+          signal.throwIfAborted();
+        }
+        if (pendingBytes >= 131_072) {yield flush()!;}
+      }
+      continue;
+    }
+    processed += processJsonSerializeTask(task, state);
     if (pendingBytes >= 262_144) {
       const chunk = flush();
       if (chunk) {
@@ -471,6 +528,8 @@ export async function sendJsonAsync(
       return;
     }
     throw error;
+  } finally {
+    await chunks.return(undefined);
   }
 }
 

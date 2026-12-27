@@ -42,13 +42,17 @@ export abstract class PromQLSelectorParser {
     metricName?: string,
     allowEmptyMatchers = false,
   ): Expression {
-    const selectorName = metricName ?? '';
+    const matchers = this.parseMatchers(metricName, allowEmptyMatchers);
+    return this.parseSelectorRange(metricName ?? '', matchers);
+  }
+
+  protected parseMatchers(metricName?: string, allowEmptyMatchers = false) {
     const matchers = this.parseSelectorMatchers(metricName);
     if (metricName !== undefined) {
       this.validateMetricName(metricName, true);
     }
     this.validateSelectorMatchers(matchers, metricName, allowEmptyMatchers);
-    return this.parseSelectorRange(selectorName, matchers);
+    return matchers;
   }
 
   private parseSelectorMatchers(

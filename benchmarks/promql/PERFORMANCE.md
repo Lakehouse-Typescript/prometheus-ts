@@ -16,6 +16,17 @@ to pause ingestion and `--time-step-ms 0` to measure repeated timestamps.
 Choose individual workloads with
 `--workloads tiny,regex,sum,topk,count,histogram,range`.
 
+For Grafana panels, use `--workloads graph,rates,grouped,vector`. These
+measure raw samples, per-series rates, rates summed by job and an instant
+vector. Add `--stats` to collect query statistics. For peak memory comparisons,
+run each workload in a fresh process with the same series and sample counts.
+
+```sh
+node --expose-gc benchmarks/promql/run-performance.mjs \
+  --series 4000 --samples 46 --runs 7 --scrape-ms 0 \
+  --transport http --workloads rates --gc-stages
+```
+
 Use `--profile` for inclusive preparation, parsing and evaluation timings.
 It also measures result conversion and streaming JSON encoding into a local
 sink for each workload. Profiling adds overhead. Run without it for latency
@@ -35,6 +46,19 @@ Each stage runs in a fresh process. The RSS threshold is checked after each
 seed scrape and query. The ramp stops when a stage exceeds it or fails. The
 timed mix finishes its active query before stopping. Scrape counts include
 scheduled slots missed while the event loop was busy.
+
+## Grafana data source check
+
+Use an unpacked Grafana OSS release with its bundled Prometheus data source.
+The local check starts both servers on loopback, seeds two counters and a
+trace, then verifies Grafana's health check, graph frames, instant total,
+variable values, series limit and exemplars. It uses temporary storage for
+both servers and cleans up on exit. Grafana 13.0.0 is the reference release.
+
+```sh
+npm run build
+GRAFANA_HOME=/path/to/grafana node benchmarks/promql/run-grafana.mjs
+```
 
 ## Engineering options
 

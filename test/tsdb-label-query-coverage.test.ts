@@ -56,8 +56,9 @@ test('yields while scanning matching, excluded and out-of-range head labels',
       headState: {
         lowerBoundHeadSeries: (_head: HeadSeries, time: number) =>
           time > 100 ? 1 : 0,
-        headSeriesSampleAt: (_head: HeadSeries, index: number) =>
-          index === 0 ? { timestamp: 100 } : undefined,
+        latestHeadSeriesTimestamp: () => 100,
+        headSeriesTimestampAt: (_head: HeadSeries, index: number) =>
+          index === 0 ? 100 : undefined,
       },
     } as unknown as DatabaseLabelQueryContext;
     const service = new DatabaseLabelQueryService(runtime);
@@ -132,8 +133,10 @@ function fixture(options: { blocks?: readonly unknown[] } = {}) {
         const index = values.findIndex((item) => item.timestamp >= timestamp);
         return index < 0 ? values.length : index;
       },
-      headSeriesSampleAt: (head: HeadSeries, index: number) =>
-        samples.get(labelsFingerprint(head.labels))?.[index],
+      latestHeadSeriesTimestamp: (head: HeadSeries) =>
+        samples.get(labelsFingerprint(head.labels))?.at(-1)?.timestamp,
+      headSeriesTimestampAt: (head: HeadSeries, index: number) =>
+        samples.get(labelsFingerprint(head.labels))?.[index]?.timestamp,
     },
     headRead: {
       *iterateSeriesLabels(matchers: readonly LabelMatcher[] = []) {

@@ -28,6 +28,24 @@ import { PromQLParseError } from '../error-definitions.js';
 export type { PromQLParserOptions } from './parser-internals.js';
 
 class PromQLParser extends PromQLSelectorParser {
+  parseMetricSelector(): SelectorExpression['matchers'] {
+    const token = this.current();
+    let metricName: string | undefined;
+    if (token.kind === 'identifier') {
+      const name = token.value.toLowerCase();
+      if (reservedMetricNames.has(name) || name === 'inf' || name === 'nan') {
+        this.fail('Expected a metric name');
+      }
+      metricName = token.value;
+      this.index += 1;
+    }
+    const matchers = this.parseMatchers(metricName);
+    if (this.current().kind !== 'eof') {
+      this.fail('Expected a label selector');
+    }
+    return matchers;
+  }
+
   parse(): Expression {
     const expression = this.parseBinary(1);
     if (this.current().kind !== 'eof') {
@@ -465,10 +483,25 @@ class PromQLParser extends PromQLSelectorParser {
 
 export { PromQLParseError } from '../error-definitions.js';
 
+export function parseMetricSelector(
+  source: string,
+  options: PromQLParserOptions = {},
+): SelectorExpression['matchers'] {
+  return parseInput(source, options, (parser) => parser.parseMetricSelector());
+}
+
 export function parsePromQL(
   source: string,
   options: PromQLParserOptions = {},
 ): Expression {
+  return parseInput(source, options, (parser) => parser.parse());
+}
+
+function parseInput<T>(
+  source: string,
+  options: PromQLParserOptions,
+  parse: (parser: PromQLParser) => T,
+): T {
   try {
     if (source.length === 0) {
       throw new SyntaxError('PromQL expression is empty');
@@ -477,10 +510,10 @@ export function parsePromQL(
       throw new SyntaxError('PromQL expression exceeds 16384 characters');
     }
     // UTF-8 identifiers are accepted on input. The flag controls printing.
-    return new PromQLParser(source, {
+    return parse(new PromQLParser(source, {
       ...options,
       allowUnquotedUTF8Names: true,
-    }).parse();
+    }));
   } catch (error) {
     if (
       error instanceof PromQLParseError ||

@@ -18,7 +18,7 @@ export async function runCli(
   try {
     options = parseCliArguments(args);
   } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
+    if (!(error instanceof TypeError)) {throw error;}
     throw new CliUsageError(error.message, { cause: error });
   }
   setLogLevel(options.logLevel);

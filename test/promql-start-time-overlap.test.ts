@@ -28,6 +28,30 @@ const engine = new PromQLQueryEngine(storage, {
   useStartTimestamps: true, enableExperimentalFunctions: true,
 });
 
+test('grouped irate sees a restart even when the counter rises', async () => {
+  const restarted = [
+    samples[0]!,
+    createSample({
+      labels, timestamp: 2_000, startTimestamp: 1_500, value: 20,
+    }),
+  ];
+  const queryEngine = new PromQLQueryEngine({
+    ...storage, selectRange: () => [{ labels, samples: restarted }],
+  }, { useStartTimestamps: true });
+  const query = 'sum(irate(counter_total[2s]))';
+  for (const useStartTimestamps of [true, false]) {
+    const options = { useStartTimestamps };
+    const value = useStartTimestamps ? 20 : 10;
+    expect(queryEngine.evaluate(query, 2_000, options))
+      .toMatchObject({ samples: [{ value }] });
+    const expected = { series: [{ samples: [{ value }] }] };
+    const args = [query, 2_000, 2_000, 1_000, options] as const;
+    expect(queryEngine.evaluateRange(...args)).toMatchObject(expected);
+    expect(await queryEngine.evaluateRangeAsync(...args))
+      .toMatchObject(expected);
+  }
+});
+
 test('preserves start timestamps on selectors and drops them in subqueries', async () => {
   const instant = 'start_timestamp(counter_total)';
   const result = engine.evaluate(instant, 3_000);
