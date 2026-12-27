@@ -557,42 +557,33 @@ export class DatabaseQueryPreparationStateService {
   }
 
   async normalizePreparedSeries(state: PreparedQueryState): Promise<void> {
-    let normalized = 0;
-    for (const series of state.seriesNeedingNormalization) {
+    for (const { samples } of state.seriesNeedingNormalization) {
       state.context.checkTimeout();
-      await this.normalizeSeries(state, series);
-      normalized += 1;
-      if (normalized % 4_096 === 0) {
-        await yieldToEventLoop();
-        state.context.checkTimeout();
+      // Batch short series under the same sample-based yield interval.
+      if (samples.length <= 256) {
+        samples.sort((left, right) => left.timestamp - right.timestamp);
+      } else {
+        await sortByTimestamp(samples, state.context.checkTimeout);
       }
-    }
-  }
 
-  async normalizeSeries(
-    state: PreparedQueryState,
-    series: MutableSeries,
-  ): Promise<void> {
-    await yieldToEventLoop();
-    state.context.checkTimeout();
-    await sortByTimestamp(series.samples, state.context.checkTimeout);
-    const unique: Sample[] = [];
-    for (const sample of series.samples) {
-      state.processedSamples += 1;
-      if (state.processedSamples % 1_024 === 0) {
-        state.context.checkTimeout();
+      // Stable sorting keeps the first sample at each timestamp in front.
+      let kept = 0;
+      for (const sample of samples) {
+        if (kept === 0 || samples[kept - 1]!.timestamp !== sample.timestamp) {
+          samples[kept] = sample;
+          kept += 1;
+        }
+        state.processedSamples += 1;
+        if (state.processedSamples % 1_024 === 0) {
+          state.context.checkTimeout();
+          if (state.processedSamples % 4_096 === 0) {
+            await yieldToEventLoop();
+            state.context.checkTimeout();
+          }
+        }
       }
-      const previous = unique.at(-1);
-      if (previous?.timestamp !== sample.timestamp) {
-        unique.push(sample);
-      }
-      if (state.processedSamples % 4_096 === 0) {
-        state.context.checkTimeout();
-        await yieldToEventLoop();
-        state.context.checkTimeout();
-      }
+      samples.length = kept;
     }
-    series.samples = unique;
   }
 
   async indexPreparedSeriesByMatcher(state: PreparedQueryState): Promise<void> {

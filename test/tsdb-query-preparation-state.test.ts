@@ -42,14 +42,31 @@ test('merges, sorts and deduplicates large prepared series', async () => {
 test('keeps the first conflicting duplicate during normalization', async () => {
   const { service, state } = setup();
   await service.mergePreparedBlockSeries(state, {
-    labels, samples: [sample(1)],
+    labels, samples: [sample(2), sample(3)],
   });
   await service.mergePreparedBlockSeries(state, {
-    labels, samples: [sample(1, 42)],
+    labels, samples: [sample(1), sample(2, 42), sample(3, 43), sample(4)],
   });
   await service.normalizePreparedSeries(state);
   expect([...state.preparedByFingerprint.values()][0]?.samples)
-    .toEqual([sample(1)]);
+    .toEqual([sample(1), sample(2), sample(3), sample(4)]);
+  expect(state.processedSamples).toBe(12);
+});
+
+test('batches short series and checks cancellation during normalization', async () => {
+  const { service, context, state } = setup();
+  const earlier = sample(1);
+  const later = sample(2);
+  for (let i = 0; i < 4_096; i += 1) {
+    state.seriesNeedingNormalization.add({ labels, samples: [later, earlier] });
+  }
+  const timeout = new Error('Query timed out');
+  setImmediate(() => {
+    context.checkTimeout.mockImplementation(() => {throw timeout;});
+  });
+  await expect(service.normalizePreparedSeries(state)).rejects.toBe(timeout);
+  expect(state.processedSamples).toBeGreaterThan(2);
+  expect(state.processedSamples).toBeLessThan(8_192);
 });
 
 test('batches reservations and applies deletion ranges', () => {
