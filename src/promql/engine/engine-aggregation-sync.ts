@@ -6,7 +6,11 @@ import { annotateIgnoredHistogram, annotateInvalidQuantile, addQueryAnnotation, 
 import { cooperativeAggregationNames, prometheusLabelsHash, xxHash64Mask } from './engine-duration-hash.js';
 import { asVector, asScalar, vector } from './engine-label-matching.js';
 import { aggregationKCount, limitRatioParameter } from './engine-function-helpers.js';
-import { aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVariance, addCompensatedVarianceSample, compensatedPopulationVariance, selectTopKIndices, type CompensatedSum, type CompensatedVariance } from './engine-statistics.js';
+import {
+  aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVariance,
+  addCompensatedVarianceSample, compensatedPopulationVariance,
+  selectTopKIndices, useTopKHeap, type CompensatedSum, type CompensatedVariance,
+} from './engine-statistics.js';
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { combineNativeHistograms } from './engine-histogram-operations.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
@@ -130,6 +134,15 @@ function evaluateTopK(
     (expression.grouping.mode === 'by' &&
       expression.grouping.labels.length === 0)
   ) {
+    if (useTopKHeap(count, samples.length)) {
+      const indices = selectTopKIndices(
+        samples, count, direction, instant,
+        (labels) => annotateIgnoredHistogram(
+          context, expression.operator, labels,
+        ),
+      );
+      return vector(indices.map((index) => samples[index]!));
+    }
     const groupSamples: FloatSample[] = [];
     for (const sample of samples) {
       if (isNativeHistogramSample(sample)) {
@@ -138,11 +151,14 @@ function evaluateTopK(
         groupSamples.push(sample);
       }
     }
+    if (!instant && count >= groupSamples.length) {
+      return vector(groupSamples);
+    }
     const results: FloatSample[] = [];
     appendTopKGroupResults(results, groupSamples, count, direction, instant);
     return vector(results);
   }
-  const groups = new Map<string, { labels: readonly Label[]; samples: FloatSample[] }>();
+  const groups = new Map<string, FloatSample[]>();
   for (const sample of samples) {
     if (isNativeHistogramSample(sample)) {
       annotateIgnoredHistogram(context, expression.operator, sample.labels);
@@ -150,13 +166,19 @@ function evaluateTopK(
     }
     const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
-    const group = groups.get(key) ?? { labels, samples: [] };
-    group.samples.push(sample);
-    groups.set(key, group);
+    const group = groups.get(key);
+    if (group) {group.push(sample);}
+    else {groups.set(key, [sample]);}
   }
   const results: FloatSample[] = [];
   for (const group of groups.values()) {
-    appendTopKGroupResults(results, group.samples, count, direction, instant);
+    if (group.length === 1) {
+      results.push(group[0]!);
+    } else if (!instant && count >= group.length) {
+      for (const sample of group) {results.push(sample);}
+    } else {
+      appendTopKGroupResults(results, group, count, direction, instant);
+    }
   }
   return vector(results);
 }
@@ -168,17 +190,9 @@ function appendTopKGroupResults(
   direction: number,
   instant: boolean,
 ): void {
-  if (count * 4 < samples.length) {
-    const selectedIndexes = selectTopKIndices(samples, count, direction);
-    if (instant) {
-      for (const index of selectedIndexes) {results.push(samples[index]!);}
-      return;
-    }
-    const selected = new Uint8Array(samples.length);
-    for (const index of selectedIndexes) {selected[index] = 1;}
-    for (let index = 0; index < samples.length; index += 1) {
-      if (selected[index]) {results.push(samples[index]!);}
-    }
+  if (useTopKHeap(count, samples.length)) {
+    const indices = selectTopKIndices(samples, count, direction, instant);
+    for (const index of indices) {results.push(samples[index]!);}
     return;
   }
   const selected = [...samples]

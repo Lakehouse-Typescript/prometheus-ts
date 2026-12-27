@@ -24,6 +24,9 @@ import {
   withDropMetricNameMarker,
 } from '../src/promql/engine/engine-query-context.js';
 import {
+  evaluateAggregate,
+} from '../src/promql/engine/engine-aggregation.js';
+import {
   evaluateAggregateCooperatively,
 } from '../src/promql/engine/engine-aggregation-cooperative.js';
 
@@ -253,6 +256,96 @@ describe('cooperative PromQL aggregation coverage', () => {
       { kind: 'scalar', value: 1 }, 3_000, context(),
     );
     expect(allHistograms.samples).toEqual([]);
+  });
+
+  test('selects small k directly from mixed vectors in both engines', async () => {
+    const values = [
+      NaN, 4, -4, 4, Infinity, -Infinity, -4, 4, -4, 0, 1, -1, 2, -2,
+    ];
+    const floats = values.map((value, index) => sample(
+      3_000, value, normalizeLabels([{ name: 'id', value: String(index) }]),
+    ));
+    const input = vector(Object.freeze([
+      histogram(3_000), ...floats.slice(0, 3),
+      histogram(3_000), ...floats.slice(3),
+    ]));
+    for (const [operator, ranked, ordered] of [
+      ['topk', [4, 1, 3], [1, 3, 4]],
+      ['bottomk', [5, 2, 6], [2, 5, 6]],
+    ] as const) {
+      for (const expression of [
+        ungrouped(operator), aggregate(operator, { mode: 'by', labels: [] }),
+        aggregate(operator),
+      ]) {
+        for (const range of [false, true]) {
+          const expected = (range ? ordered : ranked).map((i) => floats[i]);
+          for (const evaluate of [
+            evaluateAggregate, evaluateAggregateCooperatively,
+          ]) {
+            const ctx = context(range ? 1_000 : 3_000);
+            const result = await evaluate(
+              expression, input, { kind: 'scalar', value: 3 }, 3_000, ctx,
+            );
+            expect(result.samples).toEqual(expected);
+            expect(ctx.onAnnotation).toHaveBeenCalledTimes(1);
+          }
+        }
+      }
+    }
+  });
+
+  test('returns only available floats when most inputs are histograms', async () => {
+    const only = sample(3_000, Number.NaN);
+    const histograms = Array.from({ length: 10 }, () => histogram(3_000));
+    for (const evaluate of [
+      evaluateAggregate, evaluateAggregateCooperatively,
+    ]) {
+      for (const floats of [[], [only]]) {
+        const ctx = context();
+        const result = await evaluate(
+          ungrouped('topk'), vector([...histograms, ...floats]),
+          { kind: 'scalar', value: 2 }, 3_000, ctx,
+        );
+        expect(result.samples).toEqual(floats);
+        expect(ctx.onAnnotation).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
+
+  test('keeps each group ordered when k covers some or all groups', async () => {
+    const first = sample(3_000, 2);
+    const other = sample(3_000, 3, otherLabels);
+    const second = sample(3_000, 5);
+    const last = sample(3_000, 1);
+    const input = vector(Object.freeze([
+      first, other, histogram(3_000), second, last,
+    ]));
+    for (const evaluate of [
+      evaluateAggregate, evaluateAggregateCooperatively,
+    ]) {
+      for (const [operator, ranked, selected] of [
+        ['topk', [second, first, last], [first, second]],
+        ['bottomk', [last, first, second], [first, last]],
+      ] as const) {
+        const run = async (count: number, range: boolean) => {
+          const ctx = context(range ? 1_000 : 3_000);
+          const result = await evaluate(
+            aggregate(operator), input, { kind: 'scalar', value: count },
+            3_000, ctx,
+          );
+          expect(ctx.onAnnotation).toHaveBeenCalledTimes(1);
+          return result.samples;
+        };
+        expect(await run(2, true)).toEqual([...selected, other]);
+        expect(await run(3, false)).toEqual([...ranked, other]);
+        expect(await run(3, true)).toEqual([first, second, last, other]);
+        const all = await evaluate(
+          ungrouped(operator), input, { kind: 'scalar', value: 4 },
+          3_000, context(1_000),
+        );
+        expect(all.samples).toEqual([first, other, second, last]);
+      }
+    }
   });
 
   test('calculates quantiles and grouped count values, including histograms', async () => {
@@ -578,6 +671,14 @@ describe('cooperative PromQL aggregation coverage', () => {
       context(1_000, 3_000),
     );
     expect(topRange.samples).toHaveLength(1);
+    const largeRange = await evaluateAggregateCooperatively(
+      ungrouped('topk'),
+      vector(large),
+      { kind: 'scalar', value: 1_024 },
+      3_000,
+      context(1_000, 3_000),
+    );
+    expect(largeRange.samples).toEqual(large.slice(-1_024));
 
     const sortedTop = await evaluateAggregateCooperatively(
       ungrouped('topk'),

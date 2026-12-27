@@ -1,7 +1,10 @@
 import { normalizeLabels, type Label } from '../../model/index.js';
 import type { AggregateExpression } from '../ast.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import { type FloatSample } from '../../model/sample.js';
+import {
+  isNativeHistogramSample, type FloatSample, type Sample,
+} from '../../model/sample.js';
+import { stableSortCooperatively } from './engine-quantile-statistics.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
 import { isMetadataLabel } from './engine-label-matching.js';
 
@@ -227,20 +230,30 @@ export type LinearRegressionResult = Readonly<{
   averageValue: number;
 }>;
 
+export function useTopKHeap(count: number, length: number): boolean {
+  return count * 4 < length;
+}
+
 export class TopKIndexSelector {
   private readonly heap: number[] = [];
   private readonly limit: number;
 
   constructor(
-    private readonly samples: readonly FloatSample[],
+    private readonly samples: readonly Sample[],
     count: number,
     private readonly direction: number,
+    private readonly onHistogram?: (labels: readonly Label[]) => void,
   ) {
     this.limit = Math.min(Math.max(0, count), samples.length);
   }
 
   add(sampleIndex: number): void {
     if (this.limit === 0) {return;}
+    const sample = this.samples[sampleIndex]!;
+    if (isNativeHistogramSample(sample)) {
+      this.onHistogram?.(sample.labels);
+      return;
+    }
     if (this.heap.length < this.limit) {
       let index = this.heap.push(sampleIndex) - 1;
       while (index > 0) {
@@ -257,13 +270,29 @@ export class TopKIndexSelector {
     }
   }
 
-  selectedIndices(): number[] {
-    return this.heap.sort((left, right) => this.compareRank(left, right));
+  // Instant queries rank winners. Range queries retain their input order.
+  selectedIndices(instant = true): number[] {
+    return this.heap.sort(this.comparator(instant));
+  }
+
+  selectedIndicesCooperatively(
+    context: PromQLQueryContext,
+  ): Promise<number[]> {
+    return stableSortCooperatively(
+      this.heap, this.comparator(context.start === context.end), context, false,
+    );
+  }
+
+  private comparator(instant: boolean) {
+    return instant
+      ? (left: number, right: number) => this.compareRank(left, right)
+      : (left: number, right: number) => left - right;
   }
 
   private compareRank(leftIndex: number, rightIndex: number): number {
-    const left = this.samples[leftIndex]!;
-    const right = this.samples[rightIndex]!;
+    // add() excludes histograms before comparing or storing an index.
+    const left = this.samples[leftIndex] as FloatSample;
+    const right = this.samples[rightIndex] as FloatSample;
     if (Number.isNaN(left.value)) {
       return Number.isNaN(right.value) ? leftIndex - rightIndex : 1;
     }
@@ -293,14 +322,18 @@ export class TopKIndexSelector {
 }
 
 export function selectTopKIndices(
-  samples: readonly FloatSample[],
+  samples: readonly Sample[],
   count: number,
   direction: number,
+  instant = true,
+  onHistogram?: (labels: readonly Label[]) => void,
 ): number[] {
   if (count <= 0 || samples.length === 0) {return [];}
-  const selector = new TopKIndexSelector(samples, count, direction);
+  const selector = new TopKIndexSelector(
+    samples, count, direction, onHistogram,
+  );
   for (let index = 0; index < samples.length; index += 1) {selector.add(index);}
-  return selector.selectedIndices();
+  return selector.selectedIndices(instant);
 }
 
 export function linearRegression(
@@ -415,8 +448,8 @@ export {
   quantileFromSortedValues,
   quantileInPlace,
   quantileSelectInPlace,
-  stableSortCooperatively,
 } from './engine-quantile-statistics.js';
+export { stableSortCooperatively };
 
 export function samePromQLFloatValue(left: number, right: number): boolean {
   return left === right || (Number.isNaN(left) && Number.isNaN(right));

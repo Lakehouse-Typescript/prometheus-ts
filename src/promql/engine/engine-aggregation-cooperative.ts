@@ -33,6 +33,7 @@ import {
   stableSortCooperatively,
   quantileCooperatively,
   TopKIndexSelector,
+  useTopKHeap,
 } from './engine-statistics.js';
 import {
   hasDropMetricNameMarker,
@@ -164,6 +165,13 @@ async function evaluateTopKCooperatively(
     (expression.grouping.mode === 'by' &&
       expression.grouping.labels.length === 0)
   ) {
+    if (useTopKHeap(count, samples.length)) {
+      const results: PromQLVectorSample[] = [];
+      await appendTopKIndicesCooperatively(
+        samples, results, expression.operator, count, context, progress,
+      );
+      return vector(results);
+    }
     const groupSamples: FloatSample[] = [];
     for (const sample of samples) {
       if (yieldIfNeeded(progress, context)) {
@@ -175,6 +183,9 @@ async function evaluateTopKCooperatively(
       } else {
         groupSamples.push(sample);
       }
+    }
+    if (context.start !== context.end && count >= groupSamples.length) {
+      return vector(groupSamples);
     }
     const results: FloatSample[] = [];
     if (groupSamples.length > 0) {
@@ -189,7 +200,7 @@ async function evaluateTopKCooperatively(
     }
     return vector(results);
   }
-  const groups = new Map<string, { labels: readonly Label[]; samples: FloatSample[] }>();
+  const groups = new Map<string, FloatSample[]>();
   for (const sample of samples) {
     if (yieldIfNeeded(progress, context)) {
       await yieldToEventLoop();
@@ -201,9 +212,9 @@ async function evaluateTopKCooperatively(
     }
     const labels = aggregateLabels(sample.labels, expression.grouping);
     const key = labelsFingerprint(labels);
-    const group = groups.get(key) ?? { labels, samples: [] };
-    group.samples.push(sample);
-    groups.set(key, group);
+    const group = groups.get(key);
+    if (group) {group.push(sample);}
+    else {groups.set(key, [sample]);}
   }
   const results: FloatSample[] = [];
   for (const group of groups.values()) {
@@ -211,9 +222,49 @@ async function evaluateTopKCooperatively(
       await yieldToEventLoop();
       context.checkTimeout();
     }
-    await appendTopKGroupCooperatively(group.samples, results, expression.operator, count, context, progress);
+    if (group.length === 1) {
+      results.push(group[0]!);
+    } else if (context.start !== context.end && count >= group.length) {
+      await appendSamplesCooperatively(group, results, context, progress);
+    } else {
+      await appendTopKGroupCooperatively(
+        group, results, expression.operator, count, context, progress,
+      );
+    }
   }
   return vector(results);
+}
+
+async function appendTopKIndicesCooperatively(
+  samples: readonly PromQLVectorSample[],
+  results: PromQLVectorSample[],
+  operator: string,
+  count: number,
+  context: PromQLQueryContext,
+  progress: CooperativeProgress,
+): Promise<void> {
+  const direction = operator === 'topk' ? -1 : 1;
+  const selector = new TopKIndexSelector(
+    samples, count, direction,
+    (labels) => annotateIgnoredHistogram(context, operator, labels),
+  );
+  for (let index = 0; index < samples.length; index += 1) {
+    if (yieldIfNeeded(progress, context)) {
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    selector.add(index);
+  }
+  const indices = count < 1_024
+    ? selector.selectedIndices(context.start === context.end)
+    : await selector.selectedIndicesCooperatively(context);
+  for (const index of indices) {
+    if (yieldIfNeeded(progress, context)) {
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    results.push(samples[index]!);
+  }
 }
 
 async function appendTopKGroupCooperatively(
@@ -225,36 +276,10 @@ async function appendTopKGroupCooperatively(
   progress: CooperativeProgress,
 ): Promise<void> {
   const direction = operator === 'topk' ? -1 : 1;
-  if (count * 4 < samples.length) {
-    const selector = new TopKIndexSelector(samples, count, direction);
-    for (let index = 0; index < samples.length; index += 1) {
-      if (yieldIfNeeded(progress, context)) {
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-      selector.add(index);
-    }
-    const selectedIndices = selector.selectedIndices();
-    if (context.start === context.end) {
-      for (const index of selectedIndices) {
-        if (yieldIfNeeded(progress, context)) {
-          await yieldToEventLoop();
-          context.checkTimeout();
-        }
-        results.push(samples[index]!);
-      }
-      return;
-    }
-    const selected = new Uint8Array(samples.length);
-    for (const index of selectedIndices) {selected[index] = 1;}
-    for (let index = 0; index < samples.length; index += 1) {
-      if (yieldIfNeeded(progress, context)) {
-        await yieldToEventLoop();
-        context.checkTimeout();
-      }
-      if (selected[index]) {results.push(samples[index]!);}
-    }
-    return;
+  if (useTopKHeap(count, samples.length)) {
+    return appendTopKIndicesCooperatively(
+      samples, results, operator, count, context, progress,
+    );
   }
   const sorted = await stableSortCooperatively(samples, (left, right) => compareFloatSamples(left, right, direction), context, context.start !== context.end);
   const selected = sorted.slice(0, count);
