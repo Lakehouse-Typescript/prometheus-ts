@@ -1,4 +1,12 @@
-import { validateLabelName } from '../../model/labels.js';
+import {
+  getLabel, labelsFingerprint, replaceLabel, validateLabelName, type Label,
+} from '../../model/labels.js';
+import type { AggregateExpression, PromQLValue } from '../ast.js';
+import { formatPromQLNumber } from '../format.js';
+import {
+  asString, isMetadataLabel, stringValue,
+} from './engine-label-matching.js';
+import { aggregateLabels } from './engine-statistics.js';
 
 const shortEscapes: Readonly<Record<string, string>> = {
   '\x07': 'a', '\b': 'b', '\f': 'f', '\n': 'n',
@@ -37,4 +45,60 @@ export function validateCountValuesLabelName(name: string): string {
     throw new TypeError('invalid label name ' + quoteLabelName(name));
   }
   return name;
+}
+
+type CountSample = {
+  labels: readonly Label[];
+  timestamp: number;
+  value: number;
+};
+
+export class CountValues {
+  private readonly labelName: string;
+  private readonly includeValue: boolean;
+  private readonly groups = new Map<number | string, CountSample>();
+  readonly samples: CountSample[] = [];
+
+  constructor(
+    private readonly grouping: AggregateExpression['grouping'],
+    parameter: PromQLValue | undefined,
+    private readonly timestamp: number,
+  ) {
+    this.labelName = validateCountValuesLabelName(
+      asString(parameter ?? stringValue(''), 'count_values'),
+    );
+    // Prometheus sets the value label before applying "without".
+    this.includeValue = grouping?.mode !== 'without' ||
+      (!grouping.labels.includes(this.labelName) &&
+        !isMetadataLabel(this.labelName));
+  }
+
+  add(input: readonly Label[], value: number | string): void {
+    const labels = aggregateLabels(input, this.grouping);
+    // The old value of a replaced label cannot distinguish groups.
+    const base = getLabel(labels, this.labelName) === undefined
+      ? labels : labels.filter(({ name }) => name !== this.labelName);
+    // Map treats both zeros as equal. Histogram strings always start with "{".
+    const distinct = Object.is(value, -0) ? '-0' : value;
+    let key = this.includeValue ? distinct : '';
+    if (base.length !== 0) {
+      // JSON fingerprints never contain a literal NUL.
+      key = labelsFingerprint(base) + '\0' + key;
+    }
+    const group = this.groups.get(key);
+    if (group) {
+      group.value += 1;
+      return;
+    }
+
+    let output = base;
+    if (this.includeValue) {
+      const text = typeof value === 'number'
+        ? formatPromQLNumber(value) : value;
+      output = replaceLabel(labels, this.labelName, text);
+    }
+    const sample = { labels: output, timestamp: this.timestamp, value: 1 };
+    this.groups.set(key, sample);
+    this.samples.push(sample);
+  }
 }

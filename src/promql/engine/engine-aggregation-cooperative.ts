@@ -5,12 +5,7 @@ import type {
   PromQLVectorSample,
 } from '../ast.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import {
-  formatPrometheusFloat,
-  labelsFingerprint,
-  normalizeLabels,
-  type Label,
-} from '../../model/index.js';
+import { labelsFingerprint, type Label } from '../../model/index.js';
 import {
   isNativeHistogramSample,
   type FloatSample,
@@ -28,13 +23,7 @@ import {
   xxHash64Mask,
 } from './engine-duration-hash.js';
 import { evaluateAggregate } from './engine-aggregation.js';
-import {
-  asVector,
-  asScalar,
-  vector,
-  asString,
-  stringValue,
-} from './engine-label-matching.js';
+import { asVector, asScalar, vector } from './engine-label-matching.js';
 import {
   aggregationKCount,
   limitRatioParameter,
@@ -53,7 +42,7 @@ import {
   evaluateGroupedAggregateCooperatively,
 } from './engine-aggregation-cooperative-groups.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
-import { validateCountValuesLabelName } from './engine-count-values.js';
+import { CountValues } from './engine-count-values.js';
 
 type CooperativeProgress = { processed: number };
 
@@ -362,47 +351,20 @@ async function evaluateCountValuesCooperatively(
   context: PromQLQueryContext,
   progress: CooperativeProgress,
 ): Promise<PromQLVector> {
-  const labelName = validateCountValuesLabelName(
-    asString(parameter ?? stringValue(''), 'count_values'),
-  );
-  const groups = new Map<string, { labels: readonly Label[]; count: number }>();
+  const counts = new CountValues(expression.grouping, parameter, timestamp);
   for (const sample of samples) {
     if (yieldIfNeeded(progress, context)) {
       await yieldToEventLoop();
       context.checkTimeout();
     }
-    await addCountValue(groups, sample, expression, labelName, context);
+    const value = isNativeHistogramSample(sample)
+      ? await formatPromQLNativeHistogramAsync(
+        sample.histogram, context.checkTimeout,
+      )
+      : sample.value;
+    counts.add(sample.labels, value);
   }
-  const results: PromQLVectorSample[] = [];
-  for (const group of groups.values()) {
-    if (yieldIfNeeded(progress, context)) {
-      await yieldToEventLoop();
-      context.checkTimeout();
-    }
-    results.push({ labels: group.labels, timestamp, value: group.count });
-  }
-  return vector(results);
-}
-
-async function addCountValue(
-  groups: Map<string, { labels: readonly Label[]; count: number }>,
-  sample: PromQLVectorSample,
-  expression: AggregateExpression,
-  labelName: string,
-  context: PromQLQueryContext,
-): Promise<void> {
-  const valueLabel = isNativeHistogramSample(sample)
-    ? await formatPromQLNativeHistogramAsync(sample.histogram, context.checkTimeout)
-    : formatPrometheusFloat(sample.value);
-  const labels = normalizeLabels([
-    ...aggregateLabels(sample.labels, expression.grouping)
-      .filter(({ name }) => name !== labelName),
-    { name: labelName, value: valueLabel },
-  ]);
-  const key = labelsFingerprint(labels);
-  const group = groups.get(key) ?? { labels, count: 0 };
-  group.count += 1;
-  groups.set(key, group);
+  return vector(counts.samples);
 }
 
 export {

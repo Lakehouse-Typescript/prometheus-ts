@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { createSample } from '../src/model/sample.js';
 import { PromQLQueryEngine } from '../src/promql/engine.js';
 import {
   validateCountValuesLabelName,
@@ -10,6 +11,67 @@ const storage: Queryable = {
   labelNames: () => [], labelValues: () => [],
 };
 const engine = new PromQLQueryEngine(storage);
+
+function engineWithValues(values: number[]): PromQLQueryEngine {
+  const samples = values.map((value, index) => createSample({
+    labels: [
+      { name: '__name__', value: 'data' },
+      { name: 'instance', value: String(index) },
+      { name: 'job', value: index % 2 === 0 ? 'api' : 'worker' },
+    ],
+    timestamp: 0, value,
+  }));
+  return new PromQLQueryEngine({ ...storage, selectInstant: () => samples });
+}
+
+test('uses decimal labels and counts signed zeros separately', async () => {
+  const data = engineWithValues([
+    1e-7, -1.23e21, 1e-7, 0, -0, NaN, NaN, Infinity, -Infinity,
+  ]);
+  const query = 'count_values("v", data)';
+  const expected = [
+    ['0.0000001', 2], ['-1230000000000000000000', 1],
+    ['0', 1], ['-0', 1], ['NaN', 2], ['+Inf', 1], ['-Inf', 1],
+  ].map(([value, count]) => ({
+    labels: [{ name: 'v', value }], timestamp: 0, value: count,
+  }));
+  const result = { kind: 'vector', samples: expected };
+  expect(data.evaluate(query, 0)).toEqual(result);
+  expect(await data.evaluateAsync(query, 0)).toEqual(result);
+});
+
+test('applies without after replacing the value label', async () => {
+  const data = engineWithValues([1, 2, 3, 4, 5]);
+  const result = { kind: 'vector', samples: [
+    { labels: [{ name: 'job', value: 'api' }], timestamp: 0, value: 3 },
+    { labels: [{ name: 'job', value: 'worker' }], timestamp: 0, value: 2 },
+  ] };
+  for (const query of [
+    'count_values without (instance, v) ("v", data)',
+    'count_values without (instance) ("instance", data)',
+    'count_values without (instance) ("__name__", data)',
+  ]) {
+    expect(data.evaluate(query, 0)).toEqual(result);
+    expect(await data.evaluateAsync(query, 0)).toEqual(result);
+  }
+});
+
+test('overwrites the old label and keeps first-seen group order', async () => {
+  const data = engineWithValues([2, 1, 3, 1, 2]);
+  const result = { kind: 'vector', samples: [
+    ['2', 'api', 2], ['1', 'worker', 2], ['3', 'api', 1],
+  ].map(([value, job, count]) => ({
+    labels: [{ name: 'instance', value }, { name: 'job', value: job }],
+    timestamp: 0, value: count,
+  })) };
+  for (const query of [
+    'count_values by (job, instance) ("instance", data)',
+    'count_values without () ("instance", data)',
+  ]) {
+    expect(data.evaluate(query, 0)).toEqual(result);
+    expect(await data.evaluateAsync(query, 0)).toEqual(result);
+  }
+});
 
 test('reports invalid count_values names before processing samples', async () => {
   for (const query of [

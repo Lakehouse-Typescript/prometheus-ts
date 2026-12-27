@@ -1,16 +1,16 @@
 import type { AggregateExpression, PromQLValue, PromQLVector, PromQLVectorSample } from '../ast.js';
-import { formatPrometheusFloat, labelsFingerprint, normalizeLabels, type Label } from '../../model/index.js';
+import { labelsFingerprint, type Label } from '../../model/index.js';
 import { isNativeHistogramSample, type FloatSample } from '../../model/sample.js';
 import { formatPromQLNativeHistogram, type NativeHistogram } from '../../model/histogram.js';
 import { annotateIgnoredHistogram, annotateInvalidQuantile, addQueryAnnotation, type PromQLQueryContext } from './engine-query-cost.js';
 import { cooperativeAggregationNames, prometheusLabelsHash, xxHash64Mask } from './engine-duration-hash.js';
-import { asVector, asScalar, vector, asString, stringValue } from './engine-label-matching.js';
+import { asVector, asScalar, vector } from './engine-label-matching.js';
 import { aggregationKCount, limitRatioParameter } from './engine-function-helpers.js';
 import { aggregateLabels, quantile, incrementCompensatedSum, newCompensatedVariance, addCompensatedVarianceSample, compensatedPopulationVariance, selectTopKIndices, type CompensatedSum, type CompensatedVariance } from './engine-statistics.js';
 import { hasDropMetricNameMarker, withDropMetricNameMarker } from './engine-query-context.js';
 import { combineNativeHistograms } from './engine-histogram-operations.js';
 import { isCachedAggregateVector } from './engine-cached-aggregate.js';
-import { validateCountValuesLabelName } from './engine-count-values.js';
+import { CountValues } from './engine-count-values.js';
 import {
   aggregateExpressionPosition, aggregateParameterPosition,
 } from '../expression-position.js';
@@ -244,25 +244,14 @@ function evaluateCountValues(
   samples: readonly PromQLVectorSample[],
   timestamp: number,
 ): PromQLVector {
-  const labelName = validateCountValuesLabelName(
-    asString(parameter ?? stringValue(''), 'count_values'),
-  );
-  const groups = new Map<string, { labels: readonly Label[]; count: number }>();
+  const counts = new CountValues(expression.grouping, parameter, timestamp);
   for (const sample of samples) {
-    const valueLabel = isNativeHistogramSample(sample)
+    const value = isNativeHistogramSample(sample)
       ? formatPromQLNativeHistogram(sample.histogram)
-      : formatPrometheusFloat(sample.value);
-    const labels = normalizeLabels([
-      ...aggregateLabels(sample.labels, expression.grouping)
-        .filter(({ name }) => name !== labelName),
-      { name: labelName, value: valueLabel },
-    ]);
-    const key = labelsFingerprint(labels);
-    const group = groups.get(key) ?? { labels, count: 0 };
-    group.count += 1;
-    groups.set(key, group);
+      : sample.value;
+    counts.add(sample.labels, value);
   }
-  return vector([...groups.values()].map((group) => ({ labels: group.labels, timestamp, value: group.count })));
+  return vector(counts.samples);
 }
 
 function evaluateCountGroup(
