@@ -435,6 +435,11 @@ export class RemoteWriteManager {
     }
   }
 
+  /** Calls `stop()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.stop();
+  }
+
   async stop(): Promise<void> {
     this.running = false;
     const queuesAtStop = this.queues;

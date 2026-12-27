@@ -106,6 +106,13 @@ skipped while processing or waiting. See
 For example, `maxSamplesPerQuery` bounds the evaluation sample budget.
 An identical retry with the same input and budget will face the same ceiling.
 
+## Resource cleanup
+
+Declare shared resources first with `await using`. TypeScript releases them
+in reverse order as the scope ends. The remote read and write managers
+call `stop()`, the tracing manager calls `shutdown()` and the query log
+calls `close()`.
+
 ## Development
 
 Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`,

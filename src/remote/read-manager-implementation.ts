@@ -145,6 +145,11 @@ export class RemoteReadManager implements Queryable {
     );
   }
 
+  /** Calls `stop()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.stop();
+  }
+
   async stop(): Promise<void> {
     const endpoints = this.endpoints;
     this.endpoints = [];

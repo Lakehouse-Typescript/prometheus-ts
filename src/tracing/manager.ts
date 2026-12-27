@@ -215,6 +215,11 @@ export class PrometheusTracingManager {
     }
   }
 
+  /** Calls `shutdown()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.shutdown();
+  }
+
   async shutdown(): Promise<void> {
     const provider = this.provider;
     this.provider = undefined;
