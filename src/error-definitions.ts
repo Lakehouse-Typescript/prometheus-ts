@@ -156,3 +156,19 @@ export class ScrapeBodySizeLimitError extends RangeError {
     this.name = 'ScrapeBodySizeLimitError';
   }
 }
+
+/** Match PromQLQueryCostLimitError and optionally narrow its limitName. */
+export function isPromQLQueryCostLimitError<
+  Value extends PromQLQueryCostLimitError['limitName'],
+>(
+  error: unknown, limit: Value, ...others: Value[]
+): error is PromQLQueryCostLimitError & { readonly limitName: Value };
+export function isPromQLQueryCostLimitError(
+  error: unknown, ...limits: PromQLQueryCostLimitError['limitName'][]
+): error is PromQLQueryCostLimitError;
+export function isPromQLQueryCostLimitError(
+  error: unknown, ...limits: PromQLQueryCostLimitError['limitName'][]
+): error is PromQLQueryCostLimitError {
+  return error instanceof PromQLQueryCostLimitError &&
+    (limits.length === 0 || limits.includes(error.limitName));
+}

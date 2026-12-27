@@ -35,9 +35,9 @@ test('PrometheusTracingManager forwards shutdown failures', async () => {
   assert.equal(calls, 1);
 });
 
-for (const Resource of [RemoteReadManager, RemoteWriteManager]) {
-  test(`${Resource.name} forwards stop failures on disposal`, async () => {
-    const resource = Object.create(Resource.prototype);
+for (const resourceType of [RemoteReadManager, RemoteWriteManager]) {
+  test(`${resourceType.name} forwards stop failures on disposal`, async () => {
+    const resource = Object.create(resourceType.prototype);
     const failure = new Error('Cleanup failed');
     let calls = 0;
     resource.stop = async () => {

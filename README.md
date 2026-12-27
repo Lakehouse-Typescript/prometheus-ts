@@ -113,6 +113,13 @@ in reverse order as the scope ends. The remote read and write managers
 call `stop()`, the tracing manager calls `shutdown()` and the query log
 calls `close()`.
 
+## Narrow caught errors
+
+Import `isPromQLQueryCostLimitError` from `prometheus-ts/errors`.
+`isPromQLQueryCostLimitError(error, 'max_samples_read')` narrows
+`error.limitName` to `'max_samples_read'`. Pass several values to match any of
+them, or just `error` to match the class.
+
 ## Development
 
 Use Node.js 22.19 or later to work from a checkout. Run `npm ci`, `npm run lint`,

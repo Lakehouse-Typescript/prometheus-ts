@@ -24,3 +24,4 @@ export {
   RemoteWriteUnsupportedError,
   ScrapeBodySizeLimitError,
 } from './error-definitions.js';
+export { isPromQLQueryCostLimitError } from './error-definitions.js';
