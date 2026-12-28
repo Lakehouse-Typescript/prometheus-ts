@@ -113,6 +113,7 @@
     "console_libraries",
     "rules",
     "prometheus.yml.example",
+    "FEATURES.md",
     "LICENSE"
   ],
   "scripts": {
