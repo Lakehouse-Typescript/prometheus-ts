@@ -4,7 +4,6 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { type StorageLock } from './early.js';
-import { flockSync } from 'fs-ext-extra-prebuilt';
 
 export async function syncDirectory(path: string): Promise<void> {
   const directory = await open(path, 'r');
@@ -468,6 +467,7 @@ async function acquireStorageMarker(
 export async function acquireStorageLock(
   directory: string,
 ): Promise<StorageLock> {
+  const { flockSync } = await import('fs-ext-extra-prebuilt');
   const handle = await open(join(directory, 'LOCK.os'), 'a+', 0o600);
   try {
     flockSync(handle.fd, 'exnb');

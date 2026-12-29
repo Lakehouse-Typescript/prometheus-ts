@@ -6,6 +6,7 @@
 
 - Configure scrape jobs and discover targets as services change.
 - Store time series on disk and query recorded samples through the server.
+- [Link a histogram to a trace](docs/api.md#link-a-histogram-to-a-trace).
 
 ## Evaluate PromQL
 

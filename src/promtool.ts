@@ -100,7 +100,10 @@ function help(): void {
   process.stdout.write(
     '  --enable-feature=openmetrics2        ' +
       '           Parse OpenMetrics 2.0 input ' +
-      'and emit OM2 TSDB dumps\n',
+      'and emit OM2 TSDB dumps\n' +
+      '\nExamples:\n' +
+      '  promtool check config prometheus.yml\n' +
+      '  promtool query instant up --server http://localhost:9090\n',
   );
 }
 

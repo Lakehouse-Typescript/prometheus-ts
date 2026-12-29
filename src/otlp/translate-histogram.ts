@@ -6,7 +6,7 @@ import {
 } from '../model/histogram.js';
 import { createSample, formatPrometheusFloat, type Sample } from '../model/sample.js';
 import type { Exemplar } from '../model/exemplar.js';
-import type { Label } from '../model/labels.js';
+import { replaceLabel, type Label } from '../model/labels.js';
 import type { OtlpConfig } from '../config/index.js';
 import {
   appendExemplars,
@@ -216,6 +216,7 @@ function validateHistogramPoint(point: OtlpHistogramPoint, stale: boolean): void
 
 function appendClassicHistogramSamples(
   output: Sample[],
+  exemplars: Exemplar[],
   names: Readonly<{ familyName: string; metricName: string }>,
   point: OtlpHistogramPoint,
   resourceLabels: OtlpResourceLabels,
@@ -228,9 +229,8 @@ function appendClassicHistogramSamples(
   const countName = `${names.familyName}_count`;
   const countLabels = pointLabels(countName, resourceLabels, scopeLabels, point.attributes, config);
   if (point.sum !== undefined) {
-    const sumLabels = pointLabels(
-      `${names.familyName}_sum`, resourceLabels, scopeLabels,
-      point.attributes, config,
+    const sumLabels = replaceLabel(
+      countLabels, '__name__', `${names.familyName}_sum`,
     );
     output.push(createSample({
       labels: sumLabels, timestamp,
@@ -247,18 +247,37 @@ function appendClassicHistogramSamples(
       : toNumber(point.count, 'OTLP HistogramDataPoint count'),
     ...(stale ? { stale: true } : {}),
   }));
-  appendClassicBuckets(output, names.familyName, point, timestamp, startTimestamp, resourceLabels, scopeLabels, config);
+  const firstBucket = output.length;
+  const bucketLabels = replaceLabel(
+    countLabels, '__name__', `${names.familyName}_bucket`,
+  );
+  appendClassicBuckets(output, bucketLabels, point, timestamp, startTimestamp);
+  if (!stale && point.exemplars.length) {
+    appendExemplars(exemplars, point.exemplars, (value) => {
+      const bucket = bucketForValue(point.explicitBounds, value);
+      return output[firstBucket + bucket]!.labels;
+    });
+  }
+}
+
+// The first inclusive upper bound, or the final +Inf bucket.
+function bucketForValue(bounds: readonly number[], value: number): number {
+  let low = 0;
+  let high = bounds.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (value <= bounds[mid]!) {high = mid;}
+    else {low = mid + 1;}
+  }
+  return low;
 }
 
 function appendClassicBuckets(
   output: Sample[],
-  familyName: string,
+  bucketLabels: readonly Label[],
   point: OtlpHistogramPoint,
   timestamp: number,
   startTimestamp: number | undefined,
-  resourceLabels: OtlpResourceLabels,
-  scopeLabels: ReadonlyMap<string, string>,
-  config: OtlpConfig,
 ): void {
   const stale = isStale(point.flags);
   let cumulative = 0n;
@@ -269,9 +288,9 @@ function appendClassicBuckets(
     cumulative += point.bucketCounts[index] ?? 0n;
     const bound = point.explicitBounds[index];
     if (bound === undefined) {continue;}
-    const labels = pointLabels(`${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes, config, [
-      { name: 'le', value: formatPrometheusFloat(bound) },
-    ]);
+    const labels = replaceLabel(
+      bucketLabels, 'le', formatPrometheusFloat(bound),
+    );
     output.push(createSample({
       labels, timestamp,
       ...(startTimestamp === undefined ? {} : { startTimestamp }),
@@ -281,10 +300,7 @@ function appendClassicBuckets(
       ...(stale ? { stale: true } : {}),
     }));
   }
-  const labels = pointLabels(
-    `${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes,
-    config, [{ name: 'le', value: '+Inf' }],
-  );
+  const labels = replaceLabel(bucketLabels, 'le', '+Inf');
   output.push(createSample({
     labels, timestamp,
     ...(startTimestamp === undefined ? {} : { startTimestamp }),
@@ -293,24 +309,6 @@ function appendClassicBuckets(
       : toNumber(point.count, 'OTLP HistogramDataPoint +Inf bucket count'),
     ...(stale ? { stale: true } : {}),
   }));
-}
-
-function appendClassicHistogramExemplars(
-  exemplars: Exemplar[],
-  familyName: string,
-  point: OtlpHistogramPoint,
-  resourceLabels: OtlpResourceLabels,
-  scopeLabels: ReadonlyMap<string, string>,
-  config: OtlpConfig,
-): void {
-  if (isStale(point.flags)) {return;}
-  for (const exemplar of point.exemplars) {
-    if (exemplar.value === undefined || exemplar.timeUnixNano === 0n) {continue;}
-    const bound = point.explicitBounds.find((value) => exemplar.value! <= value);
-    const le = bound === undefined ? '+Inf' : formatPrometheusFloat(bound);
-    const labels = pointLabels(`${familyName}_bucket`, resourceLabels, scopeLabels, point.attributes, config, [{ name: 'le', value: le }]);
-    appendExemplars(exemplars, [exemplar], labels);
-  }
 }
 
 export function translateHistogramPoint(
@@ -330,6 +328,7 @@ export function translateHistogramPoint(
     if (!stale) {appendExemplars(exemplars, point.exemplars, labels);}
     return;
   }
-  appendClassicHistogramSamples(output, names, point, resourceLabels, scopeLabels, config);
-  appendClassicHistogramExemplars(exemplars, names.familyName, point, resourceLabels, scopeLabels, config);
+  appendClassicHistogramSamples(
+    output, exemplars, names, point, resourceLabels, scopeLabels, config,
+  );
 }

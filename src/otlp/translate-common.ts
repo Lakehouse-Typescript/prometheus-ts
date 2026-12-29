@@ -1,4 +1,6 @@
-import { createExemplar, type Exemplar } from '../model/exemplar.js';
+import {
+  createExemplar, fitsExemplarLabels, type Exemplar,
+} from '../model/exemplar.js';
 import { normalizeLabels, type Label } from '../model/labels.js';
 import { createSample, type FloatSample } from '../model/sample.js';
 import type { OtlpConfig } from '../config/index.js';
@@ -79,21 +81,37 @@ export function pointLabels(
 }
 
 function exemplarLabels(exemplar: OtlpExemplar): readonly Label[] {
-  const labels = new Map<string, string>(exemplar.attributes.map((attribute) => [attribute.key, attributeValue(attribute.value)]));
-  if (exemplar.traceId) {labels.set('trace_id', exemplar.traceId);}
-  if (exemplar.spanId) {labels.set('span_id', exemplar.spanId);}
-  return normalizeLabels([...labels].map(([name, value]) => ({ name, value })));
+  const labels: Label[] = [];
+  const { traceId, spanId } = exemplar;
+  const hasTrace = traceId && traceId !== '00000000000000000000000000000000';
+  const hasSpan = spanId && spanId !== '0000000000000000';
+  if (hasTrace) {labels.push({ name: 'trace_id', value: traceId });}
+  if (hasSpan) {labels.push({ name: 'span_id', value: spanId });}
+  const contextSize = labels.length;
+  if (exemplar.attributes.length === 0) {return labels;}
+
+  for (const { key, value } of exemplar.attributes) {
+    if ((hasTrace && key === 'trace_id') || (hasSpan && key === 'span_id')) {
+      continue;
+    }
+    labels.push({ name: key, value: attributeValue(value) });
+  }
+  // Retain trace context when the entire filtered attribute set cannot fit.
+  if (!fitsExemplarLabels(labels)) {labels.length = contextSize;}
+  return labels;
 }
 
 export function appendExemplars(
   output: Exemplar[],
   pointExemplars: readonly OtlpExemplar[],
-  seriesLabels: readonly Label[],
+  seriesLabels: readonly Label[] | ((value: number) => readonly Label[]),
 ): void {
   for (const exemplar of pointExemplars) {
     if (exemplar.value === undefined || exemplar.timeUnixNano === 0n) {continue;}
     output.push(createExemplar({
-      seriesLabels,
+      seriesLabels: typeof seriesLabels === 'function'
+        ? seriesLabels(exemplar.value)
+        : seriesLabels,
       labels: exemplarLabels(exemplar),
       value: exemplar.value,
       timestamp: timestampMilliseconds(exemplar.timeUnixNano, 'OTLP Exemplar timeUnixNano'),

@@ -1,8 +1,8 @@
-# Prometheus TypeScript — Metrics, PromQL and Alertmanager
+# Prometheus TypeScript
 
-Scrape metrics, store time series and evaluate PromQL in Node.js. Run the
-monitoring server, send alerts to Alertmanager or embed the query engine in your
-application.
+Monitor a service from Node.js. Collect its metrics, query them with PromQL and
+send alerts to Alertmanager. You can run the full server or embed the query
+engine in your app.
 
 [![Build](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml/badge.svg)](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml)
 
@@ -18,8 +18,8 @@ npm install prometheus-ts
 
 ## Quick start
 
-Create `prometheus.yml`. This example scrapes the server's own metrics every 15
-seconds.
+Start by monitoring Prometheus itself. Save this as `prometheus.yml` to collect
+the server’s own metrics every 15 seconds.
 
 ```yaml
 global:
@@ -31,23 +31,24 @@ scrape_configs:
       - targets: ['127.0.0.1:9090']
 ```
 
-Check the configuration and start the server with the package commands.
+Check the file with `promtool`, then start Prometheus.
 
 ```sh
 npx promtool check config prometheus.yml
 npx prometheus --config.file=prometheus.yml --web.listen-address=127.0.0.1:9090
 ```
 
-Run `up{job="prometheus"}` on the [query page](http://127.0.0.1:9090/query).
-A result of `1` confirms the scrape. See
-[Targets](http://127.0.0.1:9090/targets) for scrape status.
+After the first scrape, try `up{job="prometheus"}` on the
+[query page](http://127.0.0.1:9090/query). A `1` means the scrape succeeded.
+[Targets](http://127.0.0.1:9090/targets) shows when it ran.
 
 ## Decide when to retry a PromQL query
 
-For a busy query engine, retry with backoff within the caller’s deadline. For a
-sample limit, shorten the range or increase the step. The
-[embedded API guide](docs/embedded.md) shows how to evaluate PromQL and choose
-retry behavior.
+If the engine is busy, wait a little longer between retries and stay within the
+caller’s deadline. If the query reaches the sample limit, shorten its time range
+or increase the step. The
+[embedded API guide](docs/embedded.md#decide-when-to-retry-a-promql-query)
+explains which strategy fits each case.
 
 ## Guides
 

@@ -72,6 +72,28 @@ parameters, form fields take precedence over URL values. Set `timeout` in
 seconds or as a duration, such as `2.5` or `2500ms`. Query responses include
 `warnings` and `infos` when evaluation produces annotations.
 
+### Link a histogram to a trace
+
+Start the server with `--web.enable-otlp-receiver` and
+`--enable-feature=exemplar-storage`. Send OTLP metrics to
+`/api/v1/otlp/v1/metrics` in JSON or Protobuf. For a classic histogram,
+each exemplar belongs to the first bucket whose upper bound includes the
+measurement. A larger value belongs to the `+Inf` bucket.
+
+```sh
+curl -G http://127.0.0.1:9090/api/v1/query_exemplars \
+  --data-urlencode 'query=search_duration_seconds_bucket{route="/similar"}'
+```
+
+Use `seriesLabels` to match the metric and bucket. Each exemplar has its
+own timestamp, value and labels. Send `labels.trace_id` to the trace
+viewer and use `labels.span_id` to select the operation.
+
+The translator prioritizes the trace and span IDs supplied by OpenTelemetry.
+It includes the filtered attributes when all label names and values together
+fit in 128 Unicode code points. Longer annotations keep the measurement
+and its trace context.
+
 ### Find related endpoints
 
 | Task | Endpoint |

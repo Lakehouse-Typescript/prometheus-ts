@@ -97,6 +97,7 @@ describe('promtool command dispatch', () => {
     const result = spawnSync(
       process.execPath,
       [
+        '--no-addons',
         '--import',
         'tsx',
         fileURLToPath(new URL('../src/promtool.ts', import.meta.url)),

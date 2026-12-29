@@ -199,6 +199,9 @@ const cliHelpLines: readonly string[] = [
       '  --version                                  Print version',
       '  -h, --help                                 Print help',
       '',
+      'Example:',
+      `  ${cliName} --config.file=prometheus.yml --storage.tsdb.path=./data`,
+      '',
     ];
 
 export function printCliHelp(): void {
