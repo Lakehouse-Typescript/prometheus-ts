@@ -25,8 +25,12 @@ addExemplars(exemplars: readonly Exemplar[]): boolean {
     let evicted = false;
     for (const exemplar of exemplars) {
       if (this.runtime.state.exemplars.length < this.runtime.state.maxExemplars) {
+        this.runtime.state.exemplarIndex.add(exemplar);
         this.runtime.state.exemplars.push(exemplar);
       } else {
+        this.runtime.state.exemplarIndex.add(
+          exemplar, this.runtime.state.exemplars[this.runtime.state.exemplarCursor],
+        );
         this.runtime.state.exemplars[this.runtime.state.exemplarCursor] = exemplar;
         this.runtime.state.exemplarCursor = (this.runtime.state.exemplarCursor + 1) % this.runtime.state.maxExemplars;
         evicted = true;

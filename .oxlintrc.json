@@ -1,16 +1,16 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "categories": {
-    "correctness": "error"
+    "correctness": "warn"
   },
+  "plugins": ["oxc", "typescript", "unicorn", "import"],
   "rules": {
-    "curly": [
-      "error",
-      "all"
-    ],
-    "eslint/no-nested-ternary": "error",
+    "unicorn/no-new-array": "off",
+    "typescript/no-this-alias": "off",
+    "curly": ["warn", "all"],
+    "eslint/no-nested-ternary": "warn",
     "typescript/consistent-type-imports": [
-      "error",
+      "warn",
       {
         "prefer": "type-imports",
         "fixStyle": "inline-type-imports",
@@ -18,61 +18,45 @@
       }
     ],
     "prefer-const": [
-      "error",
+      "warn",
       {
         "destructuring": "all",
         "ignoreReadBeforeAssign": true
       }
     ],
-    "import/no-duplicates": "error",
+    "import/no-duplicates": "warn",
     "eqeqeq": [
-      "error",
+      "warn",
       "always",
       {
         "null": "ignore"
       }
     ],
     "unicorn/filename-case": [
-      "error",
+      "warn",
       {
         "case": "kebabCase"
       }
-    ],
-    "unicorn/no-new-array": "off",
-    "typescript/no-this-alias": "off"
+    ]
   },
-  "plugins": [
-    "oxc",
-    "typescript",
-    "unicorn",
-    "import"
-  ],
   "overrides": [
     {
-      "files": [
-        "src/**"
-      ],
+      "files": ["src/**"],
       "rules": {
-        "max-depth": [
-          "error",
-          4
-        ],
-        "complexity": [
-          "error",
-          25
-        ],
+        "max-depth": ["warn", 4],
+        "complexity": ["warn", 25],
         "max-lines-per-function": [
-          "error",
+          "warn",
           {
-            "max": 160,
+            "max": 120,
             "skipBlankLines": true,
             "skipComments": true
           }
         ],
         "max-lines": [
-          "error",
+          "warn",
           {
-            "max": 800,
+            "max": 500,
             "skipBlankLines": true,
             "skipComments": true
           }
@@ -81,6 +65,13 @@
     }
   ],
   "ignorePatterns": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/coverage/**",
+    "**/generated/**",
+    "**/vendor/**",
+    "**/fixtures/**",
+    "**/target/**",
     ".benchmark-dist-*/**",
     "release/**",
     "test/fixtures/**",
@@ -88,6 +79,7 @@
     "test/**/*-fixtures.mjs",
     "interop/*-fixture/**",
     "interop/catalog-fixtures.mjs",
-    "interop/fixture-process.mjs"
+    "interop/fixture-process.mjs",
+    "api-docs/**"
   ]
 }

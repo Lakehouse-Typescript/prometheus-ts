@@ -4,7 +4,7 @@ import { compareLabelSets, labelsFingerprint, matchesLabels, type Label, type La
 import { type Exemplar } from '../../../model/exemplar.js';
 import { type Sample, type TimeSeries } from '../../../model/sample.js';
 import type { QueryExecutionContext, TimeRange } from '../../../storage/interfaces.js';
-import { sortCooperatively } from '../../../util/sort.js';
+import { sortByTimestamp, sortCooperatively } from '../../../util/sort.js';
 import { lowerBound } from '../options.js';
 import { BoundedSet } from '../bounded-set.js';
 import { checkAbortSignal } from '../early.js';
@@ -95,6 +95,13 @@ selectExemplars(matchers: readonly LabelMatcher[], range: TimeRange): readonly E
     this.runtime.storageState.validateRange(range);
     context?.checkTimeout();
     if (!matcherSets.length) {return [];}
+    // Sort each series name just once. Telemetry streams frequently interleave
+    // thousands of already ordered traces from the same handful of series.
+    type Group = { items: Exemplar[]; ordered: boolean };
+    // For a sparse ring, sorting directly avoids a separate array per trace.
+    const { state } = this.runtime;
+    const series = state.exemplarIndex.seriesCount * 2 <= state.exemplars.length
+      ? new Map<string, Group>() : undefined;
     const result: Exemplar[] = [];
     let processed = 0;
     const rotate = this.runtime.state.exemplars.length >= this.runtime.state.maxExemplars && this.runtime.state.exemplarCursor !== 0;
@@ -107,7 +114,20 @@ selectExemplars(matchers: readonly LabelMatcher[], range: TimeRange): readonly E
         && !this.runtime.storageState.isDeletedExemplar(exemplar)
         && matcherSets.some((set) => matchesLabels(exemplar.seriesLabels, set))
       ) {
-        result.push(exemplar);
+        if (!series) {
+          result.push(exemplar);
+        } else {
+          const key = labelsFingerprint(exemplar.seriesLabels);
+          const group = series.get(key);
+          if (group) {
+            if (group.items.at(-1)!.timestamp > exemplar.timestamp) {
+              group.ordered = false;
+            }
+            group.items.push(exemplar);
+          } else {
+            series.set(key, { items: [exemplar], ordered: true });
+          }
+        }
       }
       processed += 1;
       if (processed % 1_024 === 0) {context?.checkTimeout();}
@@ -116,9 +136,29 @@ selectExemplars(matchers: readonly LabelMatcher[], range: TimeRange): readonly E
         context?.checkTimeout();
       }
     }
-    await sortCooperatively(result, (left, right) =>
-      compareLabelSets(left.seriesLabels, right.seriesLabels)
-      || left.timestamp - right.timestamp, context?.checkTimeout);
+    if (!series) {
+      await sortCooperatively(result, (left, right) =>
+        compareLabelSets(left.seriesLabels, right.seriesLabels)
+        || left.timestamp - right.timestamp, context?.checkTimeout);
+      context?.checkTimeout(true);
+      return Object.freeze(result);
+    }
+    const groups = [...series.values()];
+    await sortCooperatively(groups, (left, right) =>
+      compareLabelSets(left.items[0]!.seriesLabels, right.items[0]!.seriesLabels),
+      context?.checkTimeout);
+    for (const group of groups) {
+      if (!group.ordered) {
+        await sortByTimestamp(group.items, context?.checkTimeout);
+      }
+      for (const item of group.items) {
+        result.push(item);
+        if (result.length % 4_096 === 0) {
+          await yieldToEventLoop();
+          context?.checkTimeout();
+        }
+      }
+    }
     context?.checkTimeout(true);
     return Object.freeze(result);
   }

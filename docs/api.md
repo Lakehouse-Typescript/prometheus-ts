@@ -89,6 +89,11 @@ Use `seriesLabels` to match the metric and bucket. Each exemplar has its
 own timestamp, value and labels. Send `labels.trace_id` to the trace
 viewer and use `labels.span_id` to select the operation.
 
+With exemplar storage enabled, `appendWithExemplars` returns the number of
+accepted exemplars. Retrying the latest exemplar for a series with the same
+timestamp, value and labels keeps one copy, including after a restart.
+Distinct trace IDs at the same millisecond each keep their own link.
+
 The translator prioritizes the trace and span IDs supplied by OpenTelemetry.
 It includes the filtered attributes when all label names and values together
 fit in 128 Unicode code points. Longer annotations keep the measurement

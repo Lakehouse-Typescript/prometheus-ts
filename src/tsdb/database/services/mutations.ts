@@ -36,10 +36,9 @@ async reconfigure(options: TimeSeriesDatabaseRuntimeOptions): Promise<void> {
         || retentionSizeBytes !== this.runtime.state.retentionSizeBytes;
       if (maxExemplars !== this.runtime.state.maxExemplars) {
         const orderedExemplars = this.runtime.headRead.exemplarValues();
-        this.runtime.state.exemplars = maxExemplars === 0
+        this.runtime.state.replaceExemplars(maxExemplars === 0
           ? []
-          : orderedExemplars.slice(-maxExemplars);
-        this.runtime.state.exemplarCursor = 0;
+          : orderedExemplars.slice(-maxExemplars));
         this.runtime.state.maxExemplars = maxExemplars;
         this.runtime.state.exemplarCheckpointNeeded = true;
       }
@@ -83,8 +82,7 @@ deleteSeries(options: DeleteSeriesOptions): Promise<void> {
           this.runtime.state.walSamples.length,
           (sample) => !this.runtime.storageState.isDeleted(sample),
         );
-        this.runtime.state.exemplars = this.runtime.headRead.exemplarValues().filter((exemplar) => !this.runtime.storageState.isDeletedExemplar(exemplar));
-        this.runtime.state.exemplarCursor = 0;
+        this.runtime.state.replaceExemplars(this.runtime.headRead.exemplarValues().filter((exemplar) => !this.runtime.storageState.isDeletedExemplar(exemplar)));
         this.runtime.state.walCheckpointNeeded = true;
         this.runtime.state.exemplarCheckpointNeeded = true;
         this.runtime.state.maintenanceNeeded = true;
@@ -100,8 +98,7 @@ deleteSeries(options: DeleteSeriesOptions): Promise<void> {
         (sample) => !this.runtime.storageState.isDeleted(sample),
       );
       const retainedExemplars = this.runtime.headRead.exemplarValues().filter((exemplar) => !this.runtime.storageState.isDeletedExemplar(exemplar));
-      this.runtime.state.exemplars = [...retainedExemplars];
-      this.runtime.state.exemplarCursor = 0;
+      this.runtime.state.replaceExemplars(retainedExemplars);
       this.runtime.state.exemplarCheckpointNeeded = true;
       await this.runtime.headState.rebuildFrom(this.runtime.state.blocks, retainedWalSamples, true);
       this.runtime.storageState.refreshLatestTimestamp();
@@ -288,8 +285,7 @@ async compactAgentWAL(lowestRemoteWriteTimestamp: number): Promise<boolean> {
         if (values?.size === 0) {this.runtime.state.labelIndex.delete(name);}
       }
     }
-    this.runtime.state.exemplars = this.runtime.headRead.exemplarValues().filter((exemplar) => !removed.has(agentBucketStart(exemplar.timestamp)));
-    this.runtime.state.exemplarCursor = 0;
+    this.runtime.state.replaceExemplars(this.runtime.headRead.exemplarValues().filter((exemplar) => !removed.has(agentBucketStart(exemplar.timestamp))));
     this.runtime.state.agentMinTimestamp = undefined;
     this.runtime.state.agentMaxTimestamp = undefined;
     for (const stats of this.runtime.state.agentBucketStats.values()) {

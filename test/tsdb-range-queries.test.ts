@@ -80,3 +80,54 @@ test('selects unique series labels across matcher sets with limits', async () =>
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('a grouped exemplar query preserves timestamp ties and filters overlapping selectors', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'prometheus-groups-'));
+  const db = await TimeSeriesDatabase.open({ directory, maxExemplars: 7 });
+  const labels = (region: string) => normalizeLabels([
+    { name: '__name__', value: 'fare' }, { name: 'region', value: region },
+  ]);
+  const exemplar = (region: string, timestamp: number, trace: string) =>
+    createExemplar({ seriesLabels: labels(region), timestamp, value: 1,
+      labels: [{ name: 'trace', value: trace }] });
+  const items = [
+    exemplar('Berlin', 0, 'drop'), exemplar('東京', 2, 'a'),
+    exemplar('Zürich', 2, 'b'), exemplar('東京', 1, 'c'),
+    exemplar('Zürich', 1, 'd'), exemplar('東京', 1, 'e'),
+    exemplar('Zürich', 2, 'f'), exemplar('Berlin', 4, 'g'),
+  ];
+  try {
+    await db.appendWithExemplars([], items);
+    const range = { start: 1, end: 2 };
+    const all = [{ name: '__name__', operator: '=', value: 'fare' }] as const;
+    const selectors = [all, [{ name: 'region', operator: '=', value: '東京' }]] as const;
+    const result = await db.selectExemplarsForMatchersAsync(selectors, range);
+    expect(result).toEqual(db.selectExemplars(all, range));
+    expect(result.map((item) => item.labels[0]?.value)).toEqual(['d', 'b', 'f', 'c', 'e', 'a']);
+  } finally {
+    await db.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a sparse ring switches to grouped reads after several updates per series', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'prometheus-sparse-'));
+  const db = await TimeSeriesDatabase.open({ directory, maxExemplars: 32 });
+  const items = (timestamp: number) => Array.from({ length: 16 }, (_, index) =>
+    createExemplar({
+      seriesLabels: [{ name: '__name__', value: 'fare' },
+        { name: 'instance', value: String(16 - index) }],
+      labels: [{ name: 'trace_id', value: String(index) }],
+      timestamp, value: index,
+    }));
+  const range = { start: 0, end: 10 };
+  try {
+    for (const time of [3, 1, 2]) {
+      await db.appendWithExemplars([], items(time));
+      expect(await db.selectExemplarsAsync([], range)).toEqual(db.selectExemplars([], range));
+    }
+  } finally {
+    await db.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

@@ -206,17 +206,17 @@ export class DatabaseAppendService {
     }
     const samples: Sample[] = [];
     const fingerprints: string[] = [];
-    const exemplars: Exemplar[] = [];
     const metadata: StoredMetricMetadata[] = [];
+    const { state } = this.runtime;
+    const exemplars = state.exemplarIndex.prepare(
+      state.exemplars, state.exemplarCursor, state.maxExemplars, prepared,
+    );
     for (const entry of prepared) {
       for (const sample of entry.accepted.samples) {
         samples.push(sample);
       }
       for (const key of entry.accepted.fingerprints) {
         fingerprints.push(key);
-      }
-      for (const exemplar of entry.exemplars) {
-        exemplars.push(exemplar);
       }
       for (const item of entry.metadata) {
         metadata.push(item);

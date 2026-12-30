@@ -1,4 +1,5 @@
 import type { Exemplar } from '../../model/exemplar.js';
+import { ExemplarIndex } from './exemplar-index.js';
 import type { StoredMetricMetadata } from '../../model/metadata.js';
 import type { WriteAheadLog } from '../wal.js';
 import { HeadSampleStore } from '../head-sample-store.js';
@@ -39,6 +40,14 @@ export class DatabaseState {
   agentMaxTimestamp: number | undefined;
 
   exemplars: Exemplar[] = [];
+
+  readonly exemplarIndex = new ExemplarIndex();
+
+  replaceExemplars(exemplars: Exemplar[]): void {
+    this.exemplars = exemplars;
+    this.exemplarCursor = 0;
+    this.exemplarIndex.replace(exemplars);
+  }
 
   metadata = new Map<string, Map<string, StoredMetricMetadata>>();
 
