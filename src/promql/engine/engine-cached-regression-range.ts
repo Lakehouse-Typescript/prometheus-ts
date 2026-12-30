@@ -17,9 +17,10 @@ type RollingRegressionMoments = {
   startIndex: number;
   endIndex: number;
   anchorTimestamp: number;
+  anchorValue: number;
   count: number;
   averageTime: number;
-  averageValue: number;
+  averageOffset: number;
   timeVariance: number;
   covariance: number;
   windowUpdates: number;
@@ -32,24 +33,34 @@ const rollingRegressionMomentsBySeries = new WeakMap<CachedRangeSelectorSeries, 
 function addRegressionMoment(
   state: RollingRegressionMoments, sample: FloatSample, index: number,
 ): boolean {
-  if (!Number.isFinite(sample.value)) {return false;}
+  // Center values so small increments survive rounding at large baselines.
+  // Use the two-pass regression for large swings, as in aligned regression.
+  const offset = sample.value - state.anchorValue;
+  if (!Number.isFinite(offset) || Math.abs(offset) > 2 ** 26) {return false;}
+  // A drop to a much smaller scale can erase the new values entirely.
+  const recovered = state.anchorValue + offset;
+  if (Math.abs(recovered - sample.value) > Math.abs(sample.value) * 1e-12) {
+    return false;
+  }
   const time = (sample.timestamp - state.anchorTimestamp) / 1_000;
   if (!Number.isFinite(time)) {return false;}
   const nextCount = state.count + 1;
   const timeDelta = time - state.averageTime;
-  const valueDelta = sample.value - state.averageValue;
+  const valueDelta = offset - state.averageOffset;
   const nextAverageTime = state.averageTime + timeDelta / nextCount;
-  const nextAverageValue = state.averageValue + valueDelta / nextCount;
+  const nextAverageOffset = state.averageOffset + valueDelta / nextCount;
   const nextTimeVariance = state.timeVariance + timeDelta * (time - nextAverageTime);
-  const nextCovariance = state.covariance + timeDelta * (sample.value - nextAverageValue);
-  if (![nextAverageTime, nextAverageValue, nextTimeVariance, nextCovariance].every(Number.isFinite)) {return false;}
+  const nextCovariance =
+    state.covariance + timeDelta * (offset - nextAverageOffset);
+  if (![nextAverageTime, nextAverageOffset, nextTimeVariance, nextCovariance]
+    .every(Number.isFinite)) {return false;}
   if (state.count === 0 || sample.value !== state.lastValue) {
     state.constantSinceIndex = index;
   }
   state.lastValue = sample.value;
   state.count = nextCount;
   state.averageTime = nextAverageTime;
-  state.averageValue = nextAverageValue;
+  state.averageOffset = nextAverageOffset;
   state.timeVariance = nextTimeVariance;
   state.covariance = nextCovariance;
   return true;
@@ -62,19 +73,23 @@ function removeRegressionMoment(state: RollingRegressionMoments, sample: FloatSa
   if (nextCount === 0) {
     state.count = 0;
     state.averageTime = 0;
-    state.averageValue = 0;
+    state.averageOffset = 0;
     state.timeVariance = 0;
     state.covariance = 0;
     return true;
   }
   const nextAverageTime = (state.count * state.averageTime - time) / nextCount;
-  const nextAverageValue = (state.count * state.averageValue - sample.value) / nextCount;
+  const offset = sample.value - state.anchorValue;
+  const nextAverageOffset =
+    (state.count * state.averageOffset - offset) / nextCount;
   const nextTimeVariance = state.timeVariance - (time - state.averageTime) * (time - nextAverageTime);
-  const nextCovariance = state.covariance - (time - state.averageTime) * (sample.value - nextAverageValue);
-  if (![nextAverageTime, nextAverageValue, nextTimeVariance, nextCovariance].every(Number.isFinite)) {return false;}
+  const nextCovariance = state.covariance
+    - (time - state.averageTime) * (offset - nextAverageOffset);
+  if (![nextAverageTime, nextAverageOffset, nextTimeVariance, nextCovariance]
+    .every(Number.isFinite)) {return false;}
   state.count = nextCount;
   state.averageTime = nextAverageTime;
-  state.averageValue = nextAverageValue;
+  state.averageOffset = nextAverageOffset;
   state.timeVariance = nextTimeVariance;
   state.covariance = nextCovariance;
   return true;
@@ -86,15 +101,16 @@ function createRollingRegressionMoments(
   endIndex: number,
   context: PromQLQueryContext,
 ): RollingRegressionMoments | undefined {
-  const anchor = series.samples[0];
-  if (!anchor) {return undefined;}
+  const anchor = series.samples[startIndex];
+  if (!anchor || isNativeHistogramSample(anchor)) {return undefined;}
   const state: RollingRegressionMoments = {
     startIndex,
     endIndex,
     anchorTimestamp: anchor.timestamp,
+    anchorValue: anchor.value,
     count: 0,
     averageTime: 0,
-    averageValue: 0,
+    averageOffset: 0,
     timeVariance: 0,
     covariance: 0,
     windowUpdates: 0,
@@ -157,8 +173,10 @@ function cachedRollingLinearRegression(
   }
   const slope = state.covariance / state.timeVariance;
   const averageTime = state.averageTime - (first.timestamp - state.anchorTimestamp) / 1_000;
-  if (!Number.isFinite(slope) || !Number.isFinite(averageTime) || !Number.isFinite(state.averageValue)) {return undefined;}
-  return { firstTimestamp: first.timestamp, averageTime, averageValue: state.averageValue, slope };
+  const averageValue = state.anchorValue + state.averageOffset;
+  if (!Number.isFinite(slope) || !Number.isFinite(averageTime)
+    || !Number.isFinite(averageValue)) {return undefined;}
+  return { firstTimestamp: first.timestamp, averageTime, averageValue, slope };
 }
 
 function linearRegressionForAlignedValues(
