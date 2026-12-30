@@ -203,3 +203,43 @@ test('handles duplicate, negative and reversed classic bucket bounds', async () 
     expect.objectContaining({ value: Number.NaN }),
   ] });
 });
+
+test.each([
+  [1.5, 1, false],
+  [-1.5, 1, false],
+  [3, 10, false],
+  [-3, 1, true],
+] as const)('checks adjacent bucket counts with delta %s', async (
+  delta, expected, forced,
+) => {
+  const query = 'histogram_quantile(1, latency_bucket)';
+  const samples = ['1', '10', '+Inf'].map((bound, index) => createSample({
+    labels: labels('latency_bucket', bound), timestamp: 0,
+    value: index === 0 ? 1e12 : 1e12 + delta,
+  }));
+  const messages = forced ? [
+    'PromQL info: input to histogram_quantile needed to be fixed for '
+      + 'monotonicity (see https://prometheus.io/docs/prometheus/latest/'
+      + 'querying/functions/#histogram_quantile) for metric name '
+      + `"latency_bucket" (1:${query.indexOf('latency_bucket') + 1})`,
+  ] : [];
+  const result = await checkBoth(query, samples, messages);
+  expect(result).toMatchObject({ samples: [{ value: expected }] });
+});
+
+test.each([
+  [499_999_999_999.5, 500_000_000_000.5, 10],
+  [0, 1e-320, NaN],
+  [1e308, 1.1e308, 10],
+] as const)('handles the precision boundary for buckets %s and %s', async (
+  first, next, expected,
+) => {
+  const samples = ['1', '10', '+Inf'].map((bound, index) => createSample({
+    labels: labels('latency_bucket', bound), timestamp: 0,
+    value: index === 0 ? first : next,
+  }));
+  const result = await checkBoth(
+    'histogram_quantile(1, latency_bucket)', samples, [],
+  );
+  expect(result).toMatchObject({ samples: [{ value: expected }] });
+});

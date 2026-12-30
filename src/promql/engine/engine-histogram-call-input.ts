@@ -76,15 +76,14 @@ function* prepareHistogramCallSteps(
 
   const position = argumentPosition(expression, inputIndex);
   const samples = asVector(args[inputIndex]!, name).samples;
-  const classic = new Set<string>();
-  const native = new Set<string>();
-  const entries: Array<{ sample: PromQLVectorSample; key: string }> = [];
+  const valid: PromQLVectorSample[] = [];
+  let hasClassic = false;
+  let hasNative = false;
   for (let index = 0; index < samples.length; index += 1) {
     const sample = samples[index]!;
     if (isNativeHistogramSample(sample)) {
-      const key = labelsFingerprint(sample.labels);
-      native.add(key);
-      entries.push({ sample, key });
+      hasNative = true;
+      valid.push(sample);
     } else {
       const bound = getLabel(sample.labels, 'le') ?? '';
       if (!bound || bound.trim() !== bound
@@ -94,18 +93,42 @@ function* prepareHistogramCallSteps(
           + `value of ${JSON.stringify(bound)}${metricSuffix(sample, delayed)} `
           + `(${position})`);
       } else {
-        const key = labelsFingerprint(
-          sample.labels.filter(({ name }) => name !== 'le'),
-        );
-        classic.add(key);
-        entries.push({ sample, key });
+        hasClassic = true;
+        valid.push(sample);
       }
     }
     if ((index + 1) % 1_024 === 0) {yield;}
   }
+  // Only mixed vectors need label fingerprints to detect conflicts.
+  const filtered = hasNative && hasClassic
+    ? yield* filterMixedHistograms(valid, context, delayed, position)
+    : valid;
+  const input = { kind: 'vector' as const, samples: filtered };
+  inputPositions.set(input, position);
+  args[inputIndex] = input;
+  return args;
+}
+
+function* filterMixedHistograms(
+  samples: readonly PromQLVectorSample[], context: PromQLQueryContext,
+  delayed: boolean, position: string,
+): Generator<void, PromQLVectorSample[]> {
+  const classic = new Set<string>();
+  const native = new Set<string>();
+  const keys: string[] = [];
+  for (const sample of samples) {
+    const isNative = isNativeHistogramSample(sample);
+    const key = labelsFingerprint(isNative
+      ? sample.labels
+      : sample.labels.filter(({ name }) => name !== 'le'));
+    (isNative ? native : classic).add(key);
+    keys.push(key);
+    if (keys.length % 1_024 === 0) {yield;}
+  }
   const filtered: PromQLVectorSample[] = [];
-  for (let index = 0; index < entries.length; index += 1) {
-    const { sample, key } = entries[index]!;
+  for (let index = 0; index < samples.length; index += 1) {
+    const sample = samples[index]!;
+    const key = keys[index]!;
     if (classic.has(key) && native.has(key)) {
       addQueryAnnotation(context, 'warning',
         'PromQL warning: vector contains a mix of classic and native histograms'
@@ -115,10 +138,7 @@ function* prepareHistogramCallSteps(
     }
     if ((index + 1) % 1_024 === 0) {yield;}
   }
-  const input = { kind: 'vector' as const, samples: filtered };
-  inputPositions.set(input, position);
-  args[inputIndex] = input;
-  return args;
+  return filtered;
 }
 
 export function prepareHistogramCall(

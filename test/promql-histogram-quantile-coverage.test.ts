@@ -196,6 +196,21 @@ describe('PromQL histogram quantile service coverage', () => {
     expect(firstBucket.samples[0]?.value).toBe(-1);
   });
 
+  test('checks timeouts when sorting incomplete histograms', async () => {
+    const samples = Array.from({ length: 1_024 }, (_, index) =>
+      bucket('incomplete_bucket', String(1_024 - index), index, [
+        { name: 'instance', value: String(index % 4) },
+      ]));
+    const checkTimeout = vi.fn();
+    const result = await subject.histogramQuantileCooperatively(
+      values(0.5, samples), 3_000, { ...context(), checkTimeout },
+    );
+    expect(result.samples.map((sample) => sample.value))
+      .toEqual([NaN, NaN, NaN, NaN]);
+    // Both input collection and sorting must allow the event loop to run.
+    expect(checkTimeout.mock.calls.length).toBeGreaterThanOrEqual(5);
+  });
+
   test('handles cooperative native histograms and large checkpoint batches', async () => {
     const histogram = {
       representation: 'integer' as const,

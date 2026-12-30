@@ -37,12 +37,93 @@ type ClassicHistogramBucketMetadata = Readonly<{
 }>;
 
 type HistogramBucket = { upperBound: number; count: number };
-type ClassicHistogramGroup = {
+export type ClassicHistogramGroup = {
   labels: readonly Label[];
   metricName?: string;
   buckets: HistogramBucket[];
 };
 type HistogramProgress = { processed: number };
+
+function needsCheckpoint(progress: HistogramProgress, work = 1): boolean {
+  progress.processed += work;
+  if (progress.processed < 1_024) {return false;}
+  progress.processed = 0;
+  return true;
+}
+
+function compareBucketBounds(a: HistogramBucket, b: HistogramBucket): number {
+  return a.upperBound - b.upperBound || 0;
+}
+
+// Match Prometheus almost.Equal, including subnormals and overflowing sums.
+function closeBucketCounts(a: number, b: number): boolean {
+  if (a === b) {return true;}
+  const minNormal = 2 ** -1022;
+  const sum = Math.abs(a) + Math.abs(b);
+  const difference = Math.abs(a - b);
+  if (a === 0 || b === 0 || sum < minNormal) {
+    return difference < 1e-12 * minNormal;
+  }
+  return difference / Math.min(sum, Number.MAX_VALUE) < 1e-12;
+}
+
+function* classicHistogramValueSteps(
+  quantile: number,
+  group: ClassicHistogramGroup,
+  context: PromQLQueryContext,
+  delayedNameRemoval: boolean,
+  position: string,
+  progress: HistogramProgress,
+): Generator<void, number> {
+  if (quantile < 0) {return -Infinity;}
+  if (quantile > 1) {return Infinity;}
+  const buckets = group.buckets;
+  if (Number.isNaN(quantile) || buckets.at(-1)?.upperBound !== Infinity) {
+    return Number.NaN;
+  }
+
+  // The group owns its bucket objects. Coalesce equal bounds in place.
+  let count = 1;
+  for (let index = 1; index < buckets.length; index += 1) {
+    const bucket = buckets[index]!;
+    const previous = buckets[count - 1]!;
+    if (previous.upperBound === bucket.upperBound) {
+      previous.count += bucket.count;
+    } else {
+      buckets[count++] = bucket;
+    }
+    if (needsCheckpoint(progress)) {yield;}
+  }
+  buckets.length = count;
+  if (count < 2) {return Number.NaN;}
+
+  let forced = false;
+  for (let index = 1; index < count; index += 1) {
+    const previous = buckets[index - 1]!.count;
+    const bucket = buckets[index]!;
+    if (closeBucketCounts(previous, bucket.count)) {
+      bucket.count = previous;
+    } else if (bucket.count < previous) {
+      bucket.count = previous;
+      forced = true;
+    }
+    if (needsCheckpoint(progress)) {yield;}
+  }
+  if (forced) {
+    annotateClassicHistogramInfo(context,
+      delayedNameRemoval ? group.metricName : undefined, position);
+  }
+  const total = buckets[count - 1]!.count;
+  if (!(total > 0)) {return Number.NaN;}
+  const rank = quantile * total;
+  for (let index = 0; index < count; index += 1) {
+    if (buckets[index]!.count >= rank) {
+      return interpolateHistogramQuantile(buckets, index, rank);
+    }
+    if (needsCheckpoint(progress)) {yield;}
+  }
+  return Number.NaN;
+}
 
 export function evaluateClassicHistogramGroups(
   quantile: number,
@@ -52,103 +133,22 @@ export function evaluateClassicHistogramGroups(
   delayedNameRemoval: boolean,
   position: string,
 ): FloatSample[] {
-  return Array.from(groups, (group) =>
-    evaluateClassicHistogramGroup(
-      quantile,
-      group,
-      timestamp,
-      context,
+  const progress = { processed: 0 };
+  return Array.from(groups, (group) => {
+    group.buckets.sort(compareBucketBounds);
+    const steps = classicHistogramValueSteps(
+      quantile, group, context, delayedNameRemoval, position, progress,
+    );
+    let step = steps.next();
+    while (!step.done) {
+      context.checkTimeout();
+      step = steps.next();
+    }
+    return withDropMetricNameMarker(
+      { labels: group.labels, timestamp, value: step.value },
       delayedNameRemoval,
-      position,
-    ),
-  );
-}
-
-function evaluateClassicHistogramGroup(
-  quantile: number,
-  group: ClassicHistogramGroup,
-  timestamp: number,
-  context: PromQLQueryContext,
-  delayedNameRemoval: boolean,
-  position: string,
-): FloatSample {
-  const sortedBuckets = [...group.buckets].sort(
-    (left, right) => left.upperBound - right.upperBound,
-  );
-  const buckets: HistogramBucket[] = [];
-  for (const bucket of sortedBuckets) {
-    const previous = buckets.at(-1);
-    if (previous?.upperBound === bucket.upperBound) {
-      previous.count += bucket.count;
-    } else {
-      buckets.push({ ...bucket });
-    }
-  }
-
-  let value = Number.NaN;
-  if (quantile < 0) {
-    value = -Infinity;
-  } else if (quantile > 1) {
-    value = Infinity;
-  } else if (
-    !Number.isNaN(quantile) &&
-    buckets.length >= 2 &&
-    buckets.at(-1)?.upperBound === Infinity
-  ) {
-    let previousCount = buckets[0]!.count;
-    let forcedMonotonicity = false;
-    for (let index = 1; index < buckets.length; index += 1) {
-      const current = buckets[index]!;
-      if (current.count === previousCount) {
-        continue;
-      }
-      const difference = Math.abs(previousCount - current.count);
-      const tolerance =
-        1e-12 * Math.max(Math.abs(previousCount), Math.abs(current.count));
-      if (difference <= tolerance) {
-        current.count = previousCount;
-        continue;
-      }
-      if (current.count < previousCount) {
-        current.count = previousCount;
-        forcedMonotonicity = true;
-        continue;
-      }
-      previousCount = current.count;
-    }
-    if (forcedMonotonicity) {
-      annotateClassicHistogramInfo(context,
-        delayedNameRemoval ? group.metricName : undefined, position);
-    }
-    const totalCount = buckets.at(-1)!.count;
-    if (totalCount > 0) {
-      const rank = quantile * totalCount;
-      const bucketIndex = buckets.findIndex((bucket) => bucket.count >= rank);
-      if (bucketIndex >= 0) {
-        const upper = buckets[bucketIndex]!;
-        const lower = buckets[bucketIndex - 1]!;
-        if (upper.upperBound === Infinity) {
-          value = lower.upperBound;
-        } else if (bucketIndex === 0) {
-          value =
-            upper.upperBound > 0
-              ? upper.upperBound * (rank / upper.count)
-              : upper.upperBound;
-        } else {
-          const countInBucket = upper.count - lower.count;
-          value =
-            lower.upperBound +
-            (upper.upperBound - lower.upperBound) *
-              ((rank - lower.count) / countInBucket);
-        }
-      }
-    }
-  }
-
-  return withDropMetricNameMarker(
-    { labels: group.labels, timestamp, value },
-    delayedNameRemoval,
-  );
+    );
+  });
 }
 
 const classicHistogramBucketMetadataCache = new WeakMap<
@@ -189,7 +189,11 @@ export async function collectCooperativeHistogramSamples(
         delayedNameRemoval,
       );
     }
-    await cooperativeHistogramCheckpoint(progress, context);
+    if (needsCheckpoint(progress)) {
+      context.checkTimeout();
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
   }
   return { groups, nativeResults, progress };
 }
@@ -226,7 +230,7 @@ async function appendNativeQuantileSample(
   );
 }
 
-function addClassicHistogramBucket(
+export function addClassicHistogramBucket(
   groups: Map<string, ClassicHistogramGroup>,
   sample: FloatSample,
   delayedNameRemoval: boolean,
@@ -238,160 +242,60 @@ function addClassicHistogramBucket(
   if (!metadata) {
     return;
   }
-  const group = groups.get(metadata.groupingKey) ?? {
-    labels: metadata.labels,
-    buckets: [],
-    ...(metadata.metricName === undefined
-      ? {}
-      : { metricName: metadata.metricName }),
-  };
+  let group = groups.get(metadata.groupingKey);
+  if (!group) {
+    group = {
+      labels: metadata.labels,
+      buckets: [],
+      ...(metadata.metricName === undefined
+        ? {}
+        : { metricName: metadata.metricName }),
+    };
+    groups.set(metadata.groupingKey, group);
+  }
   group.buckets.push({ upperBound: metadata.upperBound, count: sample.value });
-  groups.set(metadata.groupingKey, group);
 }
 
-export async function evaluateClassicHistogramGroupCooperatively(
+export async function evaluateClassicHistogramGroupsCooperatively(
   quantile: number,
-  group: ClassicHistogramGroup,
+  groups: Iterable<ClassicHistogramGroup>,
   timestamp: number,
   context: PromQLQueryContext,
   delayedNameRemoval: boolean,
   progress: HistogramProgress,
   position: string,
-): Promise<FloatSample> {
-  const sortedBuckets = [...group.buckets];
-  await sortCooperatively(
-    sortedBuckets,
-    (left, right) => {
-      const comparison = left.upperBound - right.upperBound;
-      return Number.isNaN(comparison) ? 0 : comparison;
-    },
-    context.checkTimeout,
-  );
-  const buckets = await mergeHistogramBucketsCooperatively(
-    sortedBuckets,
-    context,
-    progress,
-  );
-  const value = await classicHistogramQuantileValue(
-    quantile,
-    group,
-    buckets,
-    context,
-    progress,
-    delayedNameRemoval,
-    position,
-  );
-  return withDropMetricNameMarker(
-    { labels: group.labels, timestamp, value },
-    delayedNameRemoval,
-  );
-}
-
-async function mergeHistogramBucketsCooperatively(
-  sortedBuckets: readonly HistogramBucket[],
-  context: PromQLQueryContext,
-  progress: HistogramProgress,
-): Promise<HistogramBucket[]> {
-  const buckets: HistogramBucket[] = [];
-  for (const bucket of sortedBuckets) {
-    const previous = buckets.at(-1);
-    if (previous?.upperBound === bucket.upperBound) {
-      previous.count += bucket.count;
+): Promise<FloatSample[]> {
+  const results: FloatSample[] = [];
+  for (const group of groups) {
+    // Even incomplete groups can spend time sorting before returning NaN.
+    if (needsCheckpoint(progress, group.buckets.length)) {
+      context.checkTimeout();
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    if (group.buckets.length <= 1_024) {
+      group.buckets.sort(compareBucketBounds);
     } else {
-      buckets.push({ ...bucket });
+      await sortCooperatively(
+        group.buckets, compareBucketBounds, context.checkTimeout,
+      );
     }
-    await cooperativeHistogramCheckpoint(progress, context);
-  }
-  return buckets;
-}
-
-async function classicHistogramQuantileValue(
-  quantile: number,
-  group: ClassicHistogramGroup,
-  buckets: HistogramBucket[],
-  context: PromQLQueryContext,
-  progress: HistogramProgress,
-  delayedNameRemoval: boolean,
-  position: string,
-): Promise<number> {
-  if (quantile < 0) {
-    return -Infinity;
-  }
-  if (quantile > 1) {
-    return Infinity;
-  }
-  if (
-    Number.isNaN(quantile) ||
-    buckets.length < 2 ||
-    buckets.at(-1)?.upperBound !== Infinity
-  ) {
-    return Number.NaN;
-  }
-  const forcedMonotonicity = await enforceMonotonicBucketCounts(
-    buckets,
-    context,
-    progress,
-  );
-  if (forcedMonotonicity) {
-    annotateClassicHistogramInfo(context,
-      delayedNameRemoval ? group.metricName : undefined, position);
-  }
-  const totalCount = buckets.at(-1)!.count;
-  if (totalCount <= 0) {
-    return Number.NaN;
-  }
-  const rank = quantile * totalCount;
-  const bucketIndex = await findHistogramBucket(
-    buckets,
-    rank,
-    context,
-    progress,
-  );
-  return bucketIndex < 0
-    ? Number.NaN
-    : interpolateHistogramQuantile(buckets, bucketIndex, rank);
-}
-
-async function enforceMonotonicBucketCounts(
-  buckets: HistogramBucket[],
-  context: PromQLQueryContext,
-  progress: HistogramProgress,
-): Promise<boolean> {
-  let previousCount = buckets[0]!.count;
-  let forcedMonotonicity = false;
-  for (let index = 1; index < buckets.length; index += 1) {
-    const current = buckets[index]!;
-    if (current.count !== previousCount) {
-      const difference = Math.abs(previousCount - current.count);
-      const tolerance =
-        1e-12 * Math.max(Math.abs(previousCount), Math.abs(current.count));
-      if (difference <= tolerance) {
-        current.count = previousCount;
-      } else if (current.count < previousCount) {
-        current.count = previousCount;
-        forcedMonotonicity = true;
-      } else {
-        previousCount = current.count;
-      }
+    const steps = classicHistogramValueSteps(
+      quantile, group, context, delayedNameRemoval, position, progress,
+    );
+    let step = steps.next();
+    while (!step.done) {
+      context.checkTimeout();
+      await yieldToEventLoop();
+      context.checkTimeout();
+      step = steps.next();
     }
-    await cooperativeHistogramCheckpoint(progress, context);
+    results.push(withDropMetricNameMarker(
+      { labels: group.labels, timestamp, value: step.value },
+      delayedNameRemoval,
+    ));
   }
-  return forcedMonotonicity;
-}
-
-async function findHistogramBucket(
-  buckets: readonly HistogramBucket[],
-  rank: number,
-  context: PromQLQueryContext,
-  progress: HistogramProgress,
-): Promise<number> {
-  for (let index = 0; index < buckets.length; index += 1) {
-    if (buckets[index]!.count >= rank) {
-      return index;
-    }
-    await cooperativeHistogramCheckpoint(progress, context);
-  }
-  return -1;
+  return results;
 }
 
 function interpolateHistogramQuantile(
@@ -417,31 +321,16 @@ function interpolateHistogramQuantile(
   );
 }
 
-export async function cooperativeHistogramCheckpoint(
-  progress: HistogramProgress,
-  context: PromQLQueryContext,
-): Promise<void> {
-  progress.processed += 1;
-  if (progress.processed % 1_024 === 0) {
-    context.checkTimeout();
-    await yieldToEventLoop();
-    context.checkTimeout();
-  }
-}
-
-export function classicHistogramBucketMetadata(
+function classicHistogramBucketMetadata(
   sourceLabels: readonly Label[],
   delayedNameRemoval: boolean,
 ): ClassicHistogramBucketMetadata | undefined {
-  const cacheable =
-    Object.isFrozen(sourceLabels) && sourceLabels.every(Object.isFrozen);
   const cacheKey = Number(delayedNameRemoval);
-  const cached = cacheable
-    ? classicHistogramBucketMetadataCache.get(sourceLabels)
-    : undefined;
-  if (cached?.has(cacheKey)) {
-    return cached.get(cacheKey) ?? undefined;
-  }
+  const cached = classicHistogramBucketMetadataCache.get(sourceLabels);
+  const metadataForMode = cached?.get(cacheKey);
+  if (metadataForMode !== undefined) {return metadataForMode ?? undefined;}
+  const cacheable = cached !== undefined ||
+    (Object.isFrozen(sourceLabels) && sourceLabels.every(Object.isFrozen));
 
   const boundText = getLabel(sourceLabels, 'le');
   const upperBound =

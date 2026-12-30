@@ -39,11 +39,11 @@ import {
 import { extrapolationFactor } from './engine-histogram-interpolation.js';
 import { vectorSampleWithLabels } from './engine-function-helpers.js';
 import {
-  classicHistogramBucketMetadata,
+  addClassicHistogramBucket,
+  type ClassicHistogramGroup,
   collectCooperativeHistogramSamples,
-  cooperativeHistogramCheckpoint,
   evaluateClassicHistogramGroups,
-  evaluateClassicHistogramGroupCooperatively,
+  evaluateClassicHistogramGroupsCooperatively,
 } from './engine-classic-histogram-quantile.js';
 
 const immutableTransformLabels = new WeakSet<readonly Label[]>();
@@ -152,14 +152,7 @@ export class PromQLHistogramQuantileService {
   ): FloatPromQLVector {
     const quantile = asScalar(args[0]!, 'histogram_quantile');
     const input = asVector(args[1]!, 'histogram_quantile');
-    const groups = new Map<
-      string,
-      {
-        labels: readonly Label[];
-        metricName?: string;
-        buckets: { upperBound: number; count: number }[];
-      }
-    >();
+    const groups = new Map<string, ClassicHistogramGroup>();
     const nativeResults: FloatSample[] = [];
     for (const sample of input.samples) {
       if (isNativeHistogramSample(sample)) {
@@ -185,24 +178,7 @@ export class PromQLHistogramQuantileService {
         );
         continue;
       }
-      const metadata = classicHistogramBucketMetadata(
-        sample.labels,
-        delayedNameRemoval,
-      );
-      if (metadata) {
-        const group = groups.get(metadata.groupingKey) ?? {
-          labels: metadata.labels,
-          buckets: [],
-          ...(metadata.metricName === undefined
-            ? {}
-            : { metricName: metadata.metricName }),
-        };
-        group.buckets.push({
-          upperBound: metadata.upperBound,
-          count: sample.value,
-        });
-        groups.set(metadata.groupingKey, group);
-      }
+      addClassicHistogramBucket(groups, sample, delayedNameRemoval);
     }
 
     const classicResults = evaluateClassicHistogramGroups(
@@ -236,21 +212,10 @@ export class PromQLHistogramQuantileService {
         delayedNameRemoval,
         histogramInputPosition(input),
       );
-    const classicResults: FloatSample[] = [];
-    for (const group of groups.values()) {
-      classicResults.push(
-        await evaluateClassicHistogramGroupCooperatively(
-          quantile,
-          group,
-          timestamp,
-          context,
-          delayedNameRemoval,
-          progress,
-          histogramInputPosition(input),
-        ),
-      );
-      await cooperativeHistogramCheckpoint(progress, context);
-    }
+    const classicResults = await evaluateClassicHistogramGroupsCooperatively(
+      quantile, groups.values(), timestamp, context, delayedNameRemoval,
+      progress, histogramInputPosition(input),
+    );
     context.checkTimeout(true);
     return {
       kind: 'vector',
