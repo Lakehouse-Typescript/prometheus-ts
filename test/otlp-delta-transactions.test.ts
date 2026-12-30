@@ -123,3 +123,50 @@ test.each(['histogram', 'exponentialHistogram'] as const)(
       .toMatchObject([{ count: 2n, startTimeUnixNano: 10n }]);
   },
 );
+
+test('merges sparse scale-20 deltas at native storage resolution', () => {
+  const processor = new OtlpDeltaToCumulativeProcessor();
+  function interval(t: bigint, scale: number, offset: number) {
+    return metricRequest({
+      name: 'temperature', description: '', unit: '',
+      data: {
+        kind: 'exponentialHistogram', aggregationTemporality: 1, dataPoints: [{
+          startTimeUnixNano: t, timeUnixNano: t + 1n,
+          attributes: [], flags: 0, exemplars: [],
+          count: 6n, sum: 0, zeroCount: 0n, zeroThreshold: 0, scale,
+          positive: { offset, bucketCounts: [1n, 2n] },
+          negative: { offset: -offset - 2, bucketCounts: [2n, 1n] },
+        }],
+      },
+    });
+  }
+  function data(result: OtlpRequest) {
+    const metric = result.resourceMetrics[0]!.scopeMetrics[0]!.metrics[0]!;
+    if (metric.data.kind !== 'exponentialHistogram') {
+      throw new Error('Expected an exponential histogram');
+    }
+    return metric.data.dataPoints;
+  }
+
+  const first = processor.stage(interval(10n, 20, 0));
+  expect(data(first.request)).toMatchObject([{
+    scale: 8, count: 6n,
+    positive: { offset: 0, bucketCounts: [3n] },
+    negative: { offset: -1, bucketCounts: [3n] },
+  }]);
+  first.commit();
+  const second = processor.stage(interval(11n, 20, 1 << 20));
+  const spread = [3n, ...Array(255).fill(0n), 3n];
+  expect(data(second.request)).toMatchObject([{
+    scale: 8, count: 12n, startTimeUnixNano: 10n,
+    positive: { offset: 0, bucketCounts: spread },
+    negative: { offset: -257, bucketCounts: spread },
+  }]);
+  second.commit();
+  expect(data(processor.transform(interval(11n, 20, 1 << 20)))).toEqual([]);
+  expect(data(processor.transform(interval(12n, 0, 0)))).toMatchObject([{
+    scale: 0, count: 18n, startTimeUnixNano: 10n,
+    positive: { offset: 0, bucketCounts: [4n, 5n] },
+    negative: { offset: -2, bucketCounts: [5n, 4n] },
+  }]);
+});

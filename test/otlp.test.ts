@@ -2699,8 +2699,14 @@ describe('OTLP delta to cumulative conversion', () => {
     expect(
       afterEmptyResult.resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.data,
     ).toMatchObject({
-      dataPoints: [{ count: 2n, bucketCounts: [1n] }],
+      dataPoints: [{ count: 2n, bucketCounts: [2n] }],
     });
+    for (const convertHistogramsToNHCB of [true, false]) {
+      const translated = translateOtlpMetrics(afterEmptyResult, {
+        ...config, convertHistogramsToNHCB,
+      });
+      expect(translated.rejectedDataPoints).toBe(0);
+    }
 
     const accessedBounds = [1, 2];
     let firstBoundReads = 0;
@@ -2967,6 +2973,7 @@ describe('OTLP delta to cumulative conversion', () => {
       size: 1,
       keys: () => [][Symbol.iterator](),
       get: (index: number) => (index === 0 ? 1n : undefined),
+      [Symbol.iterator]: () => [[0, 1n]][Symbol.iterator](),
     } as unknown as ReadonlyMap<number, bigint>;
     recoveryStates.set(recoveryKey, {
       ...recoveryState,
@@ -3001,7 +3008,7 @@ describe('OTLP delta to cumulative conversion', () => {
     let denseCalls = 0;
     arrayConstructor.from = (...args) => {
       denseCalls += 1;
-      if (denseCalls === 2) {
+      if (denseCalls === 1) {
         throw 'malformed bucket array';
       }
       return originalFrom(...args);

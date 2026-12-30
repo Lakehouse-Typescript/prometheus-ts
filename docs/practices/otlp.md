@@ -99,8 +99,17 @@ prometheus --config.file=prometheus.yml \
 
 The converter keeps bounded state for delta sums, explicit histograms, and
 exponential histograms. It tracks contiguous intervals per resource, scope,
-metric, and data point attributes. Set `convert_histograms_to_nhcb: true` to
-store classic histograms as native histograms with custom bucket boundaries.
+metric, and data point attributes. Exponential histogram deltas merge at the
+finest shared scale supported by Prometheus storage (up to scale 8). This
+preserves bucket populations when consecutive intervals cover distant values.
+For an explicit histogram with no finite bounds, a count-only interval
+contributes its full count to the next interval's single `+Inf` bucket.
+
+Set `convert_histograms_to_nhcb: true` to store explicit histograms as native
+histograms with custom boundaries. Query the metric directly for heatmap
+cells. For an `order.duration` histogram in seconds, use
+`histogram_count(order_duration_seconds)` for the observation count and
+`histogram_sum(order_duration_seconds)` for total time.
 
 The receiver accepts requests up to 8 MiB by default, including after gzip
 decompression. Set `--web.otlp.max-request-bytes` to choose another byte

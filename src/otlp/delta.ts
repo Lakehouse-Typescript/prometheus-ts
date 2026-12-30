@@ -5,6 +5,7 @@ import type {
   OtlpNumberPoint,
   OtlpRequest,
 } from './types.js';
+import { MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA } from '../model/histogram.js';
 import { OtlpRequestError } from './errors.js';
 import { createHash } from 'node:crypto';
 
@@ -79,27 +80,31 @@ function labelsKey(attributes: OtlpNumberPoint['attributes']): string {
   );
 }
 
-function bucketMap(
-  input: Readonly<{ offset: number; bucketCounts: readonly bigint[] }>,
+function mergeBuckets(
+  previous: ReadonlyMap<number, bigint> | undefined,
+  previousScale: number,
+  input: OtlpExponentialHistogramPoint['positive'],
   sourceScale: number,
   targetScale: number,
 ): Map<number, bigint> {
-  const downscaleShift = sourceScale - targetScale;
-  const result = new Map<number, bigint>();
+  const merged = new Map<number, bigint>();
+  function add(index: number, count: bigint, shift: number): void {
+    if (count === 0n) {return;}
+    const bucket = shift >= 53
+      ? (index < 0 ? -1 : 0)
+      : Math.floor(index / 2 ** shift);
+    merged.set(bucket, (merged.get(bucket) ?? 0n) + count);
+  }
+  // Rebin only populated buckets. A sparse pair can span a million slots.
+  if (previous) {
+    for (const [index, count] of previous) {
+      add(index, count, previousScale - targetScale);
+    }
+  }
   input.bucketCounts.forEach((count, index) => {
-    if (count === 0n) {
-      return;
-    }
-    const originalIndex = input.offset + index;
-    let bucket: number;
-    if (downscaleShift >= 53) {
-      bucket = originalIndex < 0 ? -1 : 0;
-    } else {
-      bucket = Math.floor(originalIndex / 2 ** downscaleShift);
-    }
-    result.set(bucket, (result.get(bucket) ?? 0n) + count);
+    add(input.offset + index, count, sourceScale - targetScale);
   });
-  return result;
+  return merged;
 }
 
 function denseBuckets(
@@ -121,17 +126,6 @@ function denseBuckets(
     (_, index) => buckets.get(offset + index) ?? 0n,
   );
   return Object.freeze({ offset, bucketCounts: Object.freeze(bucketCounts) });
-}
-
-function mergeCounts(
-  left: ReadonlyMap<number, bigint>,
-  right: ReadonlyMap<number, bigint>,
-): Map<number, bigint> {
-  const merged = new Map(left);
-  for (const [index, count] of right) {
-    merged.set(index, (merged.get(index) ?? 0n) + count);
-  }
-  return merged;
 }
 
 function isContiguous(
@@ -515,11 +509,12 @@ export class OtlpDeltaToCumulativeProcessor {
             : (contiguous ? previous.sum! : 0) + point.sum,
           bounds: point.explicitBounds,
           bucketCounts: Object.freeze(
-            point.bucketCounts.map(
-              (count, index) =>
-                count +
-                (contiguous ? (previous.bucketCounts[index] ?? 0n) : 0n),
-            ),
+            point.bucketCounts.map((count, index) => {
+              if (!contiguous) {return count;}
+              // With no bounds, a count-only interval belongs entirely
+              // to the sole +Inf bucket of the following interval.
+              return count + (previous.bucketCounts[index] ?? previous.count);
+            }),
           ),
         });
         if (
@@ -622,17 +617,19 @@ export class OtlpDeltaToCumulativeProcessor {
       previous.kind === 'exponentialHistogram' &&
       previous.zeroThreshold === point.zeroThreshold;
     const previousScale = contiguous ? previous.scale : point.scale;
-    const targetScale = Math.min(previousScale, point.scale);
-    const previousPositive = contiguous
-      ? bucketMap(denseBuckets(previous.positive), previous.scale, targetScale)
-      : new Map<number, bigint>();
-    const previousNegative = contiguous
-      ? bucketMap(denseBuckets(previous.negative), previous.scale, targetScale)
-      : new Map<number, bigint>();
-    const currentPositive = bucketMap(point.positive, point.scale, targetScale);
-    const currentNegative = bucketMap(point.negative, point.scale, targetScale);
-    const positive = mergeCounts(previousPositive, currentPositive);
-    const negative = mergeCounts(previousNegative, currentNegative);
+    // Normalize before spanning consecutive intervals. Two nearby values
+    // at OTLP scale 20 can be millions of source buckets apart.
+    const targetScale = Math.min(
+      previousScale, point.scale, MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA,
+    );
+    const positive = mergeBuckets(
+      contiguous ? previous.positive : undefined, previousScale,
+      point.positive, point.scale, targetScale,
+    );
+    const negative = mergeBuckets(
+      contiguous ? previous.negative : undefined, previousScale,
+      point.negative, point.scale, targetScale,
+    );
     const state: DeltaState = Object.freeze({
       kind: 'exponentialHistogram',
       startTime: contiguous ? previous.startTime : point.startTimeUnixNano,

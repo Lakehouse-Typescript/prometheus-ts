@@ -1,5 +1,6 @@
 import {
   CUSTOM_BUCKET_SCHEMA,
+  MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA,
   createNativeHistogramSample,
   type HistogramSpan,
   type NativeHistogramSample,
@@ -108,7 +109,7 @@ export function nativeHistogramSample(
   const bucketTotal = [point.zeroCount, ...point.positive.bucketCounts, ...point.negative.bucketCounts]
     .reduce((total, count) => total + count, 0n);
   if (bucketTotal !== point.count) {throw new RangeError(`${context} bucket counts must equal count`);}
-  const schema = Math.min(point.scale, 8);
+  const schema = Math.min(point.scale, MAX_STORAGE_NATIVE_HISTOGRAM_SCHEMA);
   const positive = normalizeExponentialBuckets(point.positive, point.scale, schema);
   const negative = normalizeExponentialBuckets(point.negative, point.scale, schema);
   const positiveStructure = bucketSpans([...positive.keys()]);
