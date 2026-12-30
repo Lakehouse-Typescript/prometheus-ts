@@ -1,7 +1,7 @@
 import type { PromQLRangeEvaluationContext } from './engine-runtime.js';
 import type { Expression } from '../ast.js';
 import { labelsFingerprint, type Label } from '../../model/index.js';
-import type { Sample } from '../../model/sample.js';
+import type { FloatSample, Sample } from '../../model/sample.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   annotateInvalidQuantile,
@@ -13,14 +13,18 @@ import { removeMetricName } from './engine-label-matching.js';
 import {
   quantileCooperatively,
   quantileFromSortedValues,
-  quantileSelectInPlace,
+  compareQuantileValues,
 } from './engine-statistics.js';
 import {
+  type RangeOutputTarget,
   type RangeSeriesMap,
   insertQuantileSample,
   removeQuantileSample,
   getOrCreateRangeOutputTarget,
 } from './engine-range-storage-common.js';
+import {
+  advanceCachedSimpleRangeSeries,
+} from './engine-cached-range-series.js';
 
 type DirectQuantileRangePlan = Readonly<{
   cached: CachedRangeSelector;
@@ -30,16 +34,8 @@ type DirectQuantileRangePlan = Readonly<{
   quantile: number;
 }>;
 
-type RollingQuantileState = {
-  sortedValues: number[][];
-  sortedSampleIndexes: number[][];
-  previousStartIndexes: number[];
-  previousEndIndexes: number[];
-  rollingQuantiles: Uint8Array;
-  values: number[];
-  processedSamples: number;
-  checkpoints: number;
-};
+// Covers an hour of 15s scrapes while bounding the cost of array shifts.
+const maxRollingSamples = 256;
 
 function buildDirectQuantileRangePlan(
   runtime: PromQLRangeEvaluationContext,
@@ -95,17 +91,55 @@ function buildDirectQuantileRangePlan(
   };
 }
 
-function createRollingQuantileState(seriesCount: number): RollingQuantileState {
-  return {
-    sortedValues: Array.from({ length: seriesCount }, () => []),
-    sortedSampleIndexes: Array.from({ length: seriesCount }, () => []),
-    previousStartIndexes: new Array<number>(seriesCount).fill(0),
-    previousEndIndexes: new Array<number>(seriesCount).fill(0),
-    rollingQuantiles: new Uint8Array(seriesCount).fill(1),
-    values: [],
-    processedSamples: 0,
-    checkpoints: 0,
-  };
+function advanceQuantileWindow(
+  item: CachedRangeSelectorSeries,
+  sorted: number[],
+  rangeStart: number,
+  rangeEnd: number,
+): number {
+  const previousStart = item.startIndex;
+  const previousEnd = item.endIndex;
+  const count = advanceCachedSimpleRangeSeries(item, rangeStart, rangeEnd);
+  if (count === 0 || count > maxRollingSamples) {
+    sorted.length = 0;
+    return count;
+  }
+
+  const samples = item.samples as readonly FloatSample[];
+  // Rebuild after a gap or a large window. Never insert skipped samples.
+  if (sorted.length === 0 || item.startIndex >= previousEnd) {
+    sorted.length = 0;
+    for (let index = item.startIndex; index < item.endIndex; index += 1) {
+      sorted.push(samples[index]!.value);
+    }
+    sorted.sort(compareQuantileValues);
+  } else {
+    for (let index = previousStart; index < item.startIndex; index += 1) {
+      removeQuantileSample(sorted, samples[index]!.value);
+    }
+    for (let index = previousEnd; index < item.endIndex; index += 1) {
+      insertQuantileSample(sorted, samples[index]!.value);
+    }
+  }
+  return count;
+}
+
+async function largeWindowQuantile(
+  quantile: number,
+  item: CachedRangeSelectorSeries,
+  values: number[],
+  context: PromQLQueryContext,
+): Promise<number> {
+  const samples = item.samples as readonly FloatSample[];
+  values.length = item.endIndex - item.startIndex;
+  for (let index = 0; index < values.length; index += 1) {
+    if (index > 0 && index % 8_192 === 0) {
+      await yieldToEventLoop();
+      context.checkTimeout();
+    }
+    values[index] = samples[item.startIndex + index]!.value;
+  }
+  return quantileCooperatively(quantile, values, context);
 }
 
 async function appendDirectQuantileRangePlan(
@@ -118,238 +152,58 @@ async function appendDirectQuantileRangePlan(
   series: RangeSeriesMap,
   reserveRangeResultSample: (sample: Sample) => void,
 ): Promise<void> {
-  const outputTargets = new Array<
-    | { labels: readonly Label[]; samples: Sample[]; lastTimestamp: number }
-    | undefined
-  >(plan.cached.series.length);
-  const state = createRollingQuantileState(plan.cached.series.length);
+  const items = plan.cached.series;
+  const outputTargets = new Array<RangeOutputTarget | undefined>(items.length);
+  const windows = items.map((): number[] => []);
+  const scratch: number[] = [];
+  let processed = 0;
   for (
     let stepIndex = 0, timestamp = start;
     timestamp <= end;
     stepIndex += 1, timestamp += step
   ) {
-    if (stepIndex > 0 && stepIndex % 32 === 0) {
-      await yieldToEventLoop();
-      context.checkTimeout();
-    }
+    if (stepIndex > 0 && stepIndex % 32 === 0) {await yieldToEventLoop();}
     context.checkTimeout();
+    const { rangeStart, rangeEnd } = plan.boundsByStep[stepIndex]!;
     let selectedCount = 0;
-    for (
-      let seriesIndex = 0;
-      seriesIndex < plan.cached.series.length;
-      seriesIndex += 1
-    ) {
-      selectedCount += await advanceQuantileWindow(
-        plan,
-        state,
-        seriesIndex,
-        plan.boundsByStep[stepIndex]!,
-        context,
+    let outputCount = 0;
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!;
+      const previousStart = item.startIndex;
+      const previousEnd = item.endIndex;
+      const count = advanceQuantileWindow(
+        item, windows[index]!, rangeStart, rangeEnd,
       );
+      selectedCount += count;
+      if (count > 0) {outputCount += 1;}
+      processed += 1 + (item.startIndex - previousStart)
+        + (item.endIndex - previousEnd);
+      if (processed >= 16_384) {
+        processed = 0;
+        await yieldToEventLoop();
+        context.checkTimeout();
+      }
     }
     runtime.subqueries.consumeSamples(context, selectedCount);
-    if (selectedCount > 0) {
-      annotateInvalidQuantile(context, plan.quantile);
+    if (selectedCount > 0) {annotateInvalidQuantile(context, plan.quantile);}
+    runtime.subqueries.consumeSamples(context, outputCount);
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!;
+      if (item.startIndex === item.endIndex) {continue;}
+      context.checkTimeout();
+      const sorted = windows[index]!;
+      const value = sorted.length > 0
+        ? quantileFromSortedValues(plan.quantile, sorted)
+        : await largeWindowQuantile(plan.quantile, item, scratch, context);
+      const target = getOrCreateRangeOutputTarget(
+        series, outputTargets, index, plan.outputKeys[index]!,
+        plan.outputLabels[index]!, timestamp,
+      );
+      const output = { labels: target.labels, timestamp, value };
+      target.samples.push(output);
+      target.lastTimestamp = timestamp;
+      reserveRangeResultSample(output);
     }
-    const outputs = await collectQuantileStepOutputs(plan, state, context);
-    runtime.subqueries.consumeSamples(context, outputs.seriesIndexes.length);
-    appendQuantileStepOutputs(
-      plan,
-      series,
-      outputTargets,
-      timestamp,
-      outputs,
-      reserveRangeResultSample,
-    );
-  }
-}
-
-async function advanceQuantileWindow(
-  plan: DirectQuantileRangePlan,
-  state: RollingQuantileState,
-  seriesIndex: number,
-  bounds: { rangeStart: number; rangeEnd: number },
-  context: PromQLQueryContext,
-): Promise<number> {
-  const item = plan.cached.series[seriesIndex]!;
-  while (
-    item.endIndex < item.samples.length &&
-    item.samples[item.endIndex]!.timestamp <= bounds.rangeEnd
-  ) {
-    item.endIndex += 1;
-  }
-  while (
-    item.startIndex < item.endIndex &&
-    item.samples[item.startIndex]!.timestamp <= bounds.rangeStart
-  ) {
-    item.startIndex += 1;
-  }
-  const sampleCount = item.endIndex - item.startIndex;
-  if (state.rollingQuantiles[seriesIndex] === 0) {return sampleCount;}
-  if (sampleCount > 64) {
-    state.rollingQuantiles[seriesIndex] = 0;
-    state.sortedValues[seriesIndex]!.length = 0;
-    state.sortedSampleIndexes[seriesIndex]!.length = 0;
-    return sampleCount;
-  }
-  const sortedValues = state.sortedValues[seriesIndex]!;
-  const sortedIndexes = state.sortedSampleIndexes[seriesIndex]!;
-  await updateQuantileEntries(
-    item,
-    state.previousEndIndexes[seriesIndex]!,
-    item.endIndex,
-    true,
-    sortedValues,
-    sortedIndexes,
-    state,
-    context,
-  );
-  await updateQuantileEntries(
-    item,
-    state.previousStartIndexes[seriesIndex]!,
-    item.startIndex,
-    false,
-    sortedValues,
-    sortedIndexes,
-    state,
-    context,
-  );
-  state.previousStartIndexes[seriesIndex] = item.startIndex;
-  state.previousEndIndexes[seriesIndex] = item.endIndex;
-  return sampleCount;
-}
-
-async function updateQuantileEntries(
-  item: CachedRangeSelectorSeries,
-  startIndex: number,
-  endIndex: number,
-  insert: boolean,
-  values: number[],
-  sampleIndexes: number[],
-  state: RollingQuantileState,
-  context: PromQLQueryContext,
-): Promise<void> {
-  for (let index = startIndex; index < endIndex; index += 1) {
-    const sample = item.samples[index] as Extract<Sample, { value: number }>;
-    if (insert) {
-      insertQuantileSample(values, sampleIndexes, sample.value, index);
-    } else {
-      removeQuantileSample(values, sampleIndexes, sample.value, index);
-    }
-    const yielding = noteQuantileWork(state, context);
-    if (yielding) {await yielding;}
-  }
-}
-
-function noteQuantileWork(
-  state: RollingQuantileState,
-  context: PromQLQueryContext,
-): Promise<void> | undefined {
-  state.processedSamples += 1;
-  if (state.processedSamples % 1_024 !== 0) {
-    return undefined;
-  }
-  context.checkTimeout();
-  state.checkpoints += 1;
-  if (state.checkpoints % 64 !== 0) {
-    return undefined;
-  }
-  return yieldToEventLoop().then(() => context.checkTimeout());
-}
-
-async function collectQuantileStepOutputs(
-  plan: DirectQuantileRangePlan,
-  state: RollingQuantileState,
-  context: PromQLQueryContext,
-): Promise<Readonly<{ seriesIndexes: number[]; values: number[] }>> {
-  const seriesIndexes: number[] = [];
-  const values: number[] = [];
-  for (
-    let seriesIndex = 0;
-    seriesIndex < plan.cached.series.length;
-    seriesIndex += 1
-  ) {
-    const item = plan.cached.series[seriesIndex]!;
-    const sampleCount = item.endIndex - item.startIndex;
-    if (sampleCount === 0) {
-      continue;
-    }
-    context.checkTimeout();
-    seriesIndexes.push(seriesIndex);
-    values.push(
-      await calculateQuantileValue(
-        plan.quantile,
-        item,
-        sampleCount,
-        seriesIndex,
-        state,
-        context,
-      ),
-    );
-  }
-  return { seriesIndexes, values };
-}
-
-async function calculateQuantileValue(
-  quantile: number,
-  item: CachedRangeSelectorSeries,
-  sampleCount: number,
-  seriesIndex: number,
-  state: RollingQuantileState,
-  context: PromQLQueryContext,
-): Promise<number> {
-  if (state.rollingQuantiles[seriesIndex] === 1) {
-    return quantileFromSortedValues(quantile, state.sortedValues[seriesIndex]!);
-  }
-  state.values.length = sampleCount;
-  for (let index = 0; index < sampleCount; index += 1) {
-    state.values[index] = (
-      item.samples[item.startIndex + index] as Extract<
-        Sample,
-        { value: number }
-      >
-    ).value;
-    const yielding = noteQuantileWork(state, context);
-    if (yielding) {await yielding;}
-  }
-  return sampleCount <= 64
-    ? quantileSelectInPlace(quantile, state.values)
-    : quantileCooperatively(quantile, state.values, context);
-}
-
-function appendQuantileStepOutputs(
-  plan: DirectQuantileRangePlan,
-  series: RangeSeriesMap,
-  outputTargets: (
-    | { labels: readonly Label[]; samples: Sample[]; lastTimestamp: number }
-    | undefined
-  )[],
-  timestamp: number,
-  outputs: Readonly<{ seriesIndexes: number[]; values: number[] }>,
-  reserveRangeResultSample: (sample: Sample) => void,
-): void {
-  for (
-    let outputIndex = 0;
-    outputIndex < outputs.seriesIndexes.length;
-    outputIndex += 1
-  ) {
-    const seriesIndex = outputs.seriesIndexes[outputIndex]!;
-    const target = getOrCreateRangeOutputTarget(
-      series,
-      outputTargets,
-      seriesIndex,
-      plan.outputKeys[seriesIndex]!,
-      plan.outputLabels[seriesIndex]!,
-      timestamp,
-    );
-    const outputSample: Sample = {
-      labels: target.labels,
-      timestamp,
-      value: outputs.values[outputIndex]!,
-    };
-    target.samples.push(outputSample);
-    target.lastTimestamp = timestamp;
-    reserveRangeResultSample(outputSample);
   }
 }
 

@@ -298,6 +298,7 @@ async function appendDirectSimpleRangePlan(
     context.checkTimeout();
     const bounds = plan.boundsByStep[stepIndex]!;
     let selectedCount = 0;
+    let outputCount = 0;
     for (
       let seriesIndex = 0;
       seriesIndex < plan.rollingSeries.length;
@@ -320,19 +321,19 @@ async function appendDirectSimpleRangePlan(
       if (sampleCount === 0) {
         continue;
       }
-      outputValues[seriesIndex] = await calculateSimpleRangeValue(
+      outputCount += 1;
+      const value = calculateSimpleRangeValue(
         runtime,
         plan.name,
         item,
         sampleCount,
         context,
       );
+      outputValues[seriesIndex] = typeof value === 'number'
+        ? value
+        : await value;
     }
     runtime.subqueries.consumeSamples(context, selectedCount);
-    const outputCount = sampleCounts.reduce(
-      (count, sampleCount) => count + Number(sampleCount > 0),
-      0,
-    );
     runtime.subqueries.consumeSamples(context, outputCount);
     if (outputCount > 0) {
       reserveRangeResultUnits(outputCount);

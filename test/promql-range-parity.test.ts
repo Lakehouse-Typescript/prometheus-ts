@@ -191,3 +191,34 @@ test.each(queries)('matches range and instant results for %s',
     }
   }
   });
+
+test('rolls quantiles across gaps and large windows', async () => {
+  const labels = normalizeLabels([{ name: '__name__', value: 'gauge' }]);
+  const values = [NaN, 3, 3, -0, 0, -Infinity, 7, Infinity, 2];
+  const samples = Array.from({ length: 600 }, (_, index) => createSample({
+    labels,
+    timestamp: (index < 300 ? index : index + 400) * 1_000,
+    value: values[index % values.length]!,
+  }));
+  const subject = new PromQLQueryEngine({
+    ...storage,
+    selectRange: (_, range) => [{
+      labels, samples: samples.filter(({ timestamp }) =>
+        timestamp >= range.start && timestamp <= range.end),
+    }],
+  });
+  for (const [window, step] of [[5, 13], [90, 7], [270, 11]] as const) {
+    const query = `quantile_over_time(0.4, gauge[${window}s])`;
+    const range = await subject.evaluateRangeAsync(
+      query, 0, 1_000_000, step * 1_000,
+    );
+    const expected: Sample[] = [];
+    for (let t = 0; t <= 1_000_000; t += step * 1_000) {
+      const instant = subject.evaluate(query, t);
+      if (instant.kind !== 'vector') {throw new Error('Expected a vector');}
+      expected.push(...instant.samples);
+    }
+    expect(range.series).toHaveLength(1);
+    expect(range.series[0]!.samples).toEqual(expected);
+  }
+});

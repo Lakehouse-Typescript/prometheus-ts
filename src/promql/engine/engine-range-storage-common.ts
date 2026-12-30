@@ -95,73 +95,36 @@ export async function summarizePreparedRangeSamples(
   return summary;
 }
 
-export function compareQuantileSampleEntries(
-  leftValue: number,
-  leftSampleIndex: number,
-  rightValue: number,
-  rightSampleIndex: number,
+// Windows advance in time order. Insert after ties and expire the oldest
+// equal value first, retaining the order of signed zeros without an index.
+function quantilePosition(
+  values: readonly number[], value: number, afterEqual: boolean,
 ): number {
-  return (
-    compareQuantileValues(leftValue, rightValue) ||
-    leftSampleIndex - rightSampleIndex
-  );
-}
-
-export function insertQuantileSample(
-  values: number[],
-  sampleIndexes: number[],
-  value: number,
-  sampleIndex: number,
-): void {
   let low = 0;
   let high = values.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (
-      compareQuantileSampleEntries(
-        values[middle]!,
-        sampleIndexes[middle]!,
-        value,
-        sampleIndex,
-      ) < 0
-    ) {
+    const order = compareQuantileValues(values[middle]!, value);
+    if (order < 0 || (order === 0 && afterEqual)) {
       low = middle + 1;
     } else {
       high = middle;
     }
   }
-  values.splice(low, 0, value);
-  sampleIndexes.splice(low, 0, sampleIndex);
+  return low;
 }
 
-export function removeQuantileSample(
-  values: number[],
-  sampleIndexes: number[],
-  value: number,
-  sampleIndex: number,
-): void {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (
-      compareQuantileSampleEntries(
-        values[middle]!,
-        sampleIndexes[middle]!,
-        value,
-        sampleIndex,
-      ) < 0
-    ) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  if (sampleIndexes[low] !== sampleIndex) {
+export function insertQuantileSample(values: number[], value: number): void {
+  const index = quantilePosition(values, value, true);
+  values.splice(index, 0, value);
+}
+
+export function removeQuantileSample(values: number[], value: number): void {
+  const index = quantilePosition(values, value, false);
+  if (!Object.is(values[index], value)) {
     throw new Error('Missing quantile sample in rolling window');
   }
-  values.splice(low, 1);
-  sampleIndexes.splice(low, 1);
+  values.splice(index, 1);
 }
 
 export function appendRangeSample(

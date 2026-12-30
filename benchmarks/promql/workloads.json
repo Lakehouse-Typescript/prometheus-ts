@@ -117,6 +117,11 @@
     "query": "quantile_over_time(0.95,cpu_usage_ratio[5m])"
   },
   {
+    "name": "quantile-over-time-30m",
+    "mode": "range",
+    "query": "quantile_over_time(0.95,cpu_usage_ratio[30m])"
+  },
+  {
     "name": "histogram-quantile",
     "mode": "range",
     "queryParts": [

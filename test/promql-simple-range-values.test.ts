@@ -40,7 +40,13 @@ describe('simple range values', () => {
     ['min_over_time', [Number.NaN, Number.NaN], Number.NaN],
     ['max_over_time', [-0, 0], 0],
   ] as const)('%s evaluates %j', async (name, values, expected) => {
-    await expect(evaluate(name, values)).resolves.toBe(expected);
+    expect(await evaluate(name, values)).toBe(expected);
+  });
+
+  test('returns rolling results without allocating promises', () => {
+    expect(evaluate('count_over_time', [1, 2])).toBe(2);
+    expect(evaluate('sum_over_time', [1, 2])).toBe(3);
+    expect(evaluate('avg_over_time', [1, 2])).toBe(1.5);
   });
 
   test('falls back for non-finite values', async () => {

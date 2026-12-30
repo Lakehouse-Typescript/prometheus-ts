@@ -11,7 +11,7 @@ samples per series, 15-second spacing, 300 instances, API and worker jobs, route
 and status labels, and classic histogram buckets. Fixture creation and storage
 writes happen before query timing. Each workload gets warm-up, calibrated
 batches, seven timed trials, and a median latency per operation. The comparison
-checks result counts and value sums, prints all 30 cases, counts wins, and
+checks result counts and value sums, prints all 31 cases, counts wins, and
 reports the geometric-mean speedup.
 
 Run the comparison from the repository root:
@@ -29,6 +29,14 @@ Use `PROMQL_BENCH_TARGET_MS` to set the target duration for each trial and
 ```sh
 PROMQL_BENCH_TARGET_MS=150 PROMQL_BENCH_TRIALS=9 \
   node benchmarks/promql/run-compare.mjs
+```
+
+To compare the five-minute and 30-minute quantile windows locally, run the
+TypeScript benchmark with the same 15-second scrape interval and 121 steps.
+
+```sh
+PROMQL_BENCH_FILTER=quantile-over-time \
+  node --import tsx benchmarks/promql/run-typescript.ts
 ```
 
 The comparison measures PromQL evaluation with local storage reads. The

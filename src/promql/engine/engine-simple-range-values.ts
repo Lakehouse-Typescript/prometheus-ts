@@ -17,13 +17,13 @@ import {
   incrementCompensatedSum,
 } from './engine-statistics.js';
 
-export async function calculateSimpleRangeValue(
+export function calculateSimpleRangeValue(
   runtime: PromQLRangeEvaluationContext,
   name: CachedSimpleRangeFunctionName,
   item: CachedRangeSelectorSeries,
   sampleCount: number,
   context: PromQLQueryContext,
-): Promise<number> {
+): number | Promise<number> {
   switch (name) {
     case 'count_over_time':
       return sampleCount;
@@ -49,7 +49,7 @@ export async function calculateSimpleRangeValue(
       }
       return (
         cachedRollingSumValue(item) ??
-        (await calculateSimpleRangeSum(item, context))
+        calculateSimpleRangeSum(item, context)
       );
     case 'avg_over_time':
       if (sampleCount === 1) {
@@ -62,7 +62,7 @@ export async function calculateSimpleRangeValue(
       }
       return (
         cachedRollingAverageValue(item, sampleCount) ??
-        (await calculateSimpleRangeAverage(item, sampleCount, context))
+        calculateSimpleRangeAverage(item, sampleCount, context)
       );
     default:
       return Number.NaN;

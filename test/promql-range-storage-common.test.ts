@@ -68,15 +68,15 @@ test('rejects duplicate output labels at the same evaluation time', () => {
     .toBe(target);
 });
 
-test('maintains rolling quantiles across duplicate and NaN values', () => {
+test('expires quantile ties in arrival order, including signed zeros', () => {
   const values: number[] = [];
-  const indexes: number[] = [];
-  for (const [index, value] of [2, NaN, 1, 2, -0].entries()) {
-    insertQuantileSample(values, indexes, value, index);
+  for (const value of [2, NaN, 1, 2, -0, 0, -0, NaN]) {
+    insertQuantileSample(values, value);
   }
-  expect(indexes).toEqual([1, 4, 2, 0, 3]);
-  removeQuantileSample(values, indexes, 2, 0);
-  removeQuantileSample(values, indexes, NaN, 1);
-  expect(indexes).toEqual([4, 2, 3]);
-  expect(values).toEqual([-0, 1, 2]);
+  expect(values).toEqual([NaN, NaN, -0, 0, -0, 1, 2, 2]);
+  removeQuantileSample(values, 2);
+  removeQuantileSample(values, NaN);
+  removeQuantileSample(values, -0);
+  expect(values).toEqual([NaN, 0, -0, 1, 2]);
+  expect(() => removeQuantileSample(values, 3)).toThrow('Missing quantile');
 });
