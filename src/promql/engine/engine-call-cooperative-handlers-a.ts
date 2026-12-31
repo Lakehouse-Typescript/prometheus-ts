@@ -4,6 +4,7 @@ import {
   getLabel, labelsFingerprint, normalizeLabels, type Label,
 } from '../../model/index.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { consumeCooperativeStepsAsync } from '../../util/cooperative.js';
 import { isNativeHistogramSample, type FloatSample } from '../../model/sample.js';
 import type { Queryable } from '../../storage/interfaces.js';
 import { type PromQLQueryContext } from './engine-query-cost.js';
@@ -226,7 +227,6 @@ if (name === 'absent') {
         argument,
         rangeMetadata.rangeEnd - rangeMetadata.rangeMs,
         rangeMetadata.rangeEnd,
-        timestamp,
         context,
       )
       : await this.hasSamplesInRangeValue(argument, timestamp, context);
@@ -239,11 +239,15 @@ if (name === 'absent') {
     argument: SelectorExpression,
     rangeStart: number,
     rangeEnd: number,
-    timestamp: number,
     context: PromQLQueryContext,
   ): Promise<boolean> {
-    const cached = this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorWindow(argument, timestamp, context, false);
-    if (cached !== undefined) {return cached.some((series) => series.samples.length > 0);}
+    const cached = await consumeCooperativeStepsAsync(
+      this.runtime.cachedRangeSelectorWindow.hasCachedRangeSamplesSteps(
+        argument, rangeStart, rangeEnd, context,
+      ),
+      context.signal,
+    );
+    if (cached !== undefined) {return cached;}
     const storage = context.storage ?? this.runtime.state.storage;
     if (storage.iterateRawRange) {
       return this.hasSamplesFromRawRange(storage, argument, rangeStart, rangeEnd, context);

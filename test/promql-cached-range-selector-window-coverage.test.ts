@@ -1,6 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
 import { consumeCooperativeStepsSync } from '../src/util/cooperative.js';
 import {
+  withDropMetricNameMarker,
+} from '../src/promql/engine/engine-query-context.js';
+import {
   createNativeHistogramSample,
   type NativeHistogramInput,
 } from '../src/model/histogram.js';
@@ -320,7 +323,6 @@ describe('cached PromQL range selector windows coverage', () => {
         selector,
         4_000,
         context(),
-        false,
       ),
     ).toBeUndefined();
     const emptyWindowService = makeService({
@@ -428,6 +430,38 @@ describe('cached PromQL range selector windows coverage', () => {
     expect(histogramService.changes(
       selector, 4_000, context(cached([histogramInside], false)),
     )).toBeUndefined();
+  });
+
+  test('expires an interior name marker shared by endpoint calls', () => {
+    const item = series([
+      sample(1_000, 1),
+      withDropMetricNameMarker(sample(2_000, 2), true),
+      sample(3_000, 3),
+      sample(4_000, 4),
+    ]);
+    const ctx = context(cached([item]));
+    const service = makeService({
+      bounds: { start: 0, end: 3_000, rangeStart: 0, rangeEnd: 3_000 },
+    });
+    const endpoint = (
+      name: 'ts_of_first_over_time' | 'last_over_time', time: number,
+    ) => consumeCooperativeStepsSync(
+      service.subject.cachedRangeEndpointSteps(name, selector, time, ctx),
+    )?.samples;
+    expect(endpoint('ts_of_first_over_time', 3_000)).toEqual([
+      { labels: labels.slice(1), timestamp: 3_000, value: 1 },
+    ]);
+    expect(endpoint('last_over_time', 3_000)).toEqual([
+      { labels: labels.slice(1), timestamp: 3_000, value: 3 },
+    ]);
+    expect(service.consumeSamples).toHaveBeenLastCalledWith(ctx, 3);
+    service.cachedRateBounds.rangeSelectorBounds.mockReturnValueOnce({
+      start: 2_000, end: 4_000, rangeStart: 2_000, rangeEnd: 4_000,
+    });
+    expect(endpoint('last_over_time', 4_000)).toEqual([
+      { labels, timestamp: 4_000, value: 4 },
+    ]);
+    expect(service.consumeSamples).toHaveBeenLastCalledWith(ctx, 2);
   });
 
   test('returns undefined for absent caches and invalid bounds', () => {

@@ -295,6 +295,9 @@ export type CachedRangeSelectorSeries = {
   startIndex: number;
   endIndex: number;
   changesWindow?: { startIndex: number; endIndex: number; count: number };
+  endpointWindow?: {
+    startIndex: number; endIndex: number; lastDropIndex: number;
+  };
   extremeQueue?: number[];
   extremeQueueHead?: number;
   extremeQueueNextIndex?: number;

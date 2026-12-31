@@ -40,6 +40,7 @@ import {
 } from './engine-query-context.js';
 import { applyFunctionToValue } from './engine-function-helpers.js';
 import { rangeFunctionNames } from './engine-duration-hash.js';
+import { isRangeEndpoint } from './engine-range-function-basic.js';
 import { scalarExtrema, scalarFromVector } from './engine-scalar-values.js';
 import { argumentPosition, rangePosition } from '../expression-position.js';
 import { prepareHistogramCall } from './engine-histogram-call-input.js';
@@ -167,6 +168,13 @@ export class PromQLCallEvaluationService {
         context,
       );
     }
+    if (isRangeEndpoint(name)) {
+      return consumeCooperativeStepsSync(
+        this.runtime.cachedRangeSelectorWindow.cachedRangeEndpointSteps(
+          name, expression.arguments[0], timestamp, context,
+        ),
+      );
+    }
     if (name === 'changes') {
       const cached = consumeCooperativeStepsSync(
         this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorChangesSteps(
@@ -246,7 +254,6 @@ export class PromQLCallEvaluationService {
             argument,
             metadata.rangeEnd - metadata.rangeMs,
             metadata.rangeEnd,
-            timestamp,
             context,
           )
         : this.hasMatrixSamples(
@@ -274,19 +281,16 @@ export class PromQLCallEvaluationService {
     selector: SelectorExpression,
     rangeStart: number,
     rangeEnd: number,
-    timestamp: number,
     context: PromQLQueryContext,
   ): boolean {
-    const cached =
-      this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorWindow(
-        selector,
-        timestamp,
-        context,
-        false,
-      );
+    const cached = consumeCooperativeStepsSync(
+      this.runtime.cachedRangeSelectorWindow.hasCachedRangeSamplesSteps(
+        selector, rangeStart, rangeEnd, context,
+      ),
+    );
     if (cached !== undefined) {
       context.checkTimeout(true);
-      return cached.length > 0;
+      return cached;
     }
     const series = (context.storage ?? this.runtime.state.storage).selectRange(
       selector.matchers,

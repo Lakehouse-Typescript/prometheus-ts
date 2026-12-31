@@ -4,10 +4,19 @@ import type {
 } from '../ast.js';
 import type { CooperativeSteps } from '../../util/cooperative.js';
 import { removeMetricName, vector } from './engine-label-matching.js';
-import { withDropMetricNameMarker } from './engine-query-context.js';
+import {
+  hasDropMetricNameMarker, withDropMetricNameMarker,
+} from './engine-query-context.js';
+import {
+  rangeEndpointSample, type RangeEndpointName,
+} from './engine-range-function-basic.js';
 import type { Queryable } from '../../storage/interfaces.js';
 import { isNativeHistogramSample, type Sample, type TimeSeries } from '../../model/sample.js';
 import { samePromQLFloatValue } from './engine-statistics.js';
+import { sampleIndexAtOrBefore } from './engine-histogram-interpolation.js';
+import {
+  advanceCachedSimpleRangeSeries,
+} from './engine-cached-range-series.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { type PromQLQueryContext, type CachedRangeSelector, type CachedRangeSelectorSeries, type CachedRangeSelectorCount } from './engine-query-cost.js';
 
@@ -40,7 +49,7 @@ function nonStaleSamples(
   return { samples: samples ?? input, containsHistograms };
 }
 
-const changesYieldInterval = 16_384;
+const windowYieldInterval = 16_384;
 
 function changeAt(
   samples: readonly Sample[], index: number,
@@ -130,32 +139,44 @@ async createCachedRangeSelectorsCooperatively(
     return cache;
   }
 
-cachedRangeSelectorWindow(
+  *hasCachedRangeSamplesSteps(
+    selector: SelectorExpression,
+    rangeStart: number,
+    rangeEnd: number,
+    context: PromQLQueryContext,
+  ): CooperativeSteps<boolean | undefined> {
+    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
+    if (!cached) {return undefined;}
+    let processed = 0;
+    for (const { samples } of cached.series) {
+      if (++processed % 4_096 === 0) {yield true;}
+      context.checkTimeout();
+      // The newest sample at or before the right edge is sufficient.
+      // Leave both cursors untouched for other calls sharing the selector.
+      const last = sampleIndexAtOrBefore(samples, rangeEnd);
+      if (last >= 0 && samples[last]!.timestamp > rangeStart) {return true;}
+    }
+    return false;
+  }
+
+  cachedRangeSelectorWindow(
     selector: SelectorExpression,
     timestamp: number,
     context: PromQLQueryContext,
-    consumeSamples = true,
   ): readonly TimeSeries[] | undefined {
     const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
     if (!cached) {return undefined;}
-    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(selector, timestamp, context);
+    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(
+      selector, timestamp, context,
+    );
     if (!bounds) {return undefined;}
+    const start = selector.rangeModifier === undefined
+      ? bounds.rangeStart : bounds.start;
     const selected: TimeSeries[] = [];
     let selectedCount = 0;
     for (const item of cached.series) {
       context.checkTimeout();
-      while (item.endIndex < item.samples.length
-        && item.samples[item.endIndex]!.timestamp <= bounds.end) {item.endIndex += 1;}
-      if (selector.rangeModifier === undefined) {
-        while (item.startIndex < item.endIndex
-          && item.samples[item.startIndex]!.timestamp <= bounds.rangeStart) {item.startIndex += 1;}
-      } else {
-        while (item.startIndex < item.endIndex
-          && item.samples[item.startIndex]!.timestamp <= bounds.start) {
-          item.startIndex += 1;
-        }
-      }
-      const count = item.endIndex - item.startIndex;
+      const count = advanceCachedSimpleRangeSeries(item, start, bounds.end);
       if (count === 0) {continue;}
       selectedCount += count;
       selected.push({
@@ -163,8 +184,26 @@ cachedRangeSelectorWindow(
         samples: item.samples.slice(item.startIndex, item.endIndex),
       });
     }
-    if (consumeSamples) {this.runtime.subqueries.consumeSamples(context, selectedCount);}
+    this.runtime.subqueries.consumeSamples(context, selectedCount);
     return selected;
+  }
+
+  private cachedPlainWindow(
+    selector: Expression | undefined,
+    timestamp: number,
+    context: PromQLQueryContext,
+  ) {
+    if (
+      selector?.kind !== 'selector' ||
+      selector.rangeMs === undefined ||
+      selector.rangeModifier !== undefined
+    ) {return undefined;}
+    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
+    if (!cached) {return undefined;}
+    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(
+      selector, timestamp, context,
+    );
+    return bounds && { cached, bounds };
   }
 
   cachedRangeSelectorWindowView(
@@ -173,32 +212,16 @@ cachedRangeSelectorWindow(
     context: PromQLQueryContext,
     consumeSamples = true,
   ): readonly TimeSeries[] | undefined {
-    if (selector.rangeModifier !== undefined) {return undefined;}
-    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
-    if (!cached) {return undefined;}
-    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(
-      selector,
-      timestamp,
-      context,
-    );
-    if (!bounds) {return undefined;}
+    const plan = this.cachedPlainWindow(selector, timestamp, context);
+    if (!plan) {return undefined;}
+    const { cached, bounds } = plan;
     const selected: TimeSeries[] = [];
     let selectedCount = 0;
     for (const item of cached.series) {
       context.checkTimeout();
-      while (
-        item.endIndex < item.samples.length &&
-        item.samples[item.endIndex]!.timestamp <= bounds.end
-      ) {
-        item.endIndex += 1;
-      }
-      while (
-        item.startIndex < item.endIndex &&
-        item.samples[item.startIndex]!.timestamp <= bounds.rangeStart
-      ) {
-        item.startIndex += 1;
-      }
-      const count = item.endIndex - item.startIndex;
+      const count = advanceCachedSimpleRangeSeries(
+        item, bounds.rangeStart, bounds.end,
+      );
       if (count === 0) {continue;}
       selectedCount += count;
       const view: TimeSeries = { labels: item.labels, samples: item.samples };
@@ -214,24 +237,21 @@ cachedRangeSelectorWindow(
     return selected;
   }
 
-cachedRangeSelectorCounts(
+  cachedRangeSelectorCounts(
     selector: SelectorExpression,
     timestamp: number,
     context: PromQLQueryContext,
   ): readonly CachedRangeSelectorCount[] | undefined {
-    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
-    if (!cached) {return undefined;}
-    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(selector, timestamp, context);
-    if (!bounds || selector.rangeModifier !== undefined) {return undefined;}
+    const plan = this.cachedPlainWindow(selector, timestamp, context);
+    if (!plan) {return undefined;}
+    const { cached, bounds } = plan;
     const counts: CachedRangeSelectorCount[] = [];
     let selectedCount = 0;
     for (const item of cached.series) {
       context.checkTimeout();
-      while (item.endIndex < item.samples.length
-        && item.samples[item.endIndex]!.timestamp <= bounds.end) {item.endIndex += 1;}
-      while (item.startIndex < item.endIndex
-        && item.samples[item.startIndex]!.timestamp <= bounds.rangeStart) {item.startIndex += 1;}
-      const count = item.endIndex - item.startIndex;
+      const count = advanceCachedSimpleRangeSeries(
+        item, bounds.rangeStart, bounds.end,
+      );
       selectedCount += count;
       if (count > 0) {counts.push({ labels: item.labels, count });}
     }
@@ -239,33 +259,87 @@ cachedRangeSelectorCounts(
     return counts;
   }
 
+  *cachedRangeEndpointSteps(
+    name: RangeEndpointName,
+    selector: Expression | undefined,
+    timestamp: number,
+    context: PromQLQueryContext,
+  ): CooperativeSteps<PromQLVector | undefined> {
+    const plan = this.cachedPlainWindow(selector, timestamp, context);
+    if (!plan) {return undefined;}
+    const { cached, bounds } = plan;
+
+    const delayed = this.runtime.state.enableDelayedNameRemoval;
+    const timestampOnly =
+      name === 'ts_of_first_over_time' || name === 'ts_of_last_over_time';
+    const result: PromQLVectorSample[] = [];
+    let selectedCount = 0;
+    let processed = 0;
+    for (const item of cached.series) {
+      if (++processed % windowYieldInterval === 0) {yield true;}
+      context.checkTimeout();
+      const { samples } = item;
+      // Other functions can advance the selector before this call. Keep
+      // the marker position and the cursors that produced it together.
+      const window = item.endpointWindow ??= {
+        startIndex: 0, endIndex: 0, lastDropIndex: -1,
+      };
+      while (
+        window.startIndex < samples.length &&
+        samples[window.startIndex]!.timestamp <= bounds.rangeStart
+      ) {
+        window.startIndex += 1;
+        if (++processed % windowYieldInterval === 0) {
+          yield true;
+          context.checkTimeout(true);
+        }
+      }
+      window.endIndex = Math.max(window.startIndex, window.endIndex);
+      while (
+        window.endIndex < samples.length &&
+        samples[window.endIndex]!.timestamp <= bounds.rangeEnd
+      ) {
+        if (hasDropMetricNameMarker(samples[window.endIndex]!)) {
+          window.lastDropIndex = window.endIndex;
+        }
+        window.endIndex += 1;
+        if (++processed % windowYieldInterval === 0) {
+          yield true;
+          context.checkTimeout(true);
+        }
+      }
+      const { startIndex, endIndex, lastDropIndex } = window;
+      if (startIndex === endIndex) {continue;}
+      selectedCount += endIndex - startIndex;
+      const drop = timestampOnly || lastDropIndex >= startIndex;
+      const labels = drop && !delayed
+        ? removeMetricName(item.labels) : item.labels;
+      const sample = rangeEndpointSample(
+        name, item, startIndex, endIndex, timestamp, labels,
+      );
+      if (sample) {
+        result.push(withDropMetricNameMarker(sample, drop && delayed));
+      }
+    }
+    this.runtime.subqueries.consumeSamples(context, selectedCount);
+    return vector(result);
+  }
+
   *cachedRangeSelectorChangesSteps(
     selector: Expression | undefined,
     timestamp: number,
     context: PromQLQueryContext,
   ): CooperativeSteps<PromQLVector | undefined> {
-    if (
-      selector?.kind !== 'selector' ||
-      selector.rangeMs === undefined ||
-      selector.rangeModifier !== undefined
-    ) {
-      return undefined;
-    }
-    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
-    if (!cached || cached.containsHistograms) {return undefined;}
-    const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(
-      selector,
-      timestamp,
-      context,
-    );
-    if (!bounds) {return undefined;}
+    const plan = this.cachedPlainWindow(selector, timestamp, context);
+    if (!plan || plan.cached.containsHistograms) {return undefined;}
+    const { cached, bounds } = plan;
 
     const delayed = this.runtime.state.enableDelayedNameRemoval;
     const result: PromQLVectorSample[] = [];
     let selectedCount = 0;
     let processed = 0;
     for (const item of cached.series) {
-      if (++processed % changesYieldInterval === 0) {yield true;}
+      if (++processed % windowYieldInterval === 0) {yield true;}
       context.checkTimeout();
       const { samples } = item;
       // Other functions may advance the same selector in a shared AST.
@@ -286,7 +360,7 @@ cachedRangeSelectorCounts(
           if (expired === undefined) {return undefined;}
           count -= expired;
         }
-        if (++processed % changesYieldInterval === 0) {
+        if (++processed % windowYieldInterval === 0) {
           yield true;
           context.checkTimeout(true);
         }
@@ -304,7 +378,7 @@ cachedRangeSelectorCounts(
           count += added;
         }
         endIndex += 1;
-        if (++processed % changesYieldInterval === 0) {
+        if (++processed % windowYieldInterval === 0) {
           yield true;
           context.checkTimeout(true);
         }

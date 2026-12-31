@@ -23,6 +23,7 @@ import {
   removeMetricName,
 } from './engine-label-matching.js';
 import { rangeFunctionNames } from './engine-duration-hash.js';
+import { isRangeEndpoint } from './engine-range-function-basic.js';
 import { validateRangeModifier } from './engine-call-utils.js';
 import {
   quantileCooperatively,
@@ -317,6 +318,15 @@ export class PromQLCooperativeCallEvaluationService {
       if (cachedQuantile !== undefined) {
         return cachedQuantile;
       }
+    }
+
+    if (isRangeEndpoint(expression.name)) {
+      return consumeCooperativeStepsAsync(
+        this.runtime.cachedRangeSelectorWindow.cachedRangeEndpointSteps(
+          expression.name, expression.arguments[0], timestamp, context,
+        ),
+        context.signal,
+      );
     }
 
     if (expression.name === 'changes') {

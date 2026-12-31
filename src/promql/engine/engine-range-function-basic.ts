@@ -1,5 +1,7 @@
 import type { PromQLVectorSample } from '../ast.js';
-import { isNativeHistogramSample } from '../../model/sample.js';
+import {
+  isNativeHistogramSample, type TimeSeries,
+} from '../../model/sample.js';
 import { floatSampleHasCounterReset } from './engine-histogram-counter.js';
 import { samePromQLFloatValue } from './engine-statistics.js';
 import type { RangeFunctionYield, RangeFunctionResume } from './engine-range-types.js';
@@ -7,6 +9,34 @@ import type { RangeFunctionOptions, RangeFunctionProgress, RangeFunctionSeriesDa
 import { extendedRangeSampleValueSteps } from './engine-histogram-interpolation.js';
 
 export type RangeFunctionResult = PromQLVectorSample | null | undefined;
+
+export type RangeEndpointName =
+  | 'first_over_time' | 'last_over_time'
+  | 'ts_of_first_over_time' | 'ts_of_last_over_time';
+
+export function isRangeEndpoint(name: string): name is RangeEndpointName {
+  return name === 'first_over_time' || name === 'last_over_time'
+    || name === 'ts_of_first_over_time' || name === 'ts_of_last_over_time';
+}
+
+export function rangeEndpointSample(
+  name: RangeEndpointName,
+  series: TimeSeries,
+  start: number,
+  end: number,
+  timestamp: number,
+  labels = series.labels,
+): PromQLVectorSample | null {
+  const first = name === 'first_over_time' || name === 'ts_of_first_over_time';
+  const selected = series.samples[first ? start : end - 1];
+  if (!selected) {return null;}
+  if (name === 'ts_of_first_over_time' || name === 'ts_of_last_over_time') {
+    return { labels, timestamp, value: selected.timestamp / 1_000 };
+  }
+  return isNativeHistogramSample(selected)
+    ? { ...selected, labels, timestamp }
+    : { labels, timestamp, value: selected.value };
+}
 
 export function* evaluateBasicRangeFunctionSteps(
   options: RangeFunctionOptions,
@@ -34,22 +64,10 @@ export function* evaluateBasicRangeFunctionSteps(
   if (name === 'count_over_time' || name === 'present_over_time') {
     return { labels, timestamp: outputTimestamp, value: name === 'count_over_time' ? sampleCount : 1 };
   }
-  if (name === 'ts_of_first_over_time' || name === 'ts_of_last_over_time') {
-    const selected =
-      name === 'ts_of_first_over_time'
-        ? samples[sampleStart]
-        : samples[sampleEnd - 1];
-    return selected ? { labels, timestamp: outputTimestamp, value: selected.timestamp / 1_000 } : null;
-  }
-  if (name === 'first_over_time' || name === 'last_over_time') {
-    const selected =
-      name === 'first_over_time'
-        ? samples[sampleStart]
-        : samples[sampleEnd - 1];
-    if (!selected) {return null;}
-    return isNativeHistogramSample(selected)
-      ? { ...selected, labels, timestamp: outputTimestamp }
-      : { labels, timestamp: outputTimestamp, value: selected.value };
+  if (isRangeEndpoint(name)) {
+    return rangeEndpointSample(
+      name, series, sampleStart, sampleEnd, outputTimestamp,
+    );
   }
   if (name === 'changes' || name === 'resets') {
     const value = yield* countChangesOrResetsSteps(options, data, progress);

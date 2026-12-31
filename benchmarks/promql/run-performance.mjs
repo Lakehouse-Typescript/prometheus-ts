@@ -188,6 +188,9 @@ const workloads = {
   graph: ['http_requests_total', true],
   rates: ['rate(http_requests_total[30s])', true],
   changes: ['changes(http_requests_total[1m])', true],
+  absent: ['absent_over_time(http_requests_total[5m])', true],
+  first: ['first_over_time(http_requests_total[5m])', true],
+  last: ['last_over_time(http_requests_total[5m])', true],
   grouped: ['sum by (job) (rate(http_requests_total[30s]))', true],
 };
 const selected = values.workloads.split(',');
