@@ -294,7 +294,7 @@ export type CachedRangeSelectorSeries = {
   readonly samples: readonly Sample[];
   startIndex: number;
   endIndex: number;
-  changesPrefix?: Uint32Array;
+  changesWindow?: { startIndex: number; endIndex: number; count: number };
   extremeQueue?: number[];
   extremeQueueHead?: number;
   extremeQueueNextIndex?: number;
@@ -312,7 +312,6 @@ export type CachedRangeSelector = {
   readonly expression: SelectorExpression;
   readonly series: readonly CachedRangeSelectorSeries[];
   readonly containsHistograms: boolean;
-  readonly totalSamples?: number;
 };
 
 export type CachedRegressionRangeCall = {

@@ -245,7 +245,6 @@ export class PromQLRangeCachePreparationService {
             expression: selector,
             series,
             containsHistograms,
-            totalSamples: sampleCount,
           });
         }
       }

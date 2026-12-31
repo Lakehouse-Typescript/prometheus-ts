@@ -27,6 +27,10 @@ node --expose-gc benchmarks/promql/run-performance.mjs \
   --transport http --workloads rates --gc-stages
 ```
 
+Use `--workloads changes` to measure `changes(http_requests_total[1m])`
+over 31 overlapping windows. With 61 samples per series, 4,300 series
+exceed 262,144 input samples. Use `--scrape-ms 0` for a fixed dataset.
+
 Use `--profile` for inclusive preparation, parsing and evaluation timings.
 It also measures result conversion and streaming JSON encoding into a local
 sink for each workload. Profiling adds overhead. Run without it for latency

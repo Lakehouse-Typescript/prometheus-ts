@@ -190,17 +190,14 @@ function callEvaluationService(options: {
         Object.hasOwn(options, 'simpleValue') ? options.simpleValue : scalar(3),
       ),
     },
-    callEvaluation: {
-      evaluateCachedChanges: vi.fn(() =>
-        Object.hasOwn(options, 'changesValue')
-          ? options.changesValue
-          : undefined,
-      ),
-    },
     metricNameFinalization: {
       evaluateExpression: vi.fn(async () => scalar(4)),
     },
     cachedRangeSelectorWindow: {
+      cachedRangeSelectorChangesSteps: vi.fn(function* () {
+        yield true;
+        return options.changesValue;
+      }),
       cachedRangeSelectorWindowView: vi.fn(() => undefined),
     },
     cachedRateBounds: {
@@ -567,7 +564,8 @@ describe('cooperative call evaluation coverage', () => {
       changes, 200, callContext(range, {}),
     )).toMatchObject({ kind: 'scalar', value: 6 });
     expect(
-      changesService.runtime.callEvaluation.evaluateCachedChanges,
+      changesService.runtime.cachedRangeSelectorWindow
+        .cachedRangeSelectorChangesSteps,
     ).toHaveBeenCalled();
 
     const quantileRange = selector();

@@ -226,7 +226,7 @@ test('plans eligible ranges while preserving uncached fallbacks', () => {
     expression, 1_000, 5_000, 1_000, context, storage,
     new Set([selectors[3]!]),
   );
-  expect(cache?.get(selectors[0]!)?.totalSamples).toBe(2);
+  expect(cache?.get(selectors[0]!)?.series[0]?.samples).toHaveLength(2);
   expect(cache?.get(selectors[1]!)?.containsHistograms).toBe(true);
   for (const selector of selectors.slice(2)) {
     expect(cache?.get(selector)).toBeUndefined();

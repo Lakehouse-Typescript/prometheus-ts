@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
+import { consumeCooperativeStepsSync } from '../src/util/cooperative.js';
 import {
   createNativeHistogramSample,
   type NativeHistogramInput,
@@ -115,13 +116,21 @@ function makeService(
         : options.bounds,
     ),
   };
+  const subject = new PromQLCachedRangeSelectorWindowService({
+    cachedRateBounds,
+    rangeCachePreparation,
+    state: { maxSamplesPerQuery: options.maxSamples ?? 1_000_000 },
+    subqueries: { consumeSamples },
+  } as never);
   return {
-    subject: new PromQLCachedRangeSelectorWindowService({
-      cachedRateBounds,
-      rangeCachePreparation,
-      state: { maxSamplesPerQuery: options.maxSamples ?? 1_000_000 },
-      subqueries: { consumeSamples },
-    } as never),
+    subject,
+    changes(
+      input: SelectorExpression, time: number, ctx: PromQLQueryContext,
+    ) {
+      return consumeCooperativeStepsSync(
+        subject.cachedRangeSelectorChangesSteps(input, time, ctx),
+      )?.samples;
+    },
     consumeSamples,
     rangeCachePreparation,
     cachedRateBounds,
@@ -366,24 +375,27 @@ describe('cached PromQL range selector windows coverage', () => {
       .toBeUndefined();
 
     const changesItem = series(samples);
-    const changes = service.subject.cachedRangeSelectorChanges(
+    const changes = service.changes(
       selector, 4_000, context(cached([series([]), changesItem])),
     );
-    expect(changes).toEqual([{ labels, count: 0 }]);
-    expect(changesItem.changesPrefix).toBeInstanceOf(Uint32Array);
+    const unchanged = [{ labels: labels.slice(1), timestamp: 4_000, value: 0 }];
+    expect(changes).toEqual(unchanged);
+    expect(service.consumeSamples).toHaveBeenLastCalledWith(
+      expect.anything(), 2,
+    );
     expect(
-      service.subject.cachedRangeSelectorChanges(
+      service.changes(
         selector,
         4_000,
         context(cached([changesItem])),
       ),
-    ).toEqual([{ labels, count: 0 }]);
+    ).toEqual(unchanged);
     const changedService = makeService({
       bounds: { start: 0, end: 5_000, rangeStart: 1_000, rangeEnd: 5_000 },
     });
-    expect(changedService.subject.cachedRangeSelectorChanges(
+    expect(changedService.changes(
       selector, 5_000, context(cached([series(samples)])),
-    )).toEqual([{ labels, count: 2 }]);
+    )).toEqual([{ labels: labels.slice(1), timestamp: 5_000, value: 2 }]);
     const largeChanges = makeService({
       bounds: { start: 0, end: 4_097, rangeStart: 0, rangeEnd: 4_097 },
     });
@@ -391,18 +403,18 @@ describe('cached PromQL range selector windows coverage', () => {
       sample(index + 1, index),
     );
     const largeCheck = vi.fn();
-    expect(largeChanges.subject.cachedRangeSelectorChanges(
+    expect(largeChanges.changes(
       selector,
       4_097,
       context(cached([series(largeChangeSamples)]), largeCheck),
-    )?.[0]?.count).toBe(4_096);
+    )?.[0]).toMatchObject({ value: 4_096 });
     expect(largeCheck).toHaveBeenCalled();
-    expect(service.subject.cachedRangeSelectorChanges(
+    expect(service.changes(
       anchored, 4_000, context(cached([series(samples)]), vi.fn(), anchored),
     ))
       .toBeUndefined();
     expect(
-      service.subject.cachedRangeSelectorChanges(
+      service.changes(
         selector,
         4_000,
         context(cached([series([histogram(1)])], true)),
@@ -413,19 +425,9 @@ describe('cached PromQL range selector windows coverage', () => {
     const histogramService = makeService({
       bounds: { start: 0, end: 2_000, rangeStart: 0, rangeEnd: 2_000 },
     });
-    expect(histogramService.subject.cachedRangeSelectorChanges(
+    expect(histogramService.changes(
       selector, 4_000, context(cached([histogramInside], false)),
     )).toBeUndefined();
-    const huge = series(
-      Array.from({ length: 262_145 }, (_, index) => sample(index + 1, index)),
-    );
-    expect(
-      service.subject.cachedRangeSelectorChanges(
-        selector,
-        4_000,
-        context(cached([huge])),
-      ),
-    ).toBeUndefined();
   });
 
   test('returns undefined for absent caches and invalid bounds', () => {
@@ -453,7 +455,7 @@ describe('cached PromQL range selector windows coverage', () => {
     ).toBeUndefined();
     service.cachedRateBounds.rangeSelectorBounds.mockReturnValueOnce(undefined);
     expect(
-      service.subject.cachedRangeSelectorChanges(
+      service.changes(
         selector,
         1_000,
         context(cached([])),

@@ -1,3 +1,4 @@
+import { consumeCooperativeStepsAsync } from '../../util/cooperative.js';
 import type { PromQLCooperativeCallEvaluationContext } from './engine-runtime.js';
 import { argumentPosition, rangePosition } from '../expression-position.js';
 import type {
@@ -319,14 +320,12 @@ export class PromQLCooperativeCallEvaluationService {
     }
 
     if (expression.name === 'changes') {
-      const cached = this.runtime.callEvaluation.evaluateCachedChanges(
-        expression,
-        timestamp,
-        context,
+      return consumeCooperativeStepsAsync(
+        this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorChangesSteps(
+          expression.arguments[0], timestamp, context,
+        ),
+        context.signal,
       );
-      if (cached !== undefined) {
-        return cached;
-      }
     }
 
     return undefined;

@@ -1,3 +1,4 @@
+import { consumeCooperativeStepsSync } from '../../util/cooperative.js';
 import type { PromQLCallEvaluationContext } from './engine-runtime.js';
 import {
   PromQLHistogramCallEvaluationService,
@@ -167,7 +168,11 @@ export class PromQLCallEvaluationService {
       );
     }
     if (name === 'changes') {
-      const cached = this.evaluateCachedChanges(expression, timestamp, context);
+      const cached = consumeCooperativeStepsSync(
+        this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorChangesSteps(
+          expression.arguments[0], timestamp, context,
+        ),
+      );
       if (cached !== undefined) {
         return cached;
       }
@@ -185,42 +190,6 @@ export class PromQLCallEvaluationService {
       return this.evaluateSelectorRangeCall(expression, timestamp, context);
     }
     return undefined;
-  }
-
-  evaluateCachedChanges(
-    expression: CallExpression,
-    timestamp: number,
-    context: PromQLQueryContext,
-  ): PromQLValue | undefined {
-    const selector = expression.arguments[0];
-    if (
-      selector?.kind !== 'selector' ||
-      selector.rangeMs === undefined ||
-      selector.rangeModifier !== undefined
-    ) {
-      return undefined;
-    }
-    const counts =
-      this.runtime.cachedRangeSelectorWindow.cachedRangeSelectorChanges(
-        selector,
-        timestamp,
-        context,
-      );
-    if (counts === undefined) {
-      return undefined;
-    }
-    return vector(
-      counts.map((item) =>
-        withDropMetricNameMarker(
-          {
-            labels: this.metricOutputLabels(item.labels),
-            timestamp,
-            value: item.count,
-          },
-          this.runtime.state.enableDelayedNameRemoval,
-        ),
-      ),
-    );
   }
 
   evaluateAbsent(

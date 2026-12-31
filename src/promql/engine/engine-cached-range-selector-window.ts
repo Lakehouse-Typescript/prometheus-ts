@@ -1,5 +1,10 @@
 import type { PromQLCachedRangeSelectorWindowContext } from './engine-runtime.js';
-import type { Expression, SelectorExpression } from '../ast.js';
+import type {
+  Expression, PromQLVector, PromQLVectorSample, SelectorExpression,
+} from '../ast.js';
+import type { CooperativeSteps } from '../../util/cooperative.js';
+import { removeMetricName, vector } from './engine-label-matching.js';
+import { withDropMetricNameMarker } from './engine-query-context.js';
 import type { Queryable } from '../../storage/interfaces.js';
 import { isNativeHistogramSample, type Sample, type TimeSeries } from '../../model/sample.js';
 import { samePromQLFloatValue } from './engine-statistics.js';
@@ -33,6 +38,19 @@ function nonStaleSamples(
     if (samples) {samples.push(sample);}
   }
   return { samples: samples ?? input, containsHistograms };
+}
+
+const changesYieldInterval = 16_384;
+
+function changeAt(
+  samples: readonly Sample[], index: number,
+): number | undefined {
+  const previous = samples[index - 1]!;
+  const current = samples[index]!;
+  if (isNativeHistogramSample(previous) || isNativeHistogramSample(current)) {
+    return undefined;
+  }
+  return Number(!samePromQLFloatValue(previous.value, current.value));
 }
 
 export class PromQLCachedRangeSelectorWindowService {
@@ -103,7 +121,6 @@ async createCachedRangeSelectorsCooperatively(
           expression: selector,
           series,
           containsHistograms,
-          totalSamples: sampleCount,
         });
       }
     }
@@ -222,77 +239,88 @@ cachedRangeSelectorCounts(
     return counts;
   }
 
-  cachedRangeSelectorChanges(
-    selector: SelectorExpression,
+  *cachedRangeSelectorChangesSteps(
+    selector: Expression | undefined,
     timestamp: number,
     context: PromQLQueryContext,
-  ): readonly CachedRangeSelectorCount[] | undefined {
-    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
+  ): CooperativeSteps<PromQLVector | undefined> {
     if (
-      !cached ||
-      cached.containsHistograms ||
+      selector?.kind !== 'selector' ||
+      selector.rangeMs === undefined ||
       selector.rangeModifier !== undefined
     ) {
       return undefined;
     }
+    const cached = context.rangeEvaluation?.rangeSelectors?.get(selector);
+    if (!cached || cached.containsHistograms) {return undefined;}
     const bounds = this.runtime.cachedRateBounds.rangeSelectorBounds(
       selector,
       timestamp,
       context,
     );
     if (!bounds) {return undefined;}
-    const totalSamples = cached.totalSamples ?? cached.series.reduce(
-      (total, item) => total + item.samples.length,
-      0,
-    );
-    if (totalSamples > 262_144) {return undefined;}
 
-    const counts: CachedRangeSelectorCount[] = [];
+    const delayed = this.runtime.state.enableDelayedNameRemoval;
+    const result: PromQLVectorSample[] = [];
     let selectedCount = 0;
+    let processed = 0;
     for (const item of cached.series) {
+      if (++processed % changesYieldInterval === 0) {yield true;}
       context.checkTimeout();
-      while (
-        item.endIndex < item.samples.length &&
-        item.samples[item.endIndex]!.timestamp <= bounds.end
-      ) {
-        item.endIndex += 1;
-      }
-      while (
-        item.startIndex < item.endIndex &&
-        item.samples[item.startIndex]!.timestamp <= bounds.rangeStart
-      ) {
-        item.startIndex += 1;
-      }
-      const sampleCount = item.endIndex - item.startIndex;
-      if (sampleCount === 0) {continue;}
+      const { samples } = item;
+      // Other functions may advance the same selector in a shared AST.
+      const window = item.changesWindow ??= {
+        startIndex: 0, endIndex: 0, count: 0,
+      };
+      let { startIndex, endIndex, count } = window;
 
-      let prefix = item.changesPrefix;
-      if (!prefix) {
-        prefix = new Uint32Array(item.samples.length + 1);
-        for (let index = 1; index < item.samples.length; index += 1) {
-          if ((index & 0xfff) === 0) {context.checkTimeout();}
-          const previous = item.samples[index - 1]!;
-          const current = item.samples[index]!;
-          if (
-            isNativeHistogramSample(previous) ||
-            isNativeHistogramSample(current)
-          ) {
-            return undefined;
-          }
-          prefix[index + 1] = prefix[index]!
-            + Number(!samePromQLFloatValue(previous.value, current.value));
+      // Count only pairs whose two samples are in (rangeStart, rangeEnd].
+      // Expiring the left sample removes its pair with the next sample.
+      while (
+        startIndex < samples.length &&
+        samples[startIndex]!.timestamp <= bounds.rangeStart
+      ) {
+        startIndex += 1;
+        if (startIndex < endIndex) {
+          const expired = changeAt(samples, startIndex);
+          if (expired === undefined) {return undefined;}
+          count -= expired;
         }
-        item.changesPrefix = prefix;
+        if (++processed % changesYieldInterval === 0) {
+          yield true;
+          context.checkTimeout(true);
+        }
       }
-      selectedCount += sampleCount;
-      counts.push({
-        labels: item.labels,
-        count: prefix[item.endIndex]! - prefix[item.startIndex + 1]!,
-      });
+
+      // A step wider than the range can skip samples between windows.
+      endIndex = Math.max(endIndex, startIndex);
+      while (
+        endIndex < samples.length &&
+        samples[endIndex]!.timestamp <= bounds.rangeEnd
+      ) {
+        if (endIndex > startIndex) {
+          const added = changeAt(samples, endIndex);
+          if (added === undefined) {return undefined;}
+          count += added;
+        }
+        endIndex += 1;
+        if (++processed % changesYieldInterval === 0) {
+          yield true;
+          context.checkTimeout(true);
+        }
+      }
+      window.startIndex = startIndex;
+      window.endIndex = endIndex;
+      window.count = count;
+      if (startIndex === endIndex) {continue;}
+      selectedCount += endIndex - startIndex;
+      result.push(withDropMetricNameMarker({
+        labels: delayed ? item.labels : removeMetricName(item.labels),
+        timestamp,
+        value: count,
+      }, delayed));
     }
     this.runtime.subqueries.consumeSamples(context, selectedCount);
-    return counts;
+    return vector(result);
   }
-
-
 }

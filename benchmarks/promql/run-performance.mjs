@@ -187,6 +187,7 @@ const workloads = {
   vector: ['http_requests_total'],
   graph: ['http_requests_total', true],
   rates: ['rate(http_requests_total[30s])', true],
+  changes: ['changes(http_requests_total[1m])', true],
   grouped: ['sum by (job) (rate(http_requests_total[30s]))', true],
 };
 const selected = values.workloads.split(',');
