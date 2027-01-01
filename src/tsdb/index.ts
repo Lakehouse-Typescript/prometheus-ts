@@ -26,3 +26,4 @@ export {
   type PrometheusBlockParent,
   type PrometheusBlockTimeRange,
 } from './prometheus-block.js';
+export type { PrometheusBlockWriteOptions } from './prometheus-block/block-writing.js';

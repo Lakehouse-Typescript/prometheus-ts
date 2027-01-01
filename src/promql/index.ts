@@ -38,3 +38,9 @@ export type {
   UnaryExpression,
   VectorMatching,
 } from './ast.js';
+export type { PromQLQueryCostMetrics } from './engine/engine-query-cost.js';
+export type {
+  PromQLQueryPreparationLimiter,
+  PromQLQueryActualCost,
+  PromQLQuerySampleStats,
+} from './engine/engine-query-context.js';

@@ -7,7 +7,7 @@ engine in your app.
 [![Build](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml/badge.svg)](https://github.com/Lakehouse-Typescript/prometheus-ts/actions/workflows/build.yml)
 
 Node.js 22.19+ · [`prometheus-ts` on npm][npm-package] ·
-[Quick start](#quick-start) · [CLI](#command-line) · [Features][features] · [Ecosystem][ecosystem] ·
+[Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features][features] · [Ecosystem][ecosystem] ·
 [Apache 2.0](LICENSE)
 
 ## Install
@@ -55,6 +55,18 @@ explains which strategy fits each case.
 After `npm run build`, use `node dist/main.js --help` for options or `node dist/main.js --version` to check the version. The installed command is `prometheus`.
 
 Use `npx promtool --help` for configuration and rule checks. The [traced search example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/traced-search.md) pairs Prometheus measurements with request traces and a dashboard.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `prometheus` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/prometheus" --version
+```
 
 ## Guides
 
