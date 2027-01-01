@@ -1,6 +1,6 @@
 # Prometheus TypeScript features
 
-[Quick start](README.md#quick-start) · [prometheus-ts](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line)
 
 ## Collect metrics
 

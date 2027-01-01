@@ -1,5 +1,7 @@
 # Remote Read
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Use Remote Read to query historical metrics from another server. PromQL
 queries and rules can combine the remote samples with the local database.
 

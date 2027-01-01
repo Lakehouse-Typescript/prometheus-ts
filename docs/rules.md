@@ -1,5 +1,7 @@
 # Rules and alerting
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 A recording rule saves a PromQL result as a new metric. An alerting rule
 tracks a condition over time and can send firing and resolved alerts to
 Alertmanager.

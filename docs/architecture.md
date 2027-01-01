@@ -1,5 +1,9 @@
 # Architecture
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Data flow](#data-flow) · [Storage lifecycle](#storage-lifecycle) · [Query execution](#query-execution) · [Find the implementation](#find-the-implementation) · [Upstream references](#upstream-references)
+
 Scrapers and protocol receivers ingest samples. The local time-series database
 (TSDB) stores them, PromQL reads them, recording rules write derived series, and
 the notifier delivers alerts to Alertmanager.

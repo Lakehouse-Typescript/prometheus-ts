@@ -1,5 +1,7 @@
 # Prometheus consoles
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Prometheus consoles turn query results into focused monitoring pages. The server renders Go-style templates from `consoles/` at `/consoles/`, loads shared definitions from `console_libraries/`, and can serve supporting files from a directory you choose.
 
 ## Open the overview

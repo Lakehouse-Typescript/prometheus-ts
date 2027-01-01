@@ -1,5 +1,7 @@
 # HTTP and TypeScript APIs
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Use the HTTP API to query a running server or inspect its state. Use the
 TypeScript modules to work directly with metric text, the local database,
 and PromQL.

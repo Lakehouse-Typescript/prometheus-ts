@@ -117,6 +117,8 @@
     "LICENSE"
   ],
   "scripts": {
+    "cli": "node dist/main.js",
+    "cli:promtool": "node dist/promtool.js",
     "build": "tsc -p tsconfig.json",
     "clean": "node -e \"import('node:fs').then(({rmSync}) => rmSync('dist', {recursive: true, force: true}))\"",
     "dev": "tsx src/main.ts",

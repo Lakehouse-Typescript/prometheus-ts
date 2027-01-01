@@ -1,5 +1,7 @@
 # Configuration
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Start with the [quickstart configuration](../README.md#quick-start) to scrape
 the server's own metrics. The server reads settings from three places.
 

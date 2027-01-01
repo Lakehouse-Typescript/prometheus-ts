@@ -44,7 +44,7 @@ function help(): void {
       `${PROMETHEUS_TS_VERSION}` +
       '\n\nUsage: promtool <command> [options]\n' +
       '  -h, --help  Show this help\n' +
-      '  --version   Print the version\n' +
+      '  --version   Print the installed version\n' +
       '\nCommands:\n  promtool check config ' +
       '[FILE] [--enable-feature=openmetrics2]\n' +
       '  promtool check service-discovery ' +

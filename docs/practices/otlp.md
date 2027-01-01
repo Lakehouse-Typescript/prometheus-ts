@@ -1,5 +1,9 @@
 # Receive OpenTelemetry metrics
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
+[Enable the receiver](#enable-the-receiver) · [Configure translation](#configure-translation) · [Metrics and temporality](#metrics-and-temporality) · [Protocol references](#protocol-references)
+
 Send metrics from an OpenTelemetry SDK or Collector over HTTP. The receiver
 translates them into Prometheus samples and stores them alongside scraped
 metrics, so you can query them with PromQL.

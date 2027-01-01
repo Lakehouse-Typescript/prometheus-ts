@@ -1,5 +1,7 @@
 # Alert field templates
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Alert labels and annotations support Go-template syntax with Prometheus data and helper functions. Templates run for each alert instance during every rule evaluation.
 
 ## Write an alert template

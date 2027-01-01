@@ -1,5 +1,7 @@
 # Service discovery
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Add a discovery source to a scrape job to find targets as they change.
 Discovery supplies addresses and metadata labels. Target relabeling uses
 those labels to choose what to scrape and how to label it. The same providers

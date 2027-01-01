@@ -1,5 +1,7 @@
 # Command line
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Examples use the installed commands. From a built checkout, use the paths below.
 [Development instructions](../README.md#development)
 

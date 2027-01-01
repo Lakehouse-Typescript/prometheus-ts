@@ -18,7 +18,7 @@ npm install prometheus-ts
 
 ## Quick start
 
-Start by monitoring Prometheus itself. Save this as `prometheus.yml` to collect
+Monitor Prometheus and check the first scrape with `up{job="prometheus"}`. Save this as `prometheus.yml` to collect
 the server’s own metrics every 15 seconds.
 
 ```yaml
@@ -58,7 +58,20 @@ Use `npx promtool --help` for configuration and rule checks. The [traced search 
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `prometheus` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `prometheus`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+Run `npm run` to list the other tools. For example, `npm run --silent cli:promtool -- --help` shows the options for `promtool`.
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `prometheus` from that project.
 
 ```sh
 npm install

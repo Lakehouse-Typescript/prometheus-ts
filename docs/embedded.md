@@ -1,6 +1,8 @@
 # Embedded PromQL queries and resource limits
 
-[Quick start](../README.md) · [Evaluate PromQL in process](#evaluate-promql-in-process) · [Decide when to retry a PromQL query](#decide-when-to-retry-a-promql-query)
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Evaluate PromQL in process](#evaluate-promql-in-process) · [Decide when to retry a PromQL query](#decide-when-to-retry-a-promql-query)
 
 ## Evaluate PromQL in process
 

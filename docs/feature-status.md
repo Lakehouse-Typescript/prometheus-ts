@@ -1,5 +1,7 @@
 # Supported features
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Look up supported protocols, storage formats, and PromQL features here.
 For a running instance, check `/api/v1/features` for its active capabilities.
 To enable optional features, pass their names as a comma-separated list:

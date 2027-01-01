@@ -1,5 +1,7 @@
 # Trace Prometheus requests and queries
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Send traces to an OpenTelemetry Collector to follow HTTP requests and the
 PromQL evaluations they trigger. Requests accept W3C `traceparent` and
 `tracestate` headers. PromQL evaluations inside a request run as child spans.

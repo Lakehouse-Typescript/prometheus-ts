@@ -1,5 +1,7 @@
 # Remote Write
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Use `remote_write` to forward collected samples to another server. To accept
 writes from another sender, [enable the receiver](#receive-samples).
 

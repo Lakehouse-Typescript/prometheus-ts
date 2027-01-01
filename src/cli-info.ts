@@ -196,8 +196,8 @@ const cliHelpLines: readonly string[] = [
       '  --web.cors.origin REGEX              ' +
         '        Fully anchored RE2 expression ' +
         'for allowed API origins (default: .*)',
-      '  --version                                  Print version',
-      '  -h, --help                                 Print help',
+      '  --version                                  Print the installed version',
+      '  -h, --help                                 Show this help',
       '',
       'Example:',
       `  ${cliName} --config.file=prometheus.yml --storage.tsdb.path=./data`,

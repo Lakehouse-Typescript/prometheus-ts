@@ -1,5 +1,7 @@
 # OpenMetrics 2.0
 
+[Project overview](../../README.md) · [Quick start](../../README.md#quick-start) · [CLI](../../README.md#command-line) · [Features](../../FEATURES.md)
+
 Enable OpenMetrics 2.0 to scrape exporters that use the final or
 release-candidate content type. The parser supports quoted UTF-8 names,
 inline start timestamps, multiple timestamped exemplars, composite
