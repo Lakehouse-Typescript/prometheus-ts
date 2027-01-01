@@ -41,67 +41,83 @@
     },
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "module-sync": "./dist/index.js"
     },
     "./model": {
       "types": "./dist/model/index.d.ts",
-      "import": "./dist/model/index.js"
+      "import": "./dist/model/index.js",
+      "module-sync": "./dist/model/index.js"
     },
     "./exposition": {
       "types": "./dist/exposition/index.d.ts",
-      "import": "./dist/exposition/index.js"
+      "import": "./dist/exposition/index.js",
+      "module-sync": "./dist/exposition/index.js"
     },
     "./promql": {
       "types": "./dist/promql/index.d.ts",
-      "import": "./dist/promql/index.js"
+      "import": "./dist/promql/index.js",
+      "module-sync": "./dist/promql/index.js"
     },
     "./tsdb": {
       "types": "./dist/tsdb/index.d.ts",
-      "import": "./dist/tsdb/index.js"
+      "import": "./dist/tsdb/index.js",
+      "module-sync": "./dist/tsdb/index.js"
     },
     "./server": {
       "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
+      "import": "./dist/server/index.js",
+      "module-sync": "./dist/server/index.js"
     },
     "./rules": {
       "types": "./dist/rules/index.d.ts",
-      "import": "./dist/rules/index.js"
+      "import": "./dist/rules/index.js",
+      "module-sync": "./dist/rules/index.js"
     },
     "./config": {
       "types": "./dist/config/index.d.ts",
-      "import": "./dist/config/index.js"
+      "import": "./dist/config/index.js",
+      "module-sync": "./dist/config/index.js"
     },
     "./scrape": {
       "types": "./dist/scrape/index.d.ts",
-      "import": "./dist/scrape/index.js"
+      "import": "./dist/scrape/index.js",
+      "module-sync": "./dist/scrape/index.js"
     },
     "./storage": {
       "types": "./dist/storage/index.d.ts",
-      "import": "./dist/storage/index.js"
+      "import": "./dist/storage/index.js",
+      "module-sync": "./dist/storage/index.js"
     },
     "./relabeling": {
       "types": "./dist/relabeling/index.d.ts",
-      "import": "./dist/relabeling/index.js"
+      "import": "./dist/relabeling/index.js",
+      "module-sync": "./dist/relabeling/index.js"
     },
     "./discovery": {
       "types": "./dist/discovery/index.d.ts",
-      "import": "./dist/discovery/index.js"
+      "import": "./dist/discovery/index.js",
+      "module-sync": "./dist/discovery/index.js"
     },
     "./remote": {
       "types": "./dist/remote/index.d.ts",
-      "import": "./dist/remote/index.js"
+      "import": "./dist/remote/index.js",
+      "module-sync": "./dist/remote/index.js"
     },
     "./otlp": {
       "types": "./dist/otlp/index.d.ts",
-      "import": "./dist/otlp/index.js"
+      "import": "./dist/otlp/index.js",
+      "module-sync": "./dist/otlp/index.js"
     },
     "./notifier": {
       "types": "./dist/notifier/index.d.ts",
-      "import": "./dist/notifier/index.js"
+      "import": "./dist/notifier/index.js",
+      "module-sync": "./dist/notifier/index.js"
     },
     "./tracing": {
       "types": "./dist/tracing/index.d.ts",
-      "import": "./dist/tracing/index.js"
+      "import": "./dist/tracing/index.js",
+      "module-sync": "./dist/tracing/index.js"
     },
     "./package.json": "./package.json"
   },
