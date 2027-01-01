@@ -6,7 +6,8 @@ import type { PromQLQueryContext } from
   '../src/promql/engine/engine-query-cost.js';
 import {
   getOrCreateRangeOutputTarget, insertQuantileSample, removeQuantileSample,
-  summarizePreparedRangeSamples, type RangeOutputTarget, type RangeSeriesMap,
+  replaceQuantileSample, summarizePreparedRangeSamples,
+  type RangeOutputTarget, type RangeSeriesMap,
 } from '../src/promql/engine/engine-range-storage-common.js';
 
 const labels = normalizeLabels([{ name: '__name__', value: 'requests' }]);
@@ -79,4 +80,18 @@ test('expires quantile ties in arrival order, including signed zeros', () => {
   removeQuantileSample(values, -0);
   expect(values).toEqual([NaN, 0, -0, 1, 2]);
   expect(() => removeQuantileSample(values, 3)).toThrow('Missing quantile');
+});
+
+test('paired quantile updates preserve arrival order across ties', () => {
+  const values = [NaN, -Infinity, -0, 0, -0, 2, 2, Infinity];
+  const baseline = values.slice();
+  for (const [expired, incoming] of [
+    [-0, -0], [NaN, Infinity], [Infinity, NaN], [2, -1], [0, 0], [-Infinity, 9],
+  ] as const) {
+    removeQuantileSample(baseline, expired);
+    insertQuantileSample(baseline, incoming);
+    replaceQuantileSample(values, expired, incoming);
+    expect(values).toEqual(baseline);
+  }
+  expect(() => replaceQuantileSample(values, 3, 5)).toThrow('Missing quantile');
 });

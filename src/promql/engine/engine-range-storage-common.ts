@@ -119,12 +119,32 @@ export function insertQuantileSample(values: number[], value: number): void {
   values.splice(index, 0, value);
 }
 
-export function removeQuantileSample(values: number[], value: number): void {
+function expiredPosition(values: readonly number[], value: number): number {
   const index = quantilePosition(values, value, false);
   if (!Object.is(values[index], value)) {
     throw new Error('Missing quantile sample in rolling window');
   }
-  values.splice(index, 1);
+  return index;
+}
+
+export function removeQuantileSample(values: number[], value: number): void {
+  values.splice(expiredPosition(values, value), 1);
+}
+
+// The insertion point is measured before expiry. Move just the values between
+// the two positions, keeping new ties after existing ones (including +/-0).
+export function replaceQuantileSample(
+  values: number[], expired: number, incoming: number,
+): void {
+  const from = expiredPosition(values, expired);
+  const end = quantilePosition(values, incoming, true);
+  if (from < end) {
+    for (let i = from; i < end - 1; i += 1) {values[i] = values[i + 1]!;}
+    values[end - 1] = incoming;
+  } else {
+    for (let i = from; i > end; i -= 1) {values[i] = values[i - 1]!;}
+    values[end] = incoming;
+  }
 }
 
 export function appendRangeSample(

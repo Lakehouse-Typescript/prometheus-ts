@@ -20,6 +20,7 @@ import {
   type RangeSeriesMap,
   insertQuantileSample,
   removeQuantileSample,
+  replaceQuantileSample,
   getOrCreateRangeOutputTarget,
 } from './engine-range-storage-common.js';
 import {
@@ -114,11 +115,18 @@ function advanceQuantileWindow(
     }
     sorted.sort(compareQuantileValues);
   } else {
-    for (let index = previousStart; index < item.startIndex; index += 1) {
-      removeQuantileSample(sorted, samples[index]!.value);
+    let expired = previousStart;
+    let incoming = previousEnd;
+    while (expired < item.startIndex && incoming < item.endIndex) {
+      replaceQuantileSample(
+        sorted, samples[expired++]!.value, samples[incoming++]!.value,
+      );
     }
-    for (let index = previousEnd; index < item.endIndex; index += 1) {
-      insertQuantileSample(sorted, samples[index]!.value);
+    while (expired < item.startIndex) {
+      removeQuantileSample(sorted, samples[expired++]!.value);
+    }
+    while (incoming < item.endIndex) {
+      insertQuantileSample(sorted, samples[incoming++]!.value);
     }
   }
   return count;
