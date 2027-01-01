@@ -73,7 +73,10 @@ function parseRfc3339(input: string): number | undefined {
     if (offsetHours > 23 || offsetMinutes > 59) {return undefined;}
     offsetMs = (zone!.startsWith('-') ? -1 : 1) * (offsetHours * 3_600_000 + offsetMinutes * 60_000);
   }
-  const utc = Date.parse(`${yearText}-${monthText}-${dayText}T${hourText}:${minuteText}:${secondText}Z`);
+  // Date.UTC maps years 0 through 99 to 1900 through 1999.
+  const utc = year >= 100
+    ? Date.UTC(year, month - 1, day, hour, minute, second)
+    : Date.parse(`${yearText}-${monthText}-${dayText}T${hourText}:${minuteText}:${secondText}Z`);
   if (!Number.isSafeInteger(utc)) {return undefined;}
   const fractionMs = fraction === undefined ? 0 : Number(fraction.padEnd(3, '0').slice(0, 3));
   return utc + fractionMs - offsetMs;
@@ -81,11 +84,15 @@ function parseRfc3339(input: string): number | undefined {
 
 // Mirrors the Prometheus HTTP API parseTime: a float number of Unix seconds, an
 // RFC3339 timestamp with an explicit offset, or the fixed min/max time strings.
-export function parseTimestamp(input: string, fallback = Date.now()): number {
-  if (input === '') {return fallback;}
+export function parseTimestamp(input: string, fallback?: number): number {
+  if (input === '') {return fallback ?? Date.now();}
   if (floatTimestampPattern.test(input)) {
-    const timestamp = Math.round(Number(input) * 1_000);
-    if (Number.isSafeInteger(timestamp)) {return timestamp;}
+    // Prometheus splits seconds before rounding, with ties away from zero.
+    const seconds = Number(input);
+    const whole = Math.trunc(seconds);
+    const fraction = Math.round(Math.abs(seconds - whole) * 1_000);
+    const timestamp = whole * 1_000 + (seconds < 0 ? -fraction : fraction);
+    if (Number.isSafeInteger(timestamp)) {return timestamp || 0;}
   }
   const timestamp = parseRfc3339(input);
   if (timestamp !== undefined) {return timestamp;}
