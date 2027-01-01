@@ -58,14 +58,14 @@ The runner verifies each SHA-256 checksum against `upstream-manifest.json`.
 Set `PROMQL_UPSTREAM_DIR` to use another directory of verified fixtures.
 The same cases run in the test suite and contribute to coverage.
 
-The CI gate compares failures with `upstream-baseline.json`. The baseline
-records known compatibility differences by fixture line and failure fingerprint.
-New or changed failures fail the gate. Resolved entries are reported so they can
+The CI gate compares results with `upstream-baseline.json`. The baseline
+records known compatibility differences by fixture line and error fingerprint.
+The gate passes when each difference matches a baseline entry. Resolved entries are reported so they can
 be removed. Set `PROMQL_UPSTREAM_STRICT=1` to require every case to pass.
 `PROMQL_UPSTREAM_FILTER` selects fixture filenames and `PROMQL_UPSTREAM_REPORT`
-writes the full failure report as JSON.
+writes the full diagnostic report as JSON.
 
-The runner covers instant and range results, expected failures, ordering,
+The runner covers instant and range results, expected errors, ordering,
 annotations and native histogram values. The fixture adapter supplies in-memory
 storage and converts classic histogram fixtures to native buckets.
 

@@ -102,7 +102,7 @@ exponential histograms. It tracks contiguous intervals per resource, scope,
 metric, and data point attributes. Exponential histogram deltas merge at the
 finest shared scale supported by Prometheus storage (up to scale 8). This
 preserves bucket populations when consecutive intervals cover distant values.
-For an explicit histogram with no finite bounds, a count-only interval
+For an explicit histogram with an empty list of finite bounds, a count-only interval
 contributes its full count to the next interval's single `+Inf` bucket.
 
 Set `convert_histograms_to_nhcb: true` to store explicit histograms as native

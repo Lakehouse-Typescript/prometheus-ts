@@ -52,7 +52,7 @@ node benchmarks/promql/run-scale.mjs --build dist \
 ```
 
 Each stage runs in a fresh process. The RSS threshold is checked after each
-seed scrape and query. The ramp stops when a stage exceeds it or fails. The
+seed scrape and query. The ramp stops when a stage exceeds it or reports an error. The
 timed mix finishes its active query before stopping. Scrape counts include
 scheduled slots missed while the event loop was busy.
 

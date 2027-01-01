@@ -3,7 +3,7 @@
 Send traces to an OpenTelemetry Collector to follow HTTP requests and the
 PromQL evaluations they trigger. Requests accept W3C `traceparent` and
 `tracestate` headers. PromQL evaluations inside a request run as child spans.
-With [query logging](../configuration.md#log-queries-and-scrape-failures)
+With [query logging](../configuration.md#log-queries-and-scrape-diagnostics)
 enabled, use the `traceID` and `spanID` fields to match a log entry to its trace.
 
 ## Connect a collector

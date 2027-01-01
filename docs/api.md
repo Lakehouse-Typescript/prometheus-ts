@@ -46,7 +46,7 @@ After the first successful scrape, the response looks like this:
 ```
 
 Each `value` pair holds a Unix timestamp in seconds and a value encoded as
-a string. An empty `result` array means no series matched at that time.
+a string. An empty `result` array represents zero matching series at that time.
 
 ### Query a time range
 

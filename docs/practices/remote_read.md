@@ -54,8 +54,8 @@ with local samples by labels and timestamp. Local samples take precedence
 for duplicate timestamps. The PromQL deadline also cancels outstanding
 remote requests.
 
-A query combines the results from each selected endpoint. An endpoint failure
-adds a warning to the query response while available results remain usable.
+A query combines the results from each selected endpoint. The response includes all available results
+and a warning for each endpoint that returned an error.
 
 Check `/metrics` for remote endpoint and query counts, returned series and
 samples, request duration, and failures. Raw sample responses support up to

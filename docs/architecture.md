@@ -162,7 +162,7 @@ replaying subsequent records.
 - **[`src/server`](../src/server) and [`src/promtool.ts`](../src/promtool.ts)**.
   HTTP API, UI, and command-line inspection tools.
 
-The model, exposition, and PromQL modules avoid Node-specific APIs where
+The model, exposition, and PromQL modules use portable APIs where
 practical. The HTTP server and local TSDB use Node.js filesystem, networking,
 and process APIs. [Public imports](api.md#choose-an-import)
 

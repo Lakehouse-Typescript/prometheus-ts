@@ -58,8 +58,7 @@ Use the discovery check before starting or reloading the server. Replace
 promtool check service-discovery prometheus.yml JOB --timeout 10s
 ```
 
-Compare the discovered labels with the labels after relabeling. If no
-targets remain, check the discovery errors and the job's keep and drop
+Compare the discovered labels with the labels after relabeling. For an empty target list, check the discovery errors and the job's keep and drop
 rules. For an already running server, use the **Targets** page or the
 [target inspection API](api.md#inspect-targets).
 
@@ -196,7 +195,7 @@ discovered resource.
 ### Docker service discovery
 
 Docker Engine discovery creates targets for each container network and exposed TCP
-port, with a configurable fallback port when a container has no TCP ports.
+port, with a configurable fallback port for containers that omit TCP ports.
 Container, image, network, published-port, and Docker label metadata are available
 during relabeling. The 60-second default refresh supports daemon filters,
 deterministic first-network selection, and host-networked containers.
@@ -309,8 +308,8 @@ filters to keep large inventories efficient. It uses the AWS credential provider
 chain, including environment credentials, shared profiles, SSO, container
 credentials, instance roles, and optional role assumption with an external ID. Set
 a region directly or use the selected AWS profile or EC2 instance metadata.
-Targets default to the private IPv4 address, with the primary IPv6 address used
-when a private IPv4 address is unavailable. Instance state, placement, networking,
+Targets prefer the private IPv4 address and fall back to the primary IPv6
+address. Instance state, placement, networking,
 lifecycle, and tags are available to relabeling.
 
 Use the established `ec2_sd_configs` form:
@@ -762,15 +761,15 @@ for API and authentication details.
 ### Linode service discovery
 
 Linode discovery lists instances, IP details, and IPv6 ranges every 60 seconds by
-default. Event polling avoids repeated inventory requests when the account has no
-changes, with a complete refresh every ten quiet intervals. Each target uses the
+default. Event polling reuses the inventory while the account stays
+unchanged, with a complete refresh every ten quiet intervals. Each target uses the
 first public IPv4 address and port `80` by default. Instance identity, image,
 private and public IP addresses, reverse DNS names, region, type, state, tags,
 group, GPU count, hypervisor, backups status, resource specifications, extra IPs,
 and routed IPv6 ranges are available during relabeling.
 
 Configure a token with `linodes:read_only` and `ips:read_only` permissions. Event
-polling also uses `events:read_only`. When that scope is unavailable, discovery
+polling also uses `events:read_only`. With the two inventory scopes alone, discovery
 refreshes the full inventory each interval. Set `LINODE_TOKEN` in the
 process environment or provide a bearer token through shared HTTP settings:
 
@@ -908,7 +907,7 @@ for configuration and API details.
 ### OVHcloud service discovery
 
 OVHcloud discovery supports `vps` and `dedicated_server` resources, using the
-public IPv4 address by default and IPv6 when an IPv4 address is unavailable. The
+public IPv4 address by default and IPv6 as a fallback. The
 endpoint defaults to `ovh-eu` and the refresh interval defaults to 60 seconds. API
 calls use the application key, application secret, and consumer key, with
 timestamp correction from OVHcloud's server time.
@@ -1004,8 +1003,8 @@ separate signing key, or `credentials_file_path` for a STACKIT credentials file.
 The existing `http_config` supports OAuth2 bearer tokens, TLS, proxies, and custom
 headers.
 
-Targets use the first available public IPv4 address or, when no public address is
-available, the first private IPv4 address. Relabeling can select an individual
+Targets prefer the first public IPv4 address and fall back to the first
+private IPv4 address. Relabeling can select an individual
 private address. The `__meta_stackit_*` labels include project, server identity
 and state, availability zone, machine type, public and per-network private IPv4
 addresses, and string-valued server labels. See the [Prometheus STACKIT

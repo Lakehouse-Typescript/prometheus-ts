@@ -20,7 +20,7 @@ On this page
 - [Configure web access](#configure-web-access)
 - [Reload and check readiness](#reload-and-check-readiness)
 - [Troubleshoot a scrape](#troubleshoot-a-scrape)
-- [Log queries and scrape failures](#log-queries-and-scrape-failures)
+- [Log queries and scrape diagnostics](#log-queries-and-scrape-diagnostics)
 
 ## Scrape metrics
 
@@ -101,7 +101,7 @@ target addresses managed outside the server, use
 - **`honor_timestamps`**. Uses exporter timestamps by default. Set `false` to
   use scrape time.
 - **`track_timestamps_staleness`**. Set `true` to mark timestamped series stale
-  when they disappear or the target becomes unavailable. The default is `false`.
+  when they disappear or the target goes offline. The default is `false`.
 - **`metric_name_validation_scheme`**. Uses `utf8` by default. Choose `legacy`
   for traditional name characters. Jobs inherit the global setting.
 - **`metric_name_escaping_scheme`**. Selects the spelling requested from an
@@ -315,22 +315,24 @@ readiness. For startup progress, check
 Open **Targets** to check the endpoint and health. For the last scrape error,
 read `lastError` in `/api/v1/targets`.
 
-- **The job is missing**. Check `/api/v1/scrape_pools` for the loaded job names.
+- **Find a job**. Check `/api/v1/scrape_pools` for the loaded job names.
   Validate and reload the configuration.
-- **The job has no active targets**. Inspect the discovered and dropped targets
+- **Check active targets**. Inspect the discovered and dropped targets
   to see whether discovery or target relabeling filtered them out.
-- **The target is down**. Use the last scrape error to check the URL, timeout,
-  credentials, or scrape limits. A failed scrape records `up=0`.
-- **`up` is `1` and a metric is missing**. Check whether the exporter exposes it
+- **Restore target connectivity**. Use the last scrape error to check the URL, timeout,
+  credentials, or scrape limits. `up=0` identifies a scrape error.
+- **Find a metric when `up` is `1`**. Check whether the exporter exposes it
   and whether `metric_relabel_configs` keeps it. Compare
   `scrape_samples_scraped` with `scrape_samples_post_metric_relabeling`.
-- **A config edit has yet to appear**. Check `reloadConfigSuccess` at
+- **Confirm a configuration change**. Check `reloadConfigSuccess` at
   `/api/v1/status/runtimeinfo` and look for a reload error in the server log.
 
 [Inspect targets over HTTP](api.md#inspect-targets) ·
 [Inspect discovery from the command line](discovery.md#inspect-a-job)
 
-## Log queries and scrape failures
+<a id="log-queries-and-scrape-failures"></a>
+
+## Log queries and scrape diagnostics
 
 Enable JSON Lines logging for query evaluations, failed scrapes, or both:
 
@@ -349,8 +351,8 @@ scrape_configs:
 Query records include the PromQL expression, evaluation time or range, and
 execution timing. HTTP queries include client context, and rule queries include
 the rule file and group. With [tracing](practices/tracing.md), query logs also
-carry trace and span IDs. Scrape failures record the time, job, address, and
-error, including failed appends. A job can choose its own failure log. Reloading
+carry trace and span IDs. Scrape error logs record the time, job, address, and
+error, including append errors. Each job can use its own diagnostic log. Reloading
 reopens the files for log rotation.
 
 Use `/metrics` or `/api/v1/status/self_metrics` to inspect
@@ -365,7 +367,7 @@ Each target reports `up`, `scrape_duration_seconds`, `scrape_samples_scraped`,
 `scrape_samples_post_metric_relabeling`, and `scrape_series_added`. Set
 `extra_scrape_metrics: true` globally or per job to expose
 `scrape_timeout_seconds`, `scrape_sample_limit`, and `scrape_body_size_bytes`.
-Body size is measured after decompression. A body-limit failure records `-1`,
+Body size is measured after decompression. A body over the limit records `-1`,
 and other failed scrapes record `0`.
 
 The server's `/metrics` endpoint reports `prometheus_http_requests_total` and

@@ -178,8 +178,8 @@ rebuilt when recovery is needed. The source journal is preserved in a
 `.corrupt-*` archive with a `recovery.json` manifest that records the affected
 record count, up to 100 byte offsets, and the number of valid records restored.
 Delivery remains at-least-once, so records without a
-confirmed acknowledgement remain eligible for delivery. Journals with no
-valid records are archived and reported for inspection.
+confirmed acknowledgement remain eligible for delivery. If recovery restores zero valid records,
+the system archives the journal and reports it for inspection.
 
 The `/metrics` endpoint exposes pending requests and samples, serialized bytes
 waiting for delivery, total journal disk usage and its configured limit,
