@@ -1,6 +1,6 @@
 {
   "name": "prometheus-ts",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Scrape Prometheus metrics, run PromQL queries, and send alerts to Alertmanager from a TypeScript server.",
   "repository": {
     "type": "git",
