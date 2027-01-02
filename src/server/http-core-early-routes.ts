@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { errorResponse, sendJson, sendText, statusResponse } from './http-response.js';
-import { agentEndpoints } from './http.js';
+import { agentEndpoints } from './http-state.js';
 import { parameters, parseBooleanParameter, parseRequiredMatcherSets } from './http-query-utils.js';
 import { badRequest, parseHttpTimestamp } from './http-errors.js';
 import type { HttpCoreRequest } from './http-core-types.js';

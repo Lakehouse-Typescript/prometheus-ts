@@ -1,4 +1,4 @@
-# Prometheus TypeScript
+# Prometheus TypeScript - Collect metrics and evaluate alerts with PromQL
 
 Monitor a service from Node.js. Collect its metrics, query them with PromQL and
 send alerts to Alertmanager. You can run the full server or embed the query

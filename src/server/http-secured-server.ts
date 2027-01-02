@@ -36,7 +36,7 @@ import type {
   PrometheusHttpServer,
   PrometheusHttpServerOptions,
 } from './http.js';
-import { serverGroups } from './http.js';
+import { serverGroups } from './http-state.js';
 import {
   httpRequestDurationBoundsSeconds,
   type HttpRequestCounters,

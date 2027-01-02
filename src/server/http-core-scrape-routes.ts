@@ -11,7 +11,7 @@ import { parameters, parseRelabelLabels } from './http-query-utils.js';
 import type { TargetMetricMetadataSet, TargetStatus } from '../scrape/manager.js';
 import type { DroppedTarget } from '../scrape/targets.js';
 import type { HttpCoreRequest } from './http-core-types.js';
-import { targetsDataAsync } from './http.js';
+import { targetsDataAsync } from './http-state.js';
 import { badRequest, parseHttpInput } from './http-errors.js';
 
 export async function handleScrapeRoutes(context: HttpCoreRequest): Promise<boolean> {

@@ -1,5 +1,5 @@
 import type { PrometheusHttpServer, PrometheusHttpServerOptions } from './http.js';
-import { serverGroups, serverStatusNotifications } from './http.js';
+import { serverGroups, serverStatusNotifications } from './http-state.js';
 import { createSecuredHttpServer, normalizeRoutePrefix } from './http-secured-server.js';
 import { createHttpCoreHandler } from './http-core-handler.js';
 import { EventLoopMetrics } from './event-loop-metrics.js';

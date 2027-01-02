@@ -1,9 +1,9 @@
+import { handleQueryApiRoute } from './http-query-api.js';
 import {
   handleMetadataAndRulesApiRoute,
-  handleQueryApiRoute,
   handleSeriesSelectionApiRoute,
-  handleStatusApiRoute,
-} from './http.js';
+} from './http-metadata-api.js';
+import { handleStatusApiRoute } from './http-status-api.js';
 import {
   PromQLQueryCostLimitError,
   PromQLQueryExecutionError,
