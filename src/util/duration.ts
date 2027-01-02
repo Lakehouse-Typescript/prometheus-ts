@@ -28,15 +28,24 @@ export function parseDuration(input: string): number {
   return total;
 }
 
+const durationUnits = ['y', 'w', 'd', 'h', 'm', 's', 'ms'] as const;
+
 export function formatDuration(value: number): string {
-  if (value === 0) {return '0ms';}
-  for (const [unit, factor] of [
-    ['y', 31_536_000_000], ['w', 604_800_000], ['d', 86_400_000],
-    ['h', 3_600_000], ['m', 60_000], ['s', 1_000], ['ms', 1],
-  ] as const) {
-    if (value % factor === 0) {return String(value / factor) + unit;}
+  if (value === 0) {return '0s';}
+  if (!Number.isSafeInteger(value)) {return String(value) + 'ms';}
+  let remaining = Math.abs(value);
+  let result = value < 0 ? '-' : '';
+  for (let index = 0; index < durationUnitMilliseconds.length; index++) {
+    const factor = durationUnitMilliseconds[index]!;
+    if (remaining < factor) {continue;}
+    // Prometheus uses years and weeks only for exact multiples (90d, not 12w6d).
+    if (index < 2 && remaining % factor !== 0) {continue;}
+    const amount = Math.floor(remaining / factor);
+    result += String(amount) + durationUnits[index]!;
+    remaining -= amount * factor;
+    if (remaining === 0) {break;}
   }
-  return String(value) + 'ms';
+  return result;
 }
 
 const floatTimestampPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
