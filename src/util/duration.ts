@@ -1,6 +1,8 @@
 // Matches Prometheus model.ParseDuration: integer amounts, units from largest to
 // smallest, each unit at most once, plus a bare "0".
 const durationPattern = /^(?:(\d+)y)?(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$/u;
+// Largest whole milliseconds in Go's signed 64-bit time.Duration (nanoseconds).
+const maxDurationMs = 9_223_372_036_854;
 const durationUnitMilliseconds = [
   31_536_000_000,
   604_800_000,
@@ -16,11 +18,11 @@ export function parseDuration(input: string): number {
   const match = durationPattern.exec(input);
   if (input === '' || !match) {throw new TypeError(`Invalid duration: ${JSON.stringify(input)}`);}
   let total = 0;
-  for (const [index, factor] of durationUnitMilliseconds.entries()) {
+  for (let index = 0; index < durationUnitMilliseconds.length; index++) {
     const amount = match[index + 1];
-    if (amount !== undefined) {total += Number(amount) * factor;}
+    if (amount !== undefined) {total += Number(amount) * durationUnitMilliseconds[index]!;}
   }
-  if (!Number.isSafeInteger(total)) {
+  if (total > maxDurationMs) {
     throw new TypeError(`Invalid duration: ${JSON.stringify(input)}`);
   }
   return total;
