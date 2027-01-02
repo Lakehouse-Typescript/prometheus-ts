@@ -92,7 +92,8 @@ function subsequenceScore(search: string, value: string): number {
       score += runLength * runLength;
       previousEnd = to;
     }
-    if (searchIndex !== searchRunes.length) {continue;}
+    // Greedy matching used the earliest possible positions. No later start can finish either.
+    if (searchIndex !== searchRunes.length) {break;}
     const trailing = valueRunes.length - 1 - previousEnd;
     if (trailing > 0) {score -= trailing / valueRunes.length / 2;}
     bestScore = Math.max(bestScore, score);
@@ -190,7 +191,7 @@ export function parseSearchExpression(input: string): SearchBooleanExpression {
       continue;
     }
     const start = index;
-    while (index < input.length && !/[\s()]/u.test(input[index]!)) {index += 1;}
+    while (index < input.length && !/[\s()"]/u.test(input[index]!)) {index += 1;}
     const value = input.slice(start, index);
     const operator = value.toUpperCase();
     tokens.push({ kind: operator === 'AND' || operator === 'OR' || operator === 'NOT' ? operator.toLowerCase() as 'and' | 'or' | 'not' : 'word', value });

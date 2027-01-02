@@ -26,6 +26,17 @@ describe('search scoring and boolean expressions', () => {
     expect(scoreSearchValue('Metric', options(['Metric'], 'substring', 0, true))).toBe(1);
   });
 
+  test('requires quotes to delimit a term', () => {
+    expect(() => parseSearchExpression('cpu"usage')).toThrow('unterminated');
+    expect(() => parseSearchExpression('cpu"usage"')).toThrow('unexpected token');
+    expect(parseSearchExpression(String.raw`"cpu\"usage"`)).toEqual({ kind: 'term', value: 'cpu"usage' });
+  });
+
+  test('keeps earlier matches when later starts cannot finish', () => {
+    expect(scoreSearchValue('a'.repeat(5000), options(['az']))).toBeUndefined();
+    expect(scoreSearchValue('xazax', options(['az']))).toBeGreaterThan(0);
+  });
+
   test('handles trailing escapes and validates accepting paths in boolean searches', () => {
     const trailingEscape = String.fromCharCode(34) + 'hello' + String.fromCharCode(92);
     expect(() => parseSearchExpression(trailingEscape)).toThrow('only supports');
